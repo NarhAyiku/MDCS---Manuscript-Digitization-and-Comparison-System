@@ -244,14 +244,12 @@ an explicit confirmation.
 
 ### Version control
 
-The project is now a local Git repository on `main`. The audited baseline
+The project is now a Git repository on `main`, with a public GitHub remote at
+`https://github.com/NarhAyiku/MDCS---Manuscript-Digitization-and-Comparison-System`.
+Local `main` tracks `origin/main`. The audited initial baseline commit
+`326c0ef` was pushed and verified against the remote branch. The repository
 excludes `.env`, `.streamlit/secrets.toml`, both virtual environments, Python
-caches, and the private `manuscript_project/` working data. `origin` is
-configured as
-`https://github.com/NarhAyiku/MDCS---Manuscript-Digitization-and-Comparison-System.git`.
-The first remote push is not yet verified because the saved GitHub CLI token
-was invalid during the pre-push check; configuring a remote is not proof that
-the remote contains the commit.
+caches, and the private `manuscript_project/` working data.
 
 ## Active pilot evidence
 
@@ -411,8 +409,8 @@ issue.
 3. Create a provider interface and benchmark Gemini only if it can improve a
    measured failure mode.
 4. Add per-page quality triage and “review next riskiest page.”
-5. Refresh GitHub authentication and verify the audited baseline commit exists
-   on the remote `main` branch.
+5. Define a release/tag policy and perform a clean-clone recovery check from
+   GitHub before treating the remote as a tested restore path.
 
 ### P2 — scale and production work
 

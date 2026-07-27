@@ -841,3 +841,29 @@ manuscript text. Do not delete resolved entries; append a dated resolution.
   confirmation-gated. For future remove, batch-switch, or navigation controls,
   mutate widget keys only in callbacks or before instantiation, and retain an
   interaction test that clicks the actual action.
+
+## EL-038 — Repository creation and public visibility require explicit authority
+
+- **Date:** 2026-07-27
+- **Status:** Resolved; follow-up to EL-035
+- **Area:** Version control and external publication
+- **Observation:** Refreshing GitHub authentication did not resolve the failed
+  push: an authenticated account-wide query with `repo` scope confirmed that
+  the supplied repository did not exist. After the user explicitly authorized
+  creating it as public, the repository was created and `main` was pushed.
+- **Evidence:** GitHub reports
+  `NarhAyiku/MDCS---Manuscript-Digitization-and-Comparison-System` as public
+  with default branch `main`. Immediately after the baseline push,
+  `git rev-parse HEAD origin/main` returned
+  `326c0ef2c24cbdc65866de2cbfd950aced3e8491` for both refs. The exact
+  canonical command `.venv/bin/python -m unittest discover -s tests -v` ran
+  106 tests in 4.468 seconds and passed.
+- **Learning:** Authentication, repository existence, visibility, and a
+  verified remote commit are distinct states. Creating a missing repository
+  or making source public is a material external action and must not be
+  inferred from a request to push to an allegedly existing remote.
+- **Prevention / next check:** Verify the authenticated owner, exact repository
+  name, visibility, default branch, and matching local/remote refs. Keep
+  credentials, virtual environments, caches, and private manuscript working
+  data excluded, and perform a clean-clone recovery check before relying on
+  GitHub as a tested restore path.
