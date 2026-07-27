@@ -1,0 +1,725 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import unicodedata
+from datetime import datetime, timezone
+from typing import Annotated, Any, Iterable, Literal, Mapping
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
+
+
+SCHEMA_VERSION = "1"
+LOCAL_LAYOUT_VERSION = 1
+Unit = Annotated[float, Field(ge=0, le=1)]
+BlockKind = Literal[
+    "page_header",
+    "page_number",
+    "body_paragraph",
+    "special_passage",
+    "footnote",
+    "overlay_fragment",
+]
+SuggestionCategory = Literal[
+    "visible_correction",
+    "uncertain_reading",
+    "contextual_repair",
+    "editorial_label",
+]
+SuggestionEvidence = Literal[
+    "visible_image",
+    "close_up_image",
+    "second_photo",
+    "published_reference",
+    "model_inference",
+]
+VerificationStatus = Literal[
+    "not_checked",
+    "confirmed",
+    "disputed",
+    "unclear",
+    "cropped_or_missing",
+]
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _clean_unicode(value: Any) -> Any:
+    """Normalize persisted text without changing spelling or punctuation."""
+    if isinstance(value, str):
+        normalized = unicodedata.normalize("NFC", value)
+        if "\x00" in normalized:
+            raise ValueError("Text cannot contain a NUL character.")
+        if "\ufffd" in normalized:
+            raise ValueError("Text contains an invalid replacement character.")
+        return normalized
+    if isinstance(value, list):
+        return [_clean_unicode(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_clean_unicode(item) for item in value)
+    if isinstance(value, dict):
+        return {key: _clean_unicode(item) for key, item in value.items()}
+    return value
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    @field_validator("*", mode="before", check_fields=False)
+    @classmethod
+    def normalize_unicode(cls, value: Any) -> Any:
+        return _clean_unicode(value)
+
+
+class BoundingBox(StrictModel):
+    x: Unit
+    y: Unit
+    width: Unit
+    height: Unit
+
+    @model_validator(mode="after")
+    def stays_inside_page(self) -> "BoundingBox":
+        if self.x + self.width > 1.000001 or self.y + self.height > 1.000001:
+            raise ValueError("A bounding box extends beyond the page.")
+        return self
+
+
+class UncertainSpan(StrictModel):
+    visible_text: str
+    reason: Literal[
+        "blur",
+        "occlusion",
+        "tape",
+        "tear",
+        "glare",
+        "cut_off",
+        "ambiguous_glyph",
+        "other",
+    ]
+    alternatives: list[str]
+    bounding_box: BoundingBox | None
+
+
+class HeaderBlock(StrictModel):
+    text: str
+    role: Literal["title", "chapter", "section", "running_header"]
+    alignment: Literal["left", "center", "right", "unknown"]
+    bounding_box: BoundingBox | None
+    uncertainties: list[UncertainSpan]
+
+
+class ParagraphBlock(StrictModel):
+    text: str
+    first_line_indent: Literal["yes", "no", "unknown"]
+    bounding_box: BoundingBox | None
+    uncertainties: list[UncertainSpan]
+
+
+class SpecialPassageBlock(StrictModel):
+    passage_type: Literal[
+        "drum_verse",
+        "poetry",
+        "block_quote",
+        "list",
+        "other",
+    ]
+    label: str | None
+    lines: list[str]
+    bounding_box: BoundingBox | None
+    uncertainties: list[UncertainSpan]
+
+
+class FootnoteBlock(StrictModel):
+    marker: str
+    text: str
+    bounding_box: BoundingBox | None
+    uncertainties: list[UncertainSpan]
+
+
+class BlockReference(StrictModel):
+    section: Literal[
+        "page_header",
+        "body_paragraphs",
+        "special_passages",
+        "footnotes",
+    ]
+    index: Annotated[int, Field(ge=0)]
+
+
+class OverlayFragment(StrictModel):
+    observed_fragment: str
+    suggested_reconstruction: str | None
+    evidence_basis: Literal[
+        "visible_overlap",
+        "direct_continuity",
+        "context_only",
+        "none",
+    ]
+    target: BlockReference | None
+    source_boxes: list[BoundingBox]
+    uncertainties: list[UncertainSpan]
+    requires_human_review: bool
+
+    @model_validator(mode="after")
+    def must_require_review(self) -> "OverlayFragment":
+        if not self.requires_human_review:
+            raise ValueError("Reconstructed fragments must require human review.")
+        return self
+
+
+class ManuscriptPageExtraction(StrictModel):
+    """Exact structured response expected from the page-reading service."""
+
+    schema_version: Literal["1"]
+    page_number: str | None
+    detected_languages: list[str]
+    page_header: list[HeaderBlock]
+    body_paragraphs: list[ParagraphBlock]
+    special_passages: list[SpecialPassageBlock]
+    footnotes: list[FootnoteBlock]
+    reconstructed_overlay_fragments: list[OverlayFragment]
+    reading_order: list[BlockReference]
+    warnings: list[str]
+
+    @model_validator(mode="after")
+    def validate_reading_order(self) -> "ManuscriptPageExtraction":
+        counts = {
+            "page_header": len(self.page_header),
+            "body_paragraphs": len(self.body_paragraphs),
+            "special_passages": len(self.special_passages),
+            "footnotes": len(self.footnotes),
+        }
+        seen: set[tuple[str, int]] = set()
+        for reference in self.reading_order:
+            identity = (reference.section, reference.index)
+            if reference.index >= counts[reference.section]:
+                raise ValueError(
+                    f"Reading order points to a missing {reference.section} block."
+                )
+            if identity in seen:
+                raise ValueError("Reading order contains the same block twice.")
+            seen.add(identity)
+        expected = {
+            (section, index)
+            for section, count in counts.items()
+            for index in range(count)
+        }
+        if seen != expected:
+            raise ValueError(
+                "Reading order must include every extracted text block exactly once."
+            )
+        for fragment in self.reconstructed_overlay_fragments:
+            if fragment.target is None:
+                continue
+            if fragment.target.index >= counts[fragment.target.section]:
+                raise ValueError("A reconstructed fragment points to a missing block.")
+        return self
+
+
+class LayoutBlock(StrictModel):
+    """Provider-neutral editable block used by the interface and exporters."""
+
+    id: str
+    kind: BlockKind
+    order: Annotated[int, Field(ge=0)]
+    text: str
+    label: str | None = None
+    role: str | None = None
+    style: str | None = None
+    bounding_box: BoundingBox | None = None
+    needs_review: bool = False
+    reconstructed: bool = False
+    accepted: bool = True
+    note: str | None = None
+    verification_status: VerificationStatus = "not_checked"
+    verification_note: str | None = None
+
+
+class ReadableSuggestion(StrictModel):
+    """A proposed readable edition change kept outside canonical text."""
+
+    id: Annotated[str, Field(min_length=1)]
+    block_id: Annotated[str, Field(min_length=1)]
+    proposed_text: str
+    proposed_label: str | None = None
+    category: SuggestionCategory
+    evidence_basis: SuggestionEvidence
+    source_boxes: list[BoundingBox] = Field(default_factory=list)
+    explanation: Annotated[str, Field(min_length=1)]
+    requires_human_review: bool = True
+
+    @model_validator(mode="after")
+    def must_require_review(self) -> "ReadableSuggestion":
+        if not self.requires_human_review:
+            raise ValueError("Readable suggestions must require human review.")
+        return self
+
+
+class LayoutDocument(StrictModel):
+    schema_version: Literal[1] = 1
+    page_id: str
+    source_sha256: str
+    extraction_id: str
+    source_extraction_id: str | None = None
+    provider: str
+    model: str
+    created_at: str
+    warnings: list[str] = Field(default_factory=list)
+    blocks: list[LayoutBlock] = Field(default_factory=list)
+    suggestions: list[ReadableSuggestion] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_blocks(self) -> "LayoutDocument":
+        identifiers = [block.id for block in self.blocks]
+        if len(identifiers) != len(set(identifiers)):
+            raise ValueError("Layout block identifiers must be unique.")
+        suggestion_identifiers = [
+            suggestion.id for suggestion in self.suggestions
+        ]
+        if len(suggestion_identifiers) != len(set(suggestion_identifiers)):
+            raise ValueError("Readable suggestion identifiers must be unique.")
+        blocks_by_id = {block.id: block for block in self.blocks}
+        for suggestion in self.suggestions:
+            target = blocks_by_id.get(suggestion.block_id)
+            if target is None:
+                raise ValueError(
+                    "A readable suggestion points to a missing layout block."
+                )
+            if target.reconstructed:
+                raise ValueError(
+                    "Readable suggestions cannot target reconstructed blocks."
+                )
+        return self
+
+
+SECTION_TO_KIND: dict[str, BlockKind] = {
+    "page_header": "page_header",
+    "body_paragraphs": "body_paragraph",
+    "special_passages": "special_passage",
+    "footnotes": "footnote",
+}
+
+
+def _uncertainty_note(items: Iterable[UncertainSpan]) -> str | None:
+    descriptions = []
+    for item in items:
+        visible = item.visible_text.strip() or "unclear text"
+        descriptions.append(f"{visible} ({item.reason.replace('_', ' ')})")
+    return "; ".join(descriptions) or None
+
+
+def _extraction_fingerprint(
+    extraction: ManuscriptPageExtraction,
+    source_sha256: str,
+    provider: str,
+    model: str,
+) -> str:
+    payload = {
+        "source_sha256": source_sha256,
+        "provider": provider,
+        "model": model,
+        "layout": extraction.model_dump(mode="json"),
+    }
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def extraction_to_document(
+    extraction: ManuscriptPageExtraction,
+    *,
+    page_id: str,
+    source_sha256: str,
+    provider: str = "openai",
+    model: str = "unknown",
+    created_at: str | None = None,
+) -> LayoutDocument:
+    """Convert an API response to stable, locally editable blocks."""
+
+    section_values: dict[str, list[Any]] = {
+        "page_header": extraction.page_header,
+        "body_paragraphs": extraction.body_paragraphs,
+        "special_passages": extraction.special_passages,
+        "footnotes": extraction.footnotes,
+    }
+    ordered_references = list(extraction.reading_order)
+    referenced = {
+        (reference.section, reference.index) for reference in ordered_references
+    }
+    for section, values in section_values.items():
+        for index in range(len(values)):
+            if (section, index) not in referenced:
+                ordered_references.append(
+                    BlockReference(section=section, index=index)
+                )
+
+    blocks: list[LayoutBlock] = []
+    reference_ids: dict[tuple[str, int], str] = {}
+    counters: dict[BlockKind, int] = {
+        "page_header": 0,
+        "page_number": 0,
+        "body_paragraph": 0,
+        "special_passage": 0,
+        "footnote": 0,
+        "overlay_fragment": 0,
+    }
+    for order, reference in enumerate(ordered_references):
+        item = section_values[reference.section][reference.index]
+        kind = SECTION_TO_KIND[reference.section]
+        counters[kind] += 1
+        identifier = f"{kind.replace('_', '-')}-{counters[kind]:04d}"
+        if isinstance(item, HeaderBlock):
+            text = item.text
+            label = None
+            role = item.role
+            style = item.alignment
+        elif isinstance(item, ParagraphBlock):
+            text = item.text
+            label = None
+            role = None
+            style = f"first-line-indent:{item.first_line_indent}"
+        elif isinstance(item, SpecialPassageBlock):
+            text = "\n".join(item.lines)
+            label = item.label
+            role = item.passage_type
+            style = None
+        else:
+            text = item.text
+            label = item.marker
+            role = None
+            style = None
+        blocks.append(
+            LayoutBlock(
+                id=identifier,
+                kind=kind,
+                order=order,
+                text=text,
+                label=label,
+                role=role,
+                style=style,
+                bounding_box=item.bounding_box,
+                needs_review=bool(item.uncertainties),
+                reconstructed=False,
+                accepted=True,
+                note=_uncertainty_note(item.uncertainties),
+            )
+        )
+        reference_ids[(reference.section, reference.index)] = identifier
+
+    if extraction.page_number and extraction.page_number.strip():
+        counters["page_number"] += 1
+        blocks.append(
+            LayoutBlock(
+                id=f"page-number-{counters['page_number']:04d}",
+                kind="page_number",
+                order=len(blocks),
+                text=extraction.page_number,
+                role="printed_page_number",
+                reconstructed=False,
+                accepted=True,
+            )
+        )
+
+    overlay_groups: dict[str, list[LayoutBlock]] = {}
+    unplaced_overlays: list[LayoutBlock] = []
+    for fragment in extraction.reconstructed_overlay_fragments:
+        counters["overlay_fragment"] += 1
+        target = (
+            f"{fragment.target.section} {fragment.target.index + 1}"
+            if fragment.target
+            else "unplaced"
+        )
+        proposed = fragment.suggested_reconstruction or fragment.observed_fragment
+        note_parts = [
+            f"Evidence: {fragment.evidence_basis.replace('_', ' ')}",
+            f"Suggested location: {target}",
+        ]
+        uncertainty = _uncertainty_note(fragment.uncertainties)
+        if uncertainty:
+            note_parts.append(uncertainty)
+        overlay_block = LayoutBlock(
+            id=f"overlay-fragment-{counters['overlay_fragment']:04d}",
+            kind="overlay_fragment",
+            order=len(blocks) + counters["overlay_fragment"],
+            text=proposed,
+            label="Reconstructed fragment",
+            role="repair_suggestion",
+            style=None,
+            bounding_box=(
+                fragment.source_boxes[0] if fragment.source_boxes else None
+            ),
+            needs_review=True,
+            reconstructed=True,
+            accepted=False,
+            note=" · ".join(note_parts),
+        )
+        target_id = (
+            reference_ids.get(
+                (fragment.target.section, fragment.target.index)
+            )
+            if fragment.target
+            else None
+        )
+        if target_id:
+            overlay_groups.setdefault(target_id, []).append(overlay_block)
+        else:
+            unplaced_overlays.append(overlay_block)
+
+    arranged_blocks: list[LayoutBlock] = []
+    for block in blocks:
+        arranged_blocks.append(block)
+        arranged_blocks.extend(overlay_groups.get(block.id, []))
+    arranged_blocks.extend(unplaced_overlays)
+    blocks = [
+        block.model_copy(update={"order": order})
+        for order, block in enumerate(arranged_blocks)
+    ]
+
+    return LayoutDocument(
+        page_id=page_id,
+        source_sha256=source_sha256,
+        extraction_id=_extraction_fingerprint(
+            extraction, source_sha256, provider, model
+        ),
+        source_extraction_id=None,
+        provider=provider,
+        model=model,
+        created_at=created_at or _utc_now(),
+        warnings=extraction.warnings,
+        blocks=blocks,
+    )
+
+
+def layout_from_plain_text(
+    *,
+    page_id: str,
+    source_sha256: str,
+    text: str,
+    provider: str = "local_tesseract",
+    model: str = "tesseract",
+    warning: str | None = None,
+) -> LayoutDocument:
+    """Create a conservative block layout from the existing local text."""
+
+    normalized = _clean_unicode(text).strip()
+    paragraphs = [
+        part.strip()
+        for part in re.split(r"\n[ \t]*\n+", normalized)
+        if part.strip()
+    ]
+    if not paragraphs and normalized:
+        paragraphs = [normalized]
+
+    blocks: list[LayoutBlock] = []
+    if paragraphs:
+        first_lines = paragraphs[0].splitlines()
+        first_line = first_lines[0].strip() if first_lines else ""
+        letters = [character for character in first_line if character.isalpha()]
+        looks_like_header = bool(
+            first_line
+            and len(first_line) <= 120
+            and letters
+            and all(character.isupper() for character in letters)
+        )
+        if looks_like_header:
+            blocks.append(
+                LayoutBlock(
+                    id="page-header-0001",
+                    kind="page_header",
+                    order=0,
+                    text=first_line,
+                    role="section",
+                )
+            )
+            remainder = "\n".join(first_lines[1:]).strip()
+            paragraphs = ([remainder] if remainder else []) + paragraphs[1:]
+
+    for index, paragraph in enumerate(paragraphs, start=1):
+        blocks.append(
+            LayoutBlock(
+                id=f"body-paragraph-{index:04d}",
+                kind="body_paragraph",
+                order=len(blocks),
+                text=paragraph,
+                style="first-line-indent:unknown",
+            )
+        )
+
+    warnings = [warning] if warning else []
+    fingerprint_payload = {
+        "page_id": page_id,
+        "source_sha256": source_sha256,
+        "provider": provider,
+        "model": model,
+        "blocks": [block.model_dump(mode="json") for block in blocks],
+    }
+    extraction_id = hashlib.sha256(
+        json.dumps(
+            fingerprint_payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    return LayoutDocument(
+        page_id=page_id,
+        source_sha256=source_sha256,
+        extraction_id=extraction_id,
+        source_extraction_id=None,
+        provider=provider,
+        model=model,
+        created_at=_utc_now(),
+        warnings=warnings,
+        blocks=blocks,
+    )
+
+
+def block_display_text(block: LayoutBlock) -> str:
+    if block.kind == "footnote" and block.label:
+        return f"{block.label} {block.text}".strip()
+    if block.kind == "special_passage" and block.label:
+        return f"{block.label} {block.text}".strip()
+    return block.text
+
+
+def layout_to_plain_text(
+    document: LayoutDocument,
+    *,
+    include_unaccepted: bool = False,
+) -> str:
+    values = []
+    for block in sorted(document.blocks, key=lambda item: (item.order, item.id)):
+        if block.reconstructed and not block.accepted and not include_unaccepted:
+            continue
+        value = block_display_text(block).strip()
+        if value:
+            values.append(value)
+    return "\n\n".join(values)
+
+
+def document_fingerprint(document: LayoutDocument) -> str:
+    payload = {
+        "page_id": document.page_id,
+        "source_sha256": document.source_sha256,
+        "blocks": [
+            block.model_dump(mode="json")
+            for block in sorted(
+                document.blocks, key=lambda item: (item.order, item.id)
+            )
+        ],
+    }
+    return hashlib.sha256(
+        json.dumps(
+            payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+def attach_readable_suggestions(
+    document: LayoutDocument,
+    suggestions: Iterable[ReadableSuggestion],
+) -> LayoutDocument:
+    """Attach review-only proposals without changing canonical block text."""
+
+    payload = document.model_dump(mode="json")
+    payload["suggestions"] = [
+        suggestion.model_dump(mode="json") for suggestion in suggestions
+    ]
+    return LayoutDocument.model_validate(payload)
+
+
+def apply_document_edits(
+    document: LayoutDocument,
+    values: Mapping[str, str],
+    accepted: Mapping[str, bool] | None = None,
+    labels: Mapping[str, str] | None = None,
+) -> LayoutDocument:
+    accepted_values = accepted or {}
+    label_values = labels or {}
+    blocks = []
+    for block in document.blocks:
+        updates: dict[str, Any] = {}
+        if block.id in values:
+            updates["text"] = _clean_unicode(values[block.id])
+        if block.id in label_values:
+            label = _clean_unicode(label_values[block.id]).strip()
+            updates["label"] = label or None
+        if block.reconstructed and block.id in accepted_values:
+            updates["accepted"] = bool(accepted_values[block.id])
+        blocks.append(block.model_copy(update=updates))
+    return document.model_copy(
+        update={
+            "source_extraction_id": (
+                document.source_extraction_id or document.extraction_id
+            ),
+            "provider": "human_review",
+            "created_at": _utc_now(),
+            "blocks": blocks,
+        }
+    )
+
+
+def grouped_blocks(
+    document: LayoutDocument,
+) -> dict[BlockKind, list[LayoutBlock]]:
+    result: dict[BlockKind, list[LayoutBlock]] = {
+        "page_header": [],
+        "page_number": [],
+        "body_paragraph": [],
+        "special_passage": [],
+        "footnote": [],
+        "overlay_fragment": [],
+    }
+    for block in sorted(document.blocks, key=lambda item: (item.order, item.id)):
+        result[block.kind].append(block)
+    return result
+
+
+def _cer_text(value: str, collapse_whitespace: bool) -> str:
+    normalized = unicodedata.normalize("NFC", value)
+    if collapse_whitespace:
+        normalized = re.sub(r"\s+", " ", normalized).strip()
+    return normalized
+
+
+def character_error_rate(
+    reference: str,
+    hypothesis: str,
+    *,
+    collapse_whitespace: bool = True,
+) -> float:
+    """Levenshtein distance divided by the human reference length."""
+
+    expected = _cer_text(reference, collapse_whitespace)
+    observed = _cer_text(hypothesis, collapse_whitespace)
+    if not expected:
+        return 0.0 if not observed else float(len(observed))
+
+    previous = list(range(len(observed) + 1))
+    for row, expected_character in enumerate(expected, start=1):
+        current = [row]
+        for column, observed_character in enumerate(observed, start=1):
+            substitution = previous[column - 1] + (
+                expected_character != observed_character
+            )
+            insertion = current[column - 1] + 1
+            deletion = previous[column] + 1
+            current.append(min(substitution, insertion, deletion))
+        previous = current
+    return previous[-1] / len(expected)

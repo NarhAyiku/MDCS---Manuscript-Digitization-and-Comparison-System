@@ -1,0 +1,843 @@
+# MDCS Error and Learning Ledger
+
+Last reviewed: **2026-07-27 (Africa/Accra)**
+
+This is an append-only record of failures and reusable lessons. It exists so a
+new context window does not repeat old mistakes or mistake confidence for
+evidence.
+
+## Entry format
+
+Every new entry must include:
+
+- a stable `EL-###` identifier and date;
+- status: `Open`, `Mitigated`, `Resolved`, or `Superseded`;
+- the observation and its evidence;
+- the reusable lesson;
+- the prevention or next verification step.
+
+Never include API-key values, unrestricted provider responses, or private
+manuscript text. Do not delete resolved entries; append a dated resolution.
+
+---
+
+## EL-001 — Duplicate Python environments can create false code failures
+
+- **Date:** 2026-07-25
+- **Status:** Open
+- **Area:** Dependencies and testing
+- **Observation:** `venv/bin/python -m unittest discover -s tests -v` failed
+  while importing all seven test modules. At least `pydantic` and
+  `python-docx` were missing.
+- **Evidence:** The identical command under `.venv/bin/python` ran 56 tests
+  successfully. `.venv` contains Pydantic 2.13.4 and OpenAI 2.48.0.
+- **Learning:** A red test command is not automatically a product regression.
+  First establish which interpreter and dependency set ran it.
+- **Prevention / next check:** Treat `.venv` as canonical, add a doctor command
+  that reports the interpreter and required imports, then safely remove or
+  rebuild `venv/`.
+
+## EL-002 — A populated `.env` file does not configure this app
+
+- **Date:** 2026-07-25
+- **Status:** Open
+- **Area:** Configuration
+- **Observation:** `.env` contains non-empty `OPENAI_API_KEY` and
+  `GEMINI_API_KEY` entries, but `vlm_diagnostics(secrets={})` reports the
+  OpenAI service is not configured in the running process.
+- **Evidence:** `python-dotenv` is not installed, and `mdcs/vlm.py` resolves the
+  OpenAI key only from an explicit argument, `os.environ`, or Streamlit
+  secrets.
+- **Learning:** Credential presence, credential validity, SDK installation, and
+  application wiring are four separate states.
+- **Prevention / next check:** Choose one documented path: private Streamlit
+  secrets, shell-exported environment variables, or a tested dotenv loader.
+  Add a non-sensitive readiness test that never returns the key.
+
+## EL-003 — Ignoring a secret file is necessary but not sufficient
+
+- **Date:** 2026-07-25
+- **Status:** Open
+- **Area:** Security
+- **Observation:** `.env` and `.streamlit/secrets.toml` are correctly ignored,
+  but the current `.env` mode is `-rw-r--r--`.
+- **Evidence:** Local filesystem metadata and `.gitignore`.
+- **Learning:** Version-control exclusion prevents one leak path; local read
+  permissions, terminal output, logs, screenshots, backups, and external API
+  requests remain separate risks.
+- **Prevention / next check:** Restrict secret files to the owner, keep values
+  out of docs/tests/logs, rotate any key exposed elsewhere, and add a
+  pre-commit secret scan after version control exists.
+
+## EL-004 — OCR confidence is not transcription accuracy
+
+- **Date:** 2026-07-25
+- **Status:** Open
+- **Area:** Quality measurement
+- **Observation:** The active page reports 84.28 mean Tesseract confidence,
+  439 words, and 67 low-confidence words. The Overview labels the aggregate as
+  “Average Text Quality.”
+- **Evidence:** The persisted OCR artifact and Overview implementation.
+- **Learning:** Engine self-confidence can rise while spelling, punctuation,
+  diacritics, reading order, or segmentation remain wrong. It must not support
+  an accuracy claim.
+- **Prevention / next check:** Rename or explain the metric as OCR confidence,
+  then add human-ground-truth CER, WER, and layout metrics.
+
+## EL-005 — Missing source pixels cannot be repaired by a better API
+
+- **Date:** 2026-07-25
+- **Status:** Open
+- **Area:** Capture quality
+- **Observation:** The active 576 × 1280 photograph visibly cuts off text along
+  the right edge.
+- **Evidence:** Visual inspection of the persisted raw image.
+- **Learning:** OCR and vision models may guess plausible continuations, but
+  they cannot provide reliable diplomatic transcription for content that was
+  never captured.
+- **Prevention / next check:** Add pre-OCR crop/blur/glare/skew checks and ask
+  for a recapture before extraction. Any possible repair must remain a
+  separately reviewed suggestion.
+
+## EL-006 — Collected quality evidence has little value if reviewers cannot see it
+
+- **Date:** 2026-07-25
+- **Status:** Open
+- **Area:** Review UX
+- **Observation:** OCR persists low-confidence words and bounding boxes, but
+  the current review UI does not consume `low_confidence_words`.
+- **Evidence:** The field is produced and stored in `mdcs/core.py`; repository
+  search finds no page/UI use.
+- **Learning:** A count does not tell the reviewer where the risky text is.
+- **Prevention / next check:** Overlay clickable risk boxes on the zoomable
+  source, connect each box to editable text, and let reviewers clear or
+  confirm each item.
+
+## EL-007 — Plain OCR text is not enough to recover page structure
+
+- **Date:** 2026-07-25
+- **Status:** Open
+- **Area:** Layout reconstruction
+- **Observation:** The active page visibly includes a header, ordinary
+  paragraphs, a numbered special passage, and footnotes. Its local fallback
+  layout contains only one header and one body paragraph.
+- **Evidence:** Visual inspection and the persisted local layout artifact.
+- **Learning:** Inferring book structure from a flat OCR string and blank lines
+  loses semantic regions even when many words are readable.
+- **Prevention / next check:** Evaluate region-aware local segmentation and the
+  structured vision path against expected block labels and reading order.
+
+## EL-008 — Mocked provider tests do not prove live manuscript quality
+
+- **Date:** 2026-07-25
+- **Status:** Open
+- **Area:** External API validation
+- **Observation:** OpenAI request construction, validation, refusals,
+  incompleteness, metadata, and model selection are well tested with injected
+  fake clients. The active project extraction is still local Tesseract.
+- **Evidence:** `tests/test_vlm.py`, the 56-test run, and the active layout
+  metadata.
+- **Learning:** Boundary tests prove our code’s contract; they do not prove
+  credentials, model availability, latency, cost, or transcription quality on
+  real pages.
+- **Prevention / next check:** With explicit permission, run a small
+  cost-limited pilot on representative pages and compare against human ground
+  truth. Never silently send manuscript data.
+
+## EL-009 — Generative repairs must never silently enter canonical text
+
+- **Date:** 2026-07-25
+- **Status:** Mitigated
+- **Area:** Text integrity
+- **Observation:** Damaged, taped, or cropped text invites a vision model to
+  produce plausible but unsupported wording.
+- **Evidence:** The extraction prompt, schema, layout conversion, editor, and
+  exporters all model reconstructed fragments separately. The schema requires
+  human review, and final exports omit unaccepted repairs.
+- **Learning:** Reconstruction is an editorial proposal, not transcription.
+- **Prevention / next check:** Preserve this invariant in every future provider
+  and export. Add regression tests whenever block or export logic changes.
+
+## EL-010 — Passing tests can still reveal a dated framework dependency
+
+- **Date:** 2026-07-25
+- **Status:** Open
+- **Area:** Framework compatibility
+- **Observation:** All 56 tests pass, but Streamlit repeatedly warns that
+  `st.components.v1.html` should be replaced with `st.iframe`; the warning’s
+  stated removal date is already past.
+- **Evidence:** Streamlit smoke-test output and calls in the review UI.
+- **Learning:** Warnings are forward-failure signals and must be tracked even
+  when the suite is green.
+- **Prevention / next check:** Migrate each embedded viewer/diff to the
+  supported API, visually verify sizing and scrolling, and require a clean
+  smoke-test warning baseline.
+
+## EL-011 — Whole-document token alignment can create cascading review errors
+
+- **Date:** 2026-07-25
+- **Status:** Open
+- **Area:** Reference comparison
+- **Observation:** `build_review_segments` runs one `SequenceMatcher` over the
+  full reference and manuscript token streams.
+- **Evidence:** `mdcs/review.py`.
+- **Learning:** A missing/reordered page or repeated phrase can shift alignment
+  far beyond the true difference and make per-segment choices misleading.
+- **Prevention / next check:** Map page and section boundaries first, then align
+  within each mapped region. Add repeated-paragraph, missing-page, and
+  reordered-page tests.
+
+## EL-012 — A backup capability is incomplete until a user can use and restore it
+
+- **Date:** 2026-07-25
+- **Status:** Open
+- **Area:** Recovery
+- **Observation:** `ProjectStore.build_export_package()` creates and tests a
+  useful ZIP, but the Export page does not expose that package, and there is no
+  restore path.
+- **Evidence:** Core and export-page source plus
+  `test_export_package_has_manifest_quality_and_per_page_text`.
+- **Learning:** Internal serialization is not yet a recovery workflow.
+- **Prevention / next check:** Add an explicit project-backup download, define
+  a versioned restore validator, and perform a restore drill on a copied
+  project before calling backup complete.
+
+## EL-013 — Local files without version control are not a durable build history
+
+- **Date:** 2026-07-25
+- **Status:** Open
+- **Area:** Change safety
+- **Observation:** `git rev-parse --show-toplevel` reports that the MDCS
+  directory is not a Git repository.
+- **Evidence:** Git diagnostic run from the project root.
+- **Learning:** Context documents explain state, but they do not provide diffs,
+  rollback, branches, or protection from accidental overwrites.
+- **Prevention / next check:** After auditing ignore rules and secrets,
+  initialize a private repository or place MDCS under an existing private
+  repository. Commit a known-good baseline with the 56-test result.
+
+## EL-014 — Framework warnings can identify real compatibility debt before tests fail
+
+- **Date:** 2026-07-25
+- **Status:** Resolved
+- **Area:** Framework compatibility
+- **Observation:** The passing suite repeatedly warned that
+  `st.components.v1.html` was deprecated and named a removal date that had
+  already passed.
+- **Evidence:** The review UI now uses Streamlit 1.60 `st.iframe` for the
+  zoomable source, facsimile, and character diff. The canonical 58-test run
+  completed without the deprecated-embedding warning.
+- **Learning:** A clean assertion result is only one compatibility signal.
+  Actionable framework warnings need an owner and a verification step.
+- **Prevention / next check:** Keep Streamlit's minimum supported version
+  aligned with APIs used by the app, and treat new deprecation warnings as
+  regression findings. This entry resolves the implementation debt recorded
+  in EL-010 without removing that historical entry.
+
+## EL-015 — Theme correctness requires checking component internals in a real browser
+
+- **Date:** 2026-07-25
+- **Status:** Resolved
+- **Area:** Review UX and accessibility
+- **Observation:** Unit and Streamlit smoke tests passed, but a browser
+  screenshot showed open editor expanders retaining a dark framework
+  background in light mode while their text had already switched to the light
+  palette.
+- **Evidence:** A 1600 × 1200 browser check measured the conflicting computed
+  colors. After styling expander `details` and `summary`, the follow-up check
+  measured a white background with dark text in light mode and visually
+  verified the dark-mode editor as well. Neither mode had horizontal overflow.
+- **Learning:** Root color variables do not guarantee that nested framework
+  controls inherit the intended palette. DOM-level components can retain
+  theme-specific internal styles that smoke tests do not evaluate.
+- **Prevention / next check:** Keep browser checks for both themes in the
+  release checklist, including inputs, open expanders, alerts, navigation, and
+  embedded views. Automate contrast assertions when browser testing becomes
+  part of the repository.
+
+## EL-016 — Parallel text representations need one explicit downstream precedence rule
+
+- **Date:** 2026-07-25
+- **Status:** Resolved
+- **Area:** Data integrity
+- **Observation:** Structured vision output could be persisted and rendered in
+  the editor while the plain comparison/export pipeline still preferred the
+  older local Tesseract text when no human correction existed.
+- **Evidence:** `ProjectStore.effective_text()` now selects human correction
+  first, then accepted structured extraction text, then local OCR. The
+  advanced-reconstruction app test verifies that the online structured text is
+  also the effective downstream text.
+- **Learning:** Adding a richer representation is incomplete if existing
+  consumers silently continue reading a lower-priority source.
+- **Prevention / next check:** Preserve and test the canonical order—human
+  correction, structured extraction, local fallback—whenever storage,
+  comparison, or export code changes.
+
+## EL-017 — Service readiness is not permission to send manuscript data
+
+- **Date:** 2026-07-25
+- **Status:** Mitigated
+- **Area:** Privacy and external APIs
+- **Observation:** An installed SDK and available credential can make advanced
+  reconstruction technically ready, but those states do not express consent
+  to transmit a manuscript photograph.
+- **Evidence:** “Use advanced page reconstruction” now defaults off even when
+  the service is ready. The UI explains the transfer, and only the explicit
+  Enhance action with that toggle enabled calls the provider. No active
+  manuscript page was sent during verification.
+- **Learning:** Capability detection must not silently become authorization.
+- **Prevention / next check:** Keep outbound processing opt-in per workflow,
+  preserve the disclosure, and add an audit event before any future background
+  or batch provider integration.
+
+## EL-018 — A fluent “cleaned” page can silently become an invented edition
+
+- **Date:** 2026-07-26
+- **Status:** Mitigated in code; real-page verification still open
+- **Area:** Text integrity and multimodal verification
+- **Observation:** A polished AI reading supplied as a quality target contains
+  complete prose where the active photograph is cut off at the right edge and
+  includes an editorial heading (“Drum Poetry Passages”) that is not visibly
+  printed on the source page.
+- **Evidence:** The persisted 576 × 1280 photograph has repeated local text
+  detections at the right boundary. The new prompt explicitly forbids invented
+  labels and cropped continuations. Verified mode now re-reads locally prepared
+  close-ups without receiving the first-pass wording, then deterministically
+  records agreement, dispute, uncertainty, or missing source. Disputed readings
+  are stored as review-only `ReadableSuggestion` objects and remain absent from
+  plain text and formatted exports until a reviewer uses and saves one.
+- **Learning:** Readability, fluency, schema conformance, and model-to-model
+  agreement are not proof of source accuracy. A faithful transcription must
+  stop where visible evidence stops; contextual completion is a separate
+  editorial act.
+- **Prevention / next check:** Preserve the source-faithful and readable-edition
+  layers in every provider and export. Retake clipped pages, keep the outbound
+  toggle explicit, and evaluate both passes against reviewer-approved
+  diplomatic ground truth using CER/WER. The 2026-07-26 canonical command
+  `.venv/bin/python -m unittest discover -s tests -v` ran 73 tests in 2.225
+  seconds and passed, but no manuscript was transmitted and live quality
+  remains unverified.
+
+## EL-019 — In-process concurrency is not a durable background job
+
+- **Date:** 2026-07-26
+- **Status:** Open
+- **Area:** Batch processing and reliability
+- **Observation:** The proposed Gemini prototype wraps page calls in a
+  `ThreadPoolExecutor`, but `run_batch()` waits for the executor before
+  returning. If invoked by Streamlit, it would still occupy that script run
+  and would have no durable task state, lease, cancellation marker, or
+  restart recovery. The current MDCS `_read_pages()` is also synchronous,
+  although it processes pages sequentially.
+- **Evidence:** The supplied `run_batch()` control flow, the current
+  `mdcs/pages/import_review.py` implementation, and Streamlit's documented
+  script-thread execution model. No job database or separate worker currently
+  exists in the repository.
+- **Learning:** Parallel calls can reduce elapsed time, but they do not by
+  themselves provide background execution, resumability, idempotency, or
+  safe coordination with Streamlit reruns.
+- **Prevention / next check:** Implement Phase A of
+  `bulk_processing_architecture.md`: a separate supervised worker and SQLite
+  task store with leases, per-stage commits, cancellation, and idempotency
+  fingerprints. Prove recovery with a 20-page restart exercise before using it
+  for the full manuscript.
+
+## EL-020 — A browser editor needs separate draft, canonical, and rerun boundaries
+
+- **Date:** 2026-07-26
+- **Status:** Resolved for the current single-user studio
+- **Area:** Review integrity and Streamlit component state
+- **Observation:** A browser-native document editor can hold unsaved text that
+  is not yet visible to Python. Any Streamlit rerun—changing the source view,
+  theme, page, or navigation—can otherwise discard that text. During the first
+  implementation, clearing Components v2 state after the component was
+  instantiated and changing the keyed sidebar navigation after its radio was
+  instantiated both raised `StreamlitAPIException`.
+- **Evidence:** The studio now sends a debounced, complete draft snapshot to a
+  dedicated component-state field. Python validates the page, extraction,
+  source fingerprint, exact block-ID set, block types, Unicode, repair choices,
+  and size limits before restoring that draft to the current session. It does
+  not persist or export it. Save sends a separate atomic submission with a
+  nonce. Component resets and Export navigation use one-run pending flags so
+  keyed state is changed only before the corresponding widget is instantiated.
+  A 1600-pixel headless-browser exercise proved edit → rerun → restored draft →
+  save → caret insertion → revert. A 1920-pixel exercise exposed the
+  post-instantiation navigation failure, and the follow-up proved Compare and
+  Export with zero rendered exceptions.
+- **Learning:** “Visible in the editor,” “survives a rerun,” and “accepted into
+  the manuscript” are three different states. They need explicit transitions.
+  Streamlit keyed widget/component state also has a lifecycle boundary: it
+  cannot be mutated after that element is created in the current script run.
+- **Prevention / next check:** Keep browser drafts session-only, reject stale or
+  partial block sets, persist only on an explicit atomic Save, and schedule
+  resets/navigation before the next run's widget creation. Never treat
+  contenteditable HTML as manuscript data; pass text in JSON, populate DOM
+  nodes with plain-text properties, and add an allowlisted inline-run schema
+  before implementing true bold/italic formatting. The canonical command
+  `.venv/bin/python -m unittest discover -s tests -v` ran 81 tests in 3.219
+  seconds and passed. Browser verification used a disposable local project;
+  no manuscript data was sent to an external provider.
+
+## EL-021 — Return-type migrations must update every UI caller atomically
+
+- **Date:** 2026-07-26
+- **Status:** Resolved
+- **Area:** Streamlit page-reading workflow
+- **Observation:** `_read_pages()` changed from a three-value tuple to a typed
+  `ReadingBatchResult`. A partially migrated Import & Review revision still
+  executed `completed, failures, notices = _read_pages(...)`, producing the
+  reported `TypeError` when a page was reread.
+- **Evidence:** The runtime traceback identified the legacy tuple-unpacking
+  call. Current batch and single-page callers assign one result object and read
+  its named fields. Streamlit smoke tests now exercise accurate batch reading,
+  rough local reading, single-page rough rereading, AI failure fallback, and
+  preservation of a previous AI extraction after a failed reread.
+- **Learning:** Updating the producer's return type is incomplete until every
+  caller and interaction test has migrated. A successful passive page render
+  does not exercise button-only call paths.
+- **Prevention / next check:** Keep one result type, avoid compatibility
+  iteration that would hide stale tuple consumers, and require interaction
+  tests for each button that calls a migrated function. The canonical command
+  `.venv/bin/python -m unittest discover -s tests -v` ran 87 tests in 3.236
+  seconds and passed.
+
+## EL-022 — Project dotenv loading is now explicit and testable
+
+- **Date:** 2026-07-26
+- **Status:** Resolved
+- **Area:** Configuration
+- **Observation:** The configuration gap recorded in EL-002 no longer matches
+  the app. `app.py` loads only the explicit project `.env` path through
+  `mdcs.config.load_project_environment()`, without replacing existing process
+  values, and `python-dotenv` is declared in `requirements.txt`.
+- **Evidence:** Configuration tests cover explicit loading, process-value
+  precedence, a missing file, and the `MDCS_LOAD_DOTENV=0` opt-out. No secret
+  value is returned or logged.
+- **Learning:** Secret-file presence becomes meaningful only through a narrow,
+  deterministic loading boundary with process precedence and a hermetic test
+  escape hatch.
+- **Prevention / next check:** Keep values out of diagnostics and artifacts,
+  retain the opt-out for managed environments, and still restrict the local
+  `.env` permissions to its owner.
+
+## EL-023 — A rough fallback must not inherit accurate-reading success semantics
+
+- **Date:** 2026-07-26
+- **Status:** Resolved in workflow; real-page accuracy validation remains open
+- **Area:** Transcription quality and failure handling
+- **Observation:** The user received heavily corrupted Tesseract text even
+  though a higher-quality vision path existed. The project `.env` was not
+  loaded, accurate reconstruction was hidden in a collapsed off-by-default
+  control, the generic primary button therefore selected local Tesseract, and
+  an online failure could still end with a green “ready to review” result.
+- **Evidence:** Before the fix, a presence-only check found a non-empty
+  `OPENAI_API_KEY` entry while a fresh process diagnostic reported
+  `configured=False`. The active extraction provider was `local_tesseract`.
+  Import & Review now presents separate **Read Accurately with AI** and
+  **Create Rough Local Draft** actions; the former always requests GPT-5.6 Sol,
+  original image detail, and independent close-up checks. AI failure is an
+  error, first-read local fallback is persistently labelled rough, and a failed
+  AI reread cannot overwrite an earlier AI extraction. Browser inspection
+  found the new labels with no rendered errors or horizontal overflow.
+- **Learning:** Installing a capable model path is not enough. Configuration,
+  consent, action labels, defaults, persisted provenance, and failure state
+  jointly determine which result the user believes. A provider or Tesseract
+  score is not transcription accuracy, and a fallback that completes
+  technically must not be reported as success for the requested quality mode.
+- **Prevention / next check:** Keep one explicit reading mode per action, test
+  every action and failure branch, preserve higher-quality prior work on retry
+  failure, and keep local percentages labelled “not accuracy.” The next proof
+  must be an explicitly authorized 10–20 page pilot with human ground truth,
+  CER/WER, block recall, review time, latency, and cost. The canonical command
+  `.venv/bin/python -m unittest discover -s tests -v` ran 87 tests in 3.239
+  seconds and passed. No manuscript was sent to an external provider during
+  this implementation or verification.
+
+## EL-024 — Fluency is corruption in a diplomatic transcription
+
+- **Date:** 2026-07-26
+- **Status:** Mitigated in code; live-page accuracy remains unverified
+- **Area:** Language fidelity and multimodal transcription
+- **Observation:** The user identified omitted notation and phonetic marks plus
+  English-looking substitutions that made Ghanaian-language wording seem more
+  familiar while changing its meaning. A generally fluent model response is
+  therefore a failure mode, not a quality signal, when the product goal is
+  literal transcription.
+- **Evidence:** The active project still contains a `local_tesseract`
+  extraction created with the English language pack. The accurate-reader
+  contract is now versioned as `mdcs-layout-v4-literal` and explicitly
+  prohibits Anglicization, translation, ASCII look-alikes, spelling
+  normalization, grammar repair, and fluency edits. Independent close-up
+  comparison treats `Ɔ/O`, `ɛ/e`, `ŋ/n`, case, passage lineation, and labels as
+  significant. Tests preserve
+  `Ɔ̀dɔ̃ ɛ̄ ŋ ɖ ɣ ɲ ʃ ʒ ʔ n̩ kʷ t͡ʃ ⁷⁸ “—”` through the editor, facsimile,
+  comparison, and export boundaries.
+- **Learning:** Semantic plausibility, natural English, and model agreement do
+  not establish source fidelity. Unfamiliar text must cause closer copying or
+  an explicit `⟦unclear⟧`, never contextual rewriting. Browser spellcheck,
+  automatic translation, CSS capitalization/hyphenation, comparison
+  case-folding, and font fallback can corrupt or conceal correct model output
+  even after extraction.
+- **Prevention / next check:** Keep the literal prompt and renderer/editor
+  opt-outs under regression tests, require Unicode-capable PDF fonts, and
+  evaluate an explicitly authorized representative page set against
+  human-verified diplomatic transcriptions using CER/WER and glyph-level error
+  review. The canonical command
+  `.venv/bin/python -m unittest discover -s tests -v` ran 95 tests in 3.780
+  seconds and passed. No manuscript was transmitted externally.
+
+## EL-025 — Saving edits is not evidence that the source was checked
+
+- **Date:** 2026-07-26
+- **Status:** Resolved for current page workflow
+- **Area:** Review state and product trust
+- **Observation:** `save_correction()` previously marked any saved text
+  `reviewed=True`, including an unchanged rough English Tesseract draft. That
+  allowed a save action to turn unreliable text into a “Reviewed” page and a
+  “Cleaned Image” without evidence of word-for-word comparison to the source.
+- **Evidence:** MDCS now records a separate source-check fingerprint over the
+  page image and canonical structured content. Save Corrections invalidates
+  the source-check state. Only the explicit reviewer action “I checked every
+  word and symbol against the photograph” restores it, later edits or
+  rereading invalidate it, and a page with detected clipped text cannot be
+  certified complete. Overview counts source-checked pages; Import, Compare,
+  and Export retain draft/provenance warnings.
+- **Learning:** “Persisted,” “human-edited,” and “verified against the
+  photograph” are distinct states. Combining them produces false confidence
+  and makes downstream comparison/export unsafe.
+- **Prevention / next check:** Preserve the source-check fingerprint and
+  invalidation rules whenever save, reread, history, or export behavior
+  changes. A future multi-user system must also record reviewer identity and
+  time, and should require a second reviewer for publication. The canonical
+  command `.venv/bin/python -m unittest discover -s tests -v` ran 95 tests in
+  3.780 seconds and passed.
+
+## EL-026 — A typed SDK can still send a provider-obsolete request shape
+
+- **Date:** 2026-07-26
+- **Status:** Resolved
+- **Area:** OpenAI API compatibility
+- **Observation:** The first authorized live page request failed with HTTP 400
+  before image processing because MDCS sent `verbosity="high"` at the top
+  level. The current Responses service requires `text.verbosity`.
+- **Evidence:** The provider returned `Unsupported parameter: 'verbosity'` and
+  explicitly named `text.verbosity`. The installed SDK still exposed the
+  top-level argument in its Python signature, so mocked calls and static typing
+  had not detected the server-side change.
+- **Learning:** A passing mock at an SDK boundary proves local call
+  construction, not that the live service still accepts that wire shape.
+  Provider compatibility needs a small authorized live smoke check.
+- **Prevention / next check:** Both whole-page and close-up calls now send
+  `text={"verbosity": "high"}` and tests assert that no top-level
+  `verbosity` field is present. The subsequent live requests completed. The
+  canonical command `.venv/bin/python -m unittest discover -s tests -v` ran
+  97 tests in 3.675 seconds and passed.
+
+## EL-027 — A lower-quality rebuild must not replace AI work in one click
+
+- **Date:** 2026-07-26
+- **Status:** Resolved for the current workflow
+- **Area:** Persistence and recovery
+- **Observation:** During headless interaction testing, the active OpenAI
+  extraction was replaced by rough local artifacts, including one failed
+  accurate-mode fallback. Layout history preserved the AI artifact, but the
+  workspace showed the lower-quality draft until it was restored.
+- **Evidence:** Extraction history records the OpenAI artifact followed by
+  `local_tesseract` saves at 18:14:27, 18:14:42, and 18:15:10 UTC. The original
+  AI extraction was restored from the archived artifact. The rough rebuild
+  control previously required no confirmation.
+- **Learning:** History makes recovery possible but does not prevent a
+  misleading active state. A deliberately lower-quality action needs a
+  stronger transition guard than an ordinary button.
+- **Prevention / next check:** `_read_pages()` now refuses to overwrite an
+  OpenAI extraction with rough local text unless an explicit override reaches
+  the persistence boundary. Import & Review exposes a separate confirmation
+  before enabling that action, and a Streamlit interaction test proves both
+  the protected and confirmed paths. The sidebar now counts source-checked
+  pages instead of the legacy reviewed flag.
+
+## EL-028 — Cropped status must not discard a useful visible-only rereading
+
+- **Date:** 2026-07-26
+- **Status:** Resolved in proposal handling
+- **Area:** Independent close-up verification
+- **Observation:** The first live close-up pass marked eight blocks
+  `cropped_or_missing`. The verifier then returned early for those blocks and
+  discarded any different visible text, so errors such as body `Borebore`
+  versus `Bɔrebɔre` could not appear as correction proposals.
+- **Evidence:** The original live summary was one confirmed, eight
+  cropped/missing, zero proposals, and one unchecked reconstructed fragment.
+  After moving visible-text comparison ahead of the cropped return, an
+  authorized occurrence-aware rerun of the same nine crops completed in 63.38
+  seconds and produced eight quarantined proposals with the same verification
+  statuses.
+- **Learning:** “The whole block is incomplete” and “the visible portion has
+  no useful alternate reading” are different claims. Missing source must block
+  automatic acceptance without suppressing closer evidence about visible
+  glyphs.
+- **Prevention / next check:** A differing cropped reading now creates an
+  `uncertain_reading` proposal backed by the close-up source box. Canonical
+  text, facsimiles, plain text, and exports remain unchanged until a reviewer
+  uses and saves it. Tests cover both matching cropped readings and differing
+  review-only alternatives.
+
+## EL-029 — The live vision result is structured and useful, but not exact
+
+- **Date:** 2026-07-26
+- **Status:** Open; blocked on a better capture and human ground truth
+- **Area:** Real manuscript transcription quality
+- **Observation:** The authorized medium-reasoning OpenAI run recovered the
+  page structure, most Ghanaian characters, special-passage labels, and
+  footnotes, and correctly stopped many clipped lines with `⟦unclear⟧`.
+  Nevertheless, it made visible-source errors: `folklore` for printed
+  `folk-lore`, body `Borebore` for `Bɔrebɔre`, `Ɔboo` for `Ɔbɔɔ`, `Kwawu` for
+  `Kwawuo`, and three footnote spellings of `Ɔdomankoma` where the page prints
+  plain `Odomankoma`.
+- **Evidence:** Direct source inspection and the independent close-up
+  alternatives agree on several of those distinctions. The active photograph
+  is only 576 × 1280, cuts nearly every line at the right edge, includes glare,
+  and contains overlapping or displaced paper strips. An `xhigh` experiment
+  was stopped after more than eight minutes without a response and produced no
+  candidate artifact.
+- **Learning:** More fluent or more complete text is not necessarily more
+  faithful, and a higher reasoning setting is not automatically a practical
+  accuracy improvement. No model can recover pixels outside the frame.
+- **Prevention / next check:** The prompt is now versioned
+  `mdcs-layout-v5-occurrence-literal` and forbids harmonizing repeated terms.
+  Keep medium reasoning as the interactive path, retain review-only close-up
+  alternatives, recapture the full page, and measure CER/WER against a
+  human-verified diplomatic transcript before claiming exactness. A live
+  export audit confirmed that TXT, HTML, Markdown, DOCX, and PDF preserve the
+  current Unicode text while excluding unaccepted repairs and proposals.
+
+## EL-030 — Validate copied models again before persistence
+
+- **Date:** 2026-07-26
+- **Status:** Resolved for the current persistence and UI boundary
+- **Area:** Structured-data compatibility and recovery
+- **Observation:** Import & Review raised `ProjectDataError` while loading a
+  saved `LayoutDocument`, and Streamlit replaced the underlying message with a
+  redacted crash screen. The current active extraction and all 14 history
+  snapshots validate in a fresh canonical process; a fresh Streamlit test
+  runtime also renders the active project without exceptions. A stale
+  long-running process holding an older strict Pydantic schema is therefore
+  the most likely explanation, but this remains an inference because the
+  underlying validation error was redacted and the failing state no longer
+  exists.
+- **Evidence:** Pydantic's `model_copy(update=...)` can construct an invalid
+  model without running validation. A regression test used that behavior to
+  create an invalid verification status and proved that the persistence
+  boundary rejects it before writing either history or the active artifact.
+  A second test injected invalid persisted structured data and proved that
+  Import & Review reports a visible recovery message with no uncaught
+  Streamlit exception. The exact canonical command
+  `.venv/bin/python -m unittest discover -s tests -v` ran 99 tests in 3.223
+  seconds and passed. No manuscript data was sent externally.
+- **Learning:** A typed model instance is not necessarily valid after an
+  unchecked copy update. Strict persisted schemas can also diverge from the
+  classes cached in a long-running development server. Validation must occur
+  again at the final serialized save boundary, and load failures must preserve
+  artifacts while giving the reviewer an actionable, non-redacted path.
+- **Prevention / next check:** Keep full-document revalidation before every
+  structured save, restart MDCS after persisted-schema changes, and retain the
+  renderer-level `ProjectDataError` guard. Before adding a non-backward-
+  compatible layout field, bump the artifact version and add an explicit,
+  tested migration rather than relying on process reload behavior.
+
+## EL-031 — A listening development process is not necessarily a healthy app
+
+- **Date:** 2026-07-26
+- **Status:** Open; the immediate process was replaced manually
+- **Area:** Local runtime lifecycle and recovery
+- **Observation:** After the structured-data fix, port 8501 was still held by
+  the earlier Python process even though the sandboxed HTTP health request
+  could not connect. Both `SIGTERM` and `SIGINT` returned without releasing
+  the listener. After read-only inspection confirmed that the exact process
+  had the MDCS directory as its working directory and loaded packages from the
+  canonical `.venv`, it was force-stopped and a new Streamlit process was
+  started on the same address.
+- **Evidence:** `lsof -nP -iTCP:8501 -sTCP:LISTEN` identified the old and
+  replacement listeners without inspecting manuscript content. The replacement
+  command `.venv/bin/streamlit run app.py --server.headless true
+  --server.port 8501` reported that Uvicorn started on `127.0.0.1:8501`, and a
+  follow-up listener check showed the new Python process. Before the restart,
+  a fresh Streamlit AppTest rendered the active Import & Review page with zero
+  exceptions and zero error elements. The active layout artifact retained its
+  pre-restart modification time; no project file was deleted or replaced, and
+  no manuscript data was sent externally.
+- **Learning:** A bound port proves only that a process owns a socket. It does
+  not prove that the process is responsive or that its imported schema matches
+  current source files. Forced termination is acceptable only after resolving
+  the exact target and attempting graceful shutdown; it must never be based
+  on a broad Python-process match.
+- **Prevention / next check:** Add a project-scoped development launcher with a
+  PID file, an application-level health check, and a documented restart
+  command. The launcher should identify the exact MDCS process, attempt a
+  bounded graceful shutdown, escalate only that PID if necessary, confirm the
+  port is free, start the canonical `.venv` command, and verify a real app
+  render rather than relying only on the listening socket.
+
+## EL-032 — Diagnostic notes must not compete with actionable warnings
+
+- **Date:** 2026-07-27
+- **Status:** Resolved for Import & Review
+- **Area:** Review-page information hierarchy
+- **Observation:** Each saved AI reading or layout observation was rendered as
+  its own full-width blue alert. On the active page, four technical notes
+  occupied a large vertical area above the Digitization Studio even though
+  they required no immediate reviewer action.
+- **Evidence:** The previous render loop called `st.info()` once for every
+  `LayoutDocument.warning`. Import & Review now renders the active page with
+  one collapsed **Technical page notes (4)** expander and zero app exceptions
+  or errors. A regression fixture supplies three notes including one
+  duplicate, verifies a two-note collapsed section, and verifies that the note
+  is no longer emitted as an `st.info` alert. The separate crop warning beside
+  the source photograph remains visible. The exact canonical command
+  `.venv/bin/python -m unittest discover -s tests -v` ran 100 tests in 3.522
+  seconds and passed.
+- **Learning:** Persistent diagnostic evidence and immediate reviewer actions
+  need different visual weight. Removing technical observations loses useful
+  context, while promoting every observation to an alert makes genuinely
+  important warnings easier to overlook.
+- **Prevention / next check:** Keep non-actionable provider/layout observations
+  in a collapsed, counted technical section; de-duplicate only their display,
+  never the persisted artifact. Keep recapture, stale-correction, failed-read,
+  and source-fidelity warnings visible. Recheck this hierarchy whenever a new
+  page-quality signal is added. No manuscript data was sent externally during
+  this change or verification.
+
+## EL-033 — Fresh-process tests do not prove a long-running server reloaded
+
+- **Date:** 2026-07-27
+- **Status:** Mitigated manually; launcher automation remains open
+- **Area:** Runtime verification and UI delivery
+- **Observation:** The technical-note regression test and a fresh AppTest both
+  showed the new collapsed section, but the user's live browser still showed
+  four full-width alerts after refresh. The port-8501 Streamlit process had
+  retained the older imported `import_review` module.
+- **Evidence:** Read-only process inspection confirmed that the exact listener
+  used the MDCS workspace. It released the port after `SIGTERM`, and the
+  canonical `.venv` Streamlit command started a replacement Uvicorn server on
+  `127.0.0.1:8501`. The local command
+  `node /private/tmp/mdcs_cdp_notes_check.mjs` then reported
+  `oldTechnicalAlertCount: 0`, `technicalSectionCount: 1`,
+  `technicalSectionCollapsed: true`, `studioPresent: true`, and
+  `renderedExceptionCount: 0`. The canonical test result remains 100 tests in
+  3.522 seconds, all passing.
+- **Learning:** A passing fresh-process test proves the current files, while a
+  browser refresh may still exercise modules cached by a different
+  long-running Python process. User-visible completion requires checking the
+  actual serving process after UI or persisted-schema changes.
+- **Prevention / next check:** Until the project-scoped launcher proposed in
+  EL-031 exists, identify and gracefully restart the exact MDCS listener after
+  Python module changes, then verify the live browser DOM for the requested
+  outcome. Do not claim that refresh alone is sufficient. No project artifact
+  was changed and no manuscript data was sent externally during this runtime
+  recovery.
+
+## EL-034 — Primary consent copy should describe the boundary, not the stack
+
+- **Date:** 2026-07-27
+- **Status:** Resolved for the accurate-reading workflow
+- **Area:** Privacy communication and interface copy
+- **Observation:** The Import & Review caption named the provider and exposed
+  API-key handling, response-storage requests, image-detail settings, and the
+  internal verification pass. Those implementation details made a routine
+  reviewer action feel technical and disclosed more of the service stack than
+  the reviewer needed.
+- **Evidence:** Batch and single-page accurate-reading controls now use
+  vendor-neutral wording. Tests cover configured and unconfigured states and
+  reject the provider name in the visible caption or setup warning. The local
+  live-browser command `node /private/tmp/mdcs_cdp_copy_check.mjs` reported
+  `conciseConsentPresent: true`, while `oldProviderCaptionPresent`,
+  `providerNameVisible`, `apiKeyDetailVisible`,
+  `responseStorageDetailVisible`, and `fullImageDetailVisible` were all
+  `false`; the studio was present and rendered-exception count was zero. The
+  exact canonical command `.venv/bin/python -m unittest discover -s tests -v`
+  ran 100 tests in 3.048 seconds and passed.
+- **Learning:** Primary workflow copy should tell reviewers what action starts
+  processing, what data crosses the local boundary, and how results affect
+  saved text. Provider names and operational settings belong in technical
+  configuration or administrator documentation. Simplification must not hide
+  that a manuscript page is sent to an external service.
+- **Prevention / next check:** Keep the visible disclosure concise and
+  provider-neutral, preserve explicit button-triggered consent, and retain
+  detailed service behavior in technical documentation. Re-audit primary UI
+  copy whenever providers or request settings change. No manuscript data was
+  sent externally during this copy change or verification.
+
+## EL-035 — A configured Git remote is not a verified backup
+
+- **Date:** 2026-07-27
+- **Status:** Mitigated locally; remote verification pending
+- **Area:** Version control and recovery
+- **Observation:** MDCS had no Git history. The project is now initialized on
+  `main`, and the supplied GitHub URL is configured as `origin`, but the
+  pre-push `git ls-remote --heads origin` request returned “Repository not
+  found.” The local GitHub CLI diagnostic identified `NarhAyiku` as the active
+  account and reported that its saved token was invalid.
+- **Evidence:** The staged baseline contains 37 project files. `.gitignore`
+  excludes `.env`, `.streamlit/secrets.toml`, `.venv/`, `venv/`, caches, and
+  `manuscript_project/`; a staged filename-only credential-pattern scan found
+  no credential-shaped values. The exact canonical command
+  `.venv/bin/python -m unittest discover -s tests -v` ran 106 tests in 4.468
+  seconds and passed.
+- **Learning:** Local history, a configured remote, an authenticated GitHub
+  session, and a commit visible on the remote are separate states. A remote
+  URL alone does not provide off-machine recovery.
+- **Prevention / next check:** Refresh GitHub authentication, push the requested
+  baseline, and verify that local `main`, `origin/main`, and the remote branch
+  resolve to the same commit. Keep secrets and private manuscript working data
+  outside version control.
+
+## EL-036 — A page filter is not a complete batch boundary
+
+- **Date:** 2026-07-27
+- **Status:** Resolved for the current local batch workflow
+- **Area:** Batch storage and text integrity
+- **Observation:** The original manifest had one flat page list, while the
+  published reference, comparison decisions/report, and reviewed manuscript
+  were single global files. Filtering only the visible pages for a new batch
+  would still allow a prior batch's reference or decisions to appear in
+  comparison and export.
+- **Evidence:** Every page now has a validated batch ID; active page order and
+  compilation are batch-scoped, and non-default batches keep reference,
+  comparison, and reviewed-version artifacts in their own directories. A
+  legacy manifest is read as Batch 1 without moving files and is upgraded on
+  its next manifest write. Tests prove legacy migration, separate order and
+  artifacts, reuse of the same source image in separate batches, and sidebar
+  creation/switching. The exact canonical command
+  `.venv/bin/python -m unittest discover -s tests -v` ran 106 tests in 4.954
+  seconds and passed.
+- **Learning:** A batch is a data boundary, not only a list filter. Every
+  downstream input and saved decision that depends on those pages must carry
+  the same scope or stale material can silently enter a different export.
+- **Prevention / next check:** Keep page compilation, reference text,
+  comparison state, reviewed versions, and future jobs keyed by batch. Add an
+  explicit migration before any non-additive manifest change. A local browser
+  check exercised navigation but did not create a real batch or change the
+  active pilot manifest.
+
+## EL-037 — Removal actions must respect keyed-widget lifecycle boundaries
+
+- **Date:** 2026-07-27
+- **Status:** Resolved
+- **Area:** Streamlit state and recoverable removal
+- **Observation:** The first removal interaction test archived the page and
+  then tried to set `st.session_state["selected_page_id"] = None` after the
+  keyed page selector had already been instantiated. Streamlit raised
+  `StreamlitAPIException` even though the underlying recoverable archive
+  operation had completed.
+- **Evidence:** The redundant post-widget mutation was removed. On the next
+  rerun, the page list naturally excludes the archived page and selects the
+  next available page. The interaction test now proves confirmation, hiding,
+  source-file preservation, the Removed pages section, and restoration; the
+  full 106-test command passes.
+- **Learning:** Changing the option source for a keyed widget does not grant
+  permission to mutate that widget's session key later in the same script run.
+  Let the next rerun normalize it, or schedule a pending value before widget
+  creation.
+- **Prevention / next check:** Keep destructive-looking actions recoverable and
+  confirmation-gated. For future remove, batch-switch, or navigation controls,
+  mutate widget keys only in callbacks or before instantiation, and retain an
+  interaction test that clicks the actual action.

@@ -1,0 +1,69 @@
+# MDCS Continuity Protocol
+
+These instructions apply to the entire repository. Their purpose is to keep
+the project state, mistakes, and lessons available across context windows.
+
+## Start every material task here
+
+Before planning or changing the app:
+
+1. Read `docs/BUILD_STATUS.md`.
+2. Read `docs/ERROR_LEARNING.md`.
+3. Inspect the relevant source and tests. Repository evidence overrides the
+   docs when they disagree.
+4. Check the active Python environment before interpreting a failed test. The
+   canonical environment is `.venv/`, and the canonical test command is:
+
+   ```bash
+   .venv/bin/python -m unittest discover -s tests -v
+   ```
+
+5. Treat statuses in the docs as observations from their stated verification
+   date, not permanent facts.
+
+## Close every material task with a handoff
+
+Before declaring work complete:
+
+- Update `docs/BUILD_STATUS.md` when capabilities, dependencies, environment
+  wiring, test results, blockers, priorities, or the active pilot state changed.
+- Append a new entry to `docs/ERROR_LEARNING.md` when the work exposed a
+  reusable failure or lesson.
+- Record the exact verification command and result. Do not write “tests pass”
+  without a command and count.
+- Distinguish implemented behavior from proposed work and from behavior that
+  exists but has not been tested against real manuscript pages.
+- If the docs were stale, correct them in the same task.
+
+A material task is not fully handed off until these records describe the state
+the next context window will inherit.
+
+## What belongs in the error-learning ledger
+
+Add an entry for:
+
+- a failed test, runtime bug, or dependency/environment mismatch;
+- a security or privacy weakness;
+- a misleading metric or invalid product assumption;
+- an external-provider failure with a reusable lesson;
+- a real manuscript example that reveals a quality limitation;
+- a design choice required to prevent silent text corruption; or
+- a repeated manual recovery step that should become automation.
+
+Do not add routine commands, duplicated observations, or speculation without
+evidence. Keep old entries append-only. Resolve or supersede them with a dated
+follow-up instead of deleting history.
+
+## Evidence and safety rules
+
+- Never print, copy, log, commit, or document API-key values. It is acceptable
+  to record a variable name and whether it is present.
+- Do not send a manuscript image or text to an external API unless the user
+  explicitly authorizes that data transfer for the task.
+- Keep machine-suggested reconstructed wording separate from visible
+  transcription until a reviewer explicitly accepts it.
+- OCR/provider confidence is not transcription accuracy. Accuracy claims need
+  human ground truth and a reproducible metric such as CER or WER.
+- Source files, persisted artifacts, and tests are primary evidence. Label
+  untested expectations as proposed or unverified.
+

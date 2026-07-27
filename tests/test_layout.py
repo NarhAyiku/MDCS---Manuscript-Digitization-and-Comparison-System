@@ -1,0 +1,350 @@
+from __future__ import annotations
+
+import io
+import tempfile
+import unittest
+from pathlib import Path
+
+from PIL import Image
+from pydantic import ValidationError
+
+from mdcs.core import OCRResult, ProjectDataError, ProjectStore
+from mdcs.layout import (
+    BlockReference,
+    BoundingBox,
+    HeaderBlock,
+    LayoutDocument,
+    ManuscriptPageExtraction,
+    OverlayFragment,
+    ParagraphBlock,
+    ReadableSuggestion,
+    apply_document_edits,
+    attach_readable_suggestions,
+    character_error_rate,
+    extraction_to_document,
+    layout_from_plain_text,
+    layout_to_plain_text,
+)
+
+
+def sample_png() -> bytes:
+    output = io.BytesIO()
+    Image.new("RGB", (20, 20), "white").save(output, format="PNG")
+    return output.getvalue()
+
+
+def sample_extraction() -> ManuscriptPageExtraction:
+    return ManuscriptPageExtraction(
+        schema_version="1",
+        page_number="7",
+        detected_languages=["Akan", "English"],
+        page_header=[
+            HeaderBlock(
+                text="ƆMAN",
+                role="section",
+                alignment="center",
+                bounding_box=None,
+                uncertainties=[],
+            )
+        ],
+        body_paragraphs=[
+            ParagraphBlock(
+                text="Ɛ́yɛ ɔ́dɔ. Ŋŋ ⁷ ⁸",
+                first_line_indent="yes",
+                bounding_box=None,
+                uncertainties=[],
+            )
+        ],
+        special_passages=[],
+        footnotes=[],
+        reconstructed_overlay_fragments=[
+            OverlayFragment(
+                observed_fragment="torn",
+                suggested_reconstruction="repaired words",
+                evidence_basis="context_only",
+                target=BlockReference(section="body_paragraphs", index=0),
+                source_boxes=[],
+                uncertainties=[],
+                requires_human_review=True,
+            )
+        ],
+        reading_order=[
+            BlockReference(section="page_header", index=0),
+            BlockReference(section="body_paragraphs", index=0),
+        ],
+        warnings=[],
+    )
+
+
+class LayoutModelTests(unittest.TestCase):
+    def test_unicode_is_preserved_and_overlay_is_excluded_until_accepted(self) -> None:
+        extraction = sample_extraction()
+        document = extraction_to_document(
+            extraction,
+            page_id="page-1",
+            source_sha256="a" * 64,
+            model="test",
+        )
+        text = layout_to_plain_text(document)
+        self.assertIn("ƆMAN", text)
+        self.assertIn("Ɛ́yɛ ɔ́dɔ. Ŋŋ ⁷ ⁸", text)
+        self.assertIn("\n\n7", text)
+        self.assertNotIn("repaired words", text)
+        page_number = next(
+            block for block in document.blocks if block.kind == "page_number"
+        )
+        self.assertEqual(page_number.text, "7")
+
+        overlay = next(block for block in document.blocks if block.reconstructed)
+        corrected = apply_document_edits(
+            document,
+            {overlay.id: "accepted Ɛ text"},
+            {overlay.id: True},
+        )
+        self.assertIn("accepted Ɛ text", layout_to_plain_text(corrected))
+
+    def test_invalid_reading_reference_and_unreviewed_repair_are_rejected(self) -> None:
+        value = sample_extraction().model_dump(mode="json")
+        value["reading_order"] = [
+            {"section": "body_paragraphs", "index": 99}
+        ]
+        with self.assertRaises(ValidationError):
+            ManuscriptPageExtraction.model_validate(value)
+
+        value = sample_extraction().model_dump(mode="json")
+        value["reading_order"] = [
+            {"section": "page_header", "index": 0}
+        ]
+        with self.assertRaises(ValidationError):
+            ManuscriptPageExtraction.model_validate(value)
+
+        value = sample_extraction().model_dump(mode="json")
+        value["reconstructed_overlay_fragments"][0][
+            "requires_human_review"
+        ] = False
+        with self.assertRaises(ValidationError):
+            ManuscriptPageExtraction.model_validate(value)
+
+    def test_character_error_rate_normalizes_combining_accents(self) -> None:
+        self.assertEqual(character_error_rate("Ɛ\u0301", "Ɛ́"), 0.0)
+        self.assertEqual(character_error_rate("abc", "axc"), 1 / 3)
+
+    def test_readable_suggestions_survive_round_trip_but_not_plain_text(
+        self,
+    ) -> None:
+        document = extraction_to_document(
+            sample_extraction(),
+            page_id="page-1",
+            source_sha256="a" * 64,
+            model="test",
+        )
+        target = next(block for block in document.blocks if not block.reconstructed)
+        suggestion = ReadableSuggestion(
+            id="suggestion-0001",
+            block_id=target.id,
+            proposed_text="Ɛ́yɛ Ɔdomankoma ɔ́dɔ. Ŋŋ ⁷ ⁸",
+            proposed_label="(a)",
+            category="uncertain_reading",
+            evidence_basis="close_up_image",
+            source_boxes=[
+                BoundingBox(x=0.1, y=0.2, width=0.3, height=0.1)
+            ],
+            explanation="The close-up preserves the Akan characters.",
+            requires_human_review=True,
+        )
+
+        attached = attach_readable_suggestions(document, [suggestion])
+        restored = LayoutDocument.model_validate(
+            attached.model_dump(mode="json")
+        )
+
+        self.assertEqual(restored.suggestions, [suggestion])
+        self.assertNotIn("Ɔdomankoma", layout_to_plain_text(restored))
+        self.assertEqual(
+            [block.text for block in restored.blocks],
+            [block.text for block in document.blocks],
+        )
+
+        edited = apply_document_edits(
+            restored,
+            {target.id: "Human correction"},
+        )
+        self.assertEqual(edited.suggestions, [suggestion])
+
+    def test_invalid_readable_suggestion_target_and_review_flag_are_rejected(
+        self,
+    ) -> None:
+        document = extraction_to_document(
+            sample_extraction(),
+            page_id="page-1",
+            source_sha256="a" * 64,
+            model="test",
+        )
+        value = {
+            "id": "suggestion-0001",
+            "block_id": "missing-block",
+            "proposed_text": "candidate",
+            "category": "visible_correction",
+            "evidence_basis": "visible_image",
+            "source_boxes": [],
+            "explanation": "A proposed reading.",
+            "requires_human_review": True,
+        }
+        suggestion = ReadableSuggestion.model_validate(value)
+        with self.assertRaises(ValidationError):
+            attach_readable_suggestions(document, [suggestion])
+
+        value["requires_human_review"] = False
+        with self.assertRaises(ValidationError):
+            ReadableSuggestion.model_validate(value)
+
+        overlay = next(block for block in document.blocks if block.reconstructed)
+        value["block_id"] = overlay.id
+        value["requires_human_review"] = True
+        with self.assertRaises(ValidationError):
+            attach_readable_suggestions(
+                document,
+                [ReadableSuggestion.model_validate(value)],
+            )
+
+    def test_duplicate_readable_suggestion_ids_are_rejected(self) -> None:
+        document = layout_from_plain_text(
+            page_id="page-1",
+            source_sha256="a" * 64,
+            text="visible words",
+        )
+        target = document.blocks[0]
+        suggestion = ReadableSuggestion(
+            id="same-id",
+            block_id=target.id,
+            proposed_text="first proposal",
+            category="editorial_label",
+            evidence_basis="model_inference",
+            explanation="First proposal.",
+        )
+        duplicate = suggestion.model_copy(
+            update={"proposed_text": "second proposal"}
+        )
+        with self.assertRaises(ValidationError):
+            attach_readable_suggestions(document, [suggestion, duplicate])
+
+    def test_layout_block_verification_fields_are_backward_compatible(
+        self,
+    ) -> None:
+        document = layout_from_plain_text(
+            page_id="page-1",
+            source_sha256="a" * 64,
+            text="visible words",
+        )
+        self.assertEqual(document.blocks[0].verification_status, "not_checked")
+        self.assertIsNone(document.blocks[0].verification_note)
+
+
+class LayoutPersistenceTests(unittest.TestCase):
+    def test_invalid_model_copy_cannot_replace_saved_layout(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            store = ProjectStore(Path(directory) / "project")
+            page = store.add_uploads([("page.png", sample_png())])["added"][0]
+            baseline = layout_from_plain_text(
+                page_id=page["id"],
+                source_sha256=page["sha256"],
+                text="last valid reading",
+            )
+            store.save_layout_extraction(baseline)
+            invalid_block = baseline.blocks[0].model_copy(
+                update={"verification_status": "obsolete_status"}
+            )
+            invalid_document = baseline.model_copy(
+                update={"blocks": [invalid_block]}
+            )
+
+            with self.assertRaisesRegex(
+                ProjectDataError,
+                "existing saved version was left unchanged",
+            ):
+                store.save_layout_extraction(invalid_document)
+
+            restored = store.load_layout_extraction(page["id"])
+            self.assertIsNotNone(restored)
+            self.assertEqual(restored.extraction_id, baseline.extraction_id)
+            self.assertEqual(restored.blocks[0].text, "last valid reading")
+            history = list(
+                (store.layout_history_dir / "extracted" / page["id"]).glob(
+                    "*.json"
+                )
+            )
+            self.assertEqual(history, [])
+
+    def test_structured_correction_updates_plain_text_and_survives_reopen(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            store = ProjectStore(Path(directory) / "project")
+            page = store.add_uploads([("page.png", sample_png())])["added"][0]
+            store.save_ocr(
+                page["id"],
+                OCRResult("local words", 80.0, 2, []),
+                {"language": "eng"},
+            )
+            baseline = layout_from_plain_text(
+                page_id=page["id"],
+                source_sha256=page["sha256"],
+                text="Ɛ local words",
+            )
+            store.save_layout_extraction(baseline, {"provider": "local"})
+            first_block = baseline.blocks[0]
+            corrected = apply_document_edits(
+                baseline,
+                {first_block.id: "Ɔ corrected words"},
+            )
+            store.save_layout_correction(corrected)
+
+            reopened = ProjectStore(Path(directory) / "project")
+            self.assertEqual(
+                reopened.effective_text(page["id"]),
+                "Ɔ corrected words",
+            )
+            self.assertIsInstance(
+                reopened.load_layout_correction(page["id"]),
+                LayoutDocument,
+            )
+            self.assertFalse(reopened.layout_status(page["id"])["stale"])
+
+    def test_new_extraction_preserves_and_marks_human_work_stale(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            store = ProjectStore(Path(directory) / "project")
+            page = store.add_uploads([("page.png", sample_png())])["added"][0]
+            first = layout_from_plain_text(
+                page_id=page["id"],
+                source_sha256=page["sha256"],
+                text="first reading",
+            )
+            store.save_layout_extraction(first)
+            correction = apply_document_edits(
+                first,
+                {first.blocks[0].id: "human words"},
+            )
+            store.save_layout_correction(correction)
+            second = layout_from_plain_text(
+                page_id=page["id"],
+                source_sha256=page["sha256"],
+                text="different reading",
+            )
+            store.save_layout_extraction(second)
+
+            self.assertEqual(store.effective_text(page["id"]), "human words")
+            self.assertTrue(store.layout_status(page["id"])["stale"])
+            self.assertEqual(
+                layout_to_plain_text(
+                    store.first_layout_extraction(page["id"])
+                ),
+                "first reading",
+            )
+            history = list(
+                (store.layout_history_dir / "extracted" / page["id"]).glob(
+                    "*.json"
+                )
+            )
+            self.assertEqual(len(history), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
