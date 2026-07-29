@@ -26,7 +26,7 @@ accurate on the real manuscript.
 |---|---|---|
 | 0. Local OCR MVP | Complete | Import, preprocess, Tesseract OCR, correction, comparison, and basic exports work. |
 | 1. Structured reconstruction | Substantially implemented | Typed layout blocks, an explicit AI-first OpenAI vision action, independent close-up verification, review-only readable proposals, repair quarantine, layout editor, history, and book-style exports exist. |
-| 2. Pilot validation | In progress but under-evidenced | Only one active sample page is present; there is no human ground-truth corpus or batch accuracy report. |
+| 2. Pilot validation | In progress but under-evidenced | The active Batch 5 contains 12 pages, but there is still no human ground-truth corpus or batch accuracy report. |
 | 3. Production hardening | Not started | Multi-project storage, database/search, jobs, access control, recovery UI, monitoring, and deployment controls are deferred. |
 
 ## Implemented capability map
@@ -59,7 +59,7 @@ Use `.venv/`.
 
 ```text
 .venv/bin/python -m unittest discover -s tests -v
-Ran 106 tests in 4.468s
+Ran 109 tests in 4.081s
 OK
 ```
 
@@ -92,6 +92,11 @@ manifest-to-Batch-1 compatibility, page/order/reference/comparison isolation
 between batches, reuse of the same source image in separate batches, new-batch
 creation and switching, all four clickable workflow destinations, and
 confirmed recoverable page removal with source-file preservation and restore.
+It now also distinguishes a merely uploaded page from a genuine rough local
+reading, suppresses rough-reading warnings and diagnostic notes until a
+reading artifact exists, uses first-read action labels for unread pages, and
+keeps missing pages out of rough/source-check warning counts in Compare and
+Export.
 
 The reported `ProjectDataError` at the layout-loading boundary is not
 reproducible in a fresh canonical process: the active extraction and all 14
@@ -171,6 +176,23 @@ both batch and single-page call sites. A partially migrated revision attempted
 to unpack that object as a legacy three-item tuple and raised the reported
 `TypeError`. Both call paths now consume named result fields and are exercised
 by Streamlit smoke tests.
+
+An unread-page provenance defect is resolved. `layout_status()` previously
+defaulted to `local_tesseract` whenever no structured extraction existed, so
+an uploaded page with no OCR or layout artifact was labelled **Rough local
+draft** and received a corruption warning. The status now carries an explicit
+`has_reading` boundary. Unread pages show **Not read yet**, no technical note
+or rough-reader error, and the first-use **Read Accurately with AI** /
+**Create Rough Local Draft** actions. Compare and Export treat those pages as
+missing rather than rough or source-checkable.
+
+After restarting the port-8501 process, the local command
+`node /private/tmp/mdcs_cdp_unread_state_check.mjs` selected the real unread
+Page 5 in Batch 5 and confirmed **Waiting to be read**, **Not read yet**, the
+two first-reading actions, no rough badge, no false rough-reading error, no
+technical-note section, equal 1600-pixel page and viewport widths, and zero
+rendered exceptions. The check pressed no reading action and sent no
+manuscript data externally.
 
 ### Known environment drift
 
@@ -253,22 +275,27 @@ caches, and the private `manuscript_project/` working data.
 
 ## Active pilot evidence
 
-The current local project contains one imported page:
+As of the latest verification, the local project contains five batches and
+Batch 5 is active:
 
-- source resolution: **576 × 1280**;
-- state: a structured correction is saved, but the page is not source-checked;
-- current local OCR: **84.28 mean Tesseract confidence**, **439 words**, and
-  **67 words below the configured confidence threshold**;
-- current structured extraction: **10 blocks**—one header, three body
-  paragraphs, three special passages, two footnotes, and one unaccepted
-  displaced-strip fragment;
-- extraction provider: **OpenAI `gpt-5.6-sol`**; the effective saved document
-  is labelled `human_review` and points to that extraction;
-- close-up state: **one confirmed block, eight cropped/missing blocks, one
-  unverified reconstructed fragment, and eight review-only alternatives**;
-- source-checked: **no**.
+- **12** non-archived pages are present;
+- **5** pages have completed local preprocessing/OCR plus saved structured
+  OpenAI `gpt-5.6-sol` readings;
+- **7** pages are uploaded and waiting for their first reading;
+- the five local OCR artifacts contain **1,366** detected words in total and
+  confidence values from **19.67** to **91.55**; those are engine scores, not
+  transcription accuracy;
+- **0** active pages are source-checked;
+- the browser verification selected an unread page but did not process it or
+  change the 5-complete / 7-waiting state.
 
-The saved structured correction currently has the same block text, labels,
+The active batch is therefore partially processed and remains a draft. The
+five structured readings have not been measured against human ground truth,
+and the seven waiting pages have no transcription yet.
+
+### Earlier Batch 1 pilot evidence
+
+The earlier saved structured correction has the same block text, labels,
 types, and repair-acceptance choices as the underlying AI extraction: zero of
 10 blocks differ, all eight close-up alternatives remain review-only, and the
 overlay reconstruction remains unaccepted. Saving this correction proves only

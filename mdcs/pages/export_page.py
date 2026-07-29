@@ -79,16 +79,21 @@ def render(store: ProjectStore) -> None:
     )
     manuscript_text, missing_pages = store.compile_manuscript()
     pages = store.pages()
+    missing_page_ids = set(missing_pages)
     unchecked_pages = [
         page
         for page in pages
-        if not store.is_page_source_checked(page["id"])
+        if (
+            page["id"] not in missing_page_ids
+            and not store.is_page_source_checked(page["id"])
+        )
     ]
     rough_pages = [
         page
         for page in pages
         if (
-            store.layout_status(page["id"])["provider"] == "local_tesseract"
+            page["id"] not in missing_page_ids
+            and store.layout_status(page["id"])["provider"] == "local_tesseract"
             and not store.is_page_source_checked(page["id"])
         )
     ]

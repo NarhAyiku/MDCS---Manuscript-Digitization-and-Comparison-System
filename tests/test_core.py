@@ -65,6 +65,30 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(duplicate["added"], [])
         self.assertEqual(duplicate["skipped"], ["renamed.png"])
 
+    def test_unread_upload_is_distinct_from_a_rough_local_reading(self) -> None:
+        page = self.store.add_uploads(
+            [("waiting.png", png_bytes((20, 30, 40)))]
+        )["added"][0]
+
+        unread_status = self.store.layout_status(page["id"])
+
+        self.assertFalse(unread_status["has_reading"])
+        self.assertIsNone(unread_status["provider"])
+        self.assertIsNone(unread_status["model"])
+        self.assertEqual(self.store.baseline_layout(page["id"]).warnings, [])
+
+        self.store.save_ocr(
+            page["id"],
+            OCRResult("rough local words", 72.0, 3, []),
+            {"language": "eng"},
+        )
+        rough_status = self.store.layout_status(page["id"])
+
+        self.assertTrue(rough_status["has_reading"])
+        self.assertEqual(rough_status["provider"], "local_tesseract")
+        self.assertEqual(rough_status["model"], "tesseract")
+        self.assertEqual(len(self.store.baseline_layout(page["id"]).warnings), 1)
+
     def test_correction_falls_back_per_page_without_omitting_others(self) -> None:
         pages = self._add_three_pages()
         for index, page in enumerate(pages, start=1):

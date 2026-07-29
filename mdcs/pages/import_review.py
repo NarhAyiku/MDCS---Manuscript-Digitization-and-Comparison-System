@@ -971,12 +971,15 @@ def render(store: ProjectStore) -> None:
             _sync_editor_state(live_document)
 
     layout_status = store.layout_status(page["id"])
+    has_reading = bool(layout_status["has_reading"])
     page_is_source_checked = store.is_page_source_checked(page["id"])
     has_close_up_check = any(
         block.verification_status != "not_checked"
         for block in document.blocks
     )
-    if document.provider == "human_review":
+    if not has_reading:
+        source_name = "Not read yet"
+    elif document.provider == "human_review":
         source_name = (
             "Saved edits · rough local source"
             if layout_status["provider"] == "local_tesseract"
@@ -986,8 +989,10 @@ def render(store: ProjectStore) -> None:
         source_name = "AI reading + close-up check"
     elif layout_status["provider"] == "openai":
         source_name = "AI page reading"
-    else:
+    elif layout_status["provider"] == "local_tesseract":
         source_name = "Rough local draft"
+    else:
+        source_name = "Saved reading"
     badges = st.columns([1.05, 1.55, 1.65, 2.75])
     badges[0].markdown(
         f'<span class="mdcs-pill">{status_label(page)}</span>',
@@ -1002,10 +1007,15 @@ def render(store: ProjectStore) -> None:
             "AI readings are checked by section; review anything marked "
             "unclear or disputed."
         )
-    else:
+    elif layout_status["provider"] == "local_tesseract":
         badges[2].caption(
             "Local reader score (not accuracy): "
             f"{quality_display(page.get('ocr_confidence'))}"
+        )
+    else:
+        badges[2].caption(
+            "No text reading exists yet. Choose accurate reading or create a "
+            "rough local draft."
         )
     badges[3].caption(
         "Human corrections are preserved when a page is processed again."
@@ -1042,7 +1052,11 @@ def render(store: ProjectStore) -> None:
 
     reread_actions = st.columns([1.7, 1, 2.2])
     accurate_reread_clicked = reread_actions[0].button(
-        "Re-read Accurately with AI",
+        (
+            "Re-read Accurately with AI"
+            if has_reading
+            else "Read Accurately with AI"
+        ),
         type="primary",
         disabled=(
             not online_diagnostics.get("ready", False)
@@ -1056,7 +1070,7 @@ def render(store: ProjectStore) -> None:
         ),
     )
     rough_reread_clicked = reread_actions[1].button(
-        "Rebuild Rough Draft",
+        "Rebuild Rough Draft" if has_reading else "Create Rough Local Draft",
         disabled=(
             not local_diagnostics.get("ready", False)
             or not replacing_ai_with_rough
@@ -1212,6 +1226,8 @@ def render(store: ProjectStore) -> None:
                     preview_title = (
                         "### Cleaned Image — Source-Checked Text"
                     )
+                elif not has_reading:
+                    preview_title = "### Page Preview — Waiting to Be Read"
                 elif layout_status["provider"] == "local_tesseract":
                     preview_title = "### Rough Draft Preview — Not Exact"
                 else:
@@ -1219,12 +1235,18 @@ def render(store: ProjectStore) -> None:
                         "### AI Transcription Preview — Check the Source"
                     )
                 st.markdown(preview_title)
-                st.caption(
-                    "This book-like page is rendered from the same canonical "
-                    "text used for copying, comparison, and export. It does "
-                    "not translate, rewrite, or correct the wording. Switch "
-                    "to Edit text to make source-checked corrections."
-                )
+                if has_reading:
+                    st.caption(
+                        "This book-like page is rendered from the same canonical "
+                        "text used for copying, comparison, and export. It does "
+                        "not translate, rewrite, or correct the wording. Switch "
+                        "to Edit text to make source-checked corrections."
+                    )
+                else:
+                    st.caption(
+                        "No transcription exists for this page yet. Read it "
+                        "accurately or create a rough local draft first."
+                    )
                 st.iframe(
                     render_facsimile_html(
                         live_document,

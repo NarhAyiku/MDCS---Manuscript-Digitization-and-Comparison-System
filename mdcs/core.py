@@ -860,6 +860,7 @@ class ProjectStore:
         extracted = self.load_layout_extraction(page_id)
         if extracted is not None:
             return extracted
+        has_local_reading = self.ocr_path(page_id).exists()
         return layout_from_plain_text(
             page_id=page_id,
             source_sha256=page["sha256"],
@@ -867,6 +868,8 @@ class ProjectStore:
             warning=(
                 "Structured page reconstruction is not available yet; "
                 "the local text reading is shown."
+                if has_local_reading
+                else None
             ),
         )
 
@@ -902,6 +905,18 @@ class ProjectStore:
         extracted = self.load_layout_extraction(page_id)
         corrected = self.load_layout_correction(page_id)
         plain_corrected = self.corrected_path(page_id).exists()
+        has_local_reading = self.ocr_path(page_id).exists()
+        has_reading = bool(
+            extracted is not None
+            or corrected is not None
+            or plain_corrected
+            or has_local_reading
+        )
+        provider = (
+            extracted.provider
+            if extracted is not None
+            else ("local_tesseract" if has_reading else None)
+        )
         stale = bool(
             plain_corrected
             and extracted is not None
@@ -915,8 +930,13 @@ class ProjectStore:
             "corrected": corrected is not None or plain_corrected,
             "structured_correction": corrected is not None,
             "stale": stale,
-            "provider": extracted.provider if extracted else "local_tesseract",
-            "model": extracted.model if extracted else "tesseract",
+            "has_reading": has_reading,
+            "provider": provider,
+            "model": (
+                extracted.model
+                if extracted is not None
+                else ("tesseract" if has_reading else None)
+            ),
         }
 
     def save_ocr(

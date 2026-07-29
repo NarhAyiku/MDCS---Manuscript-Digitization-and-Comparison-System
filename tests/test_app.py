@@ -21,9 +21,9 @@ from mdcs.layout import (
 from mdcs.vlm import VLMRequestError
 
 
-def sample_png() -> bytes:
+def sample_png(color: str = "white") -> bytes:
     buffer = BytesIO()
-    Image.new("RGB", (80, 80), "white").save(buffer, format="PNG")
+    Image.new("RGB", (80, 80), color).save(buffer, format="PNG")
     return buffer.getvalue()
 
 
@@ -226,6 +226,110 @@ class StreamlitSmokeTests(unittest.TestCase):
                 )
                 self.assertEqual(store.archived_pages(), [])
                 self.assertTrue(raw_path.exists())
+
+    def test_unread_upload_is_not_presented_as_a_rough_local_draft(self) -> None:
+        with tempfile.TemporaryDirectory() as project_directory:
+            store = ProjectStore(project_directory)
+            store.add_uploads([("waiting.png", sample_png())])
+            with patch.dict(
+                os.environ,
+                {"MDCS_PROJECT_DIR": project_directory},
+            ):
+                app = AppTest.from_file("app.py", default_timeout=30).run()
+                app.sidebar.radio[0].set_value("Import & Review")
+                app.run()
+
+                self.assertEqual(list(app.exception), [])
+                self.assertTrue(
+                    any(
+                        "Not read yet" in markdown.value
+                        for markdown in app.markdown
+                    )
+                )
+                self.assertTrue(
+                    any(
+                        "No text reading exists yet" in caption.value
+                        for caption in app.caption
+                    )
+                )
+                self.assertFalse(
+                    any(
+                        "still based on a rough local reading" in error.value
+                        for error in app.error
+                    )
+                )
+                self.assertFalse(
+                    any(
+                        expander.label.startswith("Technical page notes")
+                        for expander in app.expander
+                    )
+                )
+                button_labels = {button.label for button in app.button}
+                self.assertIn("Read Accurately with AI", button_labels)
+                self.assertIn("Create Rough Local Draft", button_labels)
+
+    def test_unread_pages_are_missing_not_rough_in_compare_and_export(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as project_directory:
+            store = ProjectStore(project_directory)
+            pages = store.add_uploads(
+                [
+                    ("read.png", sample_png()),
+                    ("waiting.png", sample_png("gray")),
+                ]
+            )["added"]
+            read_page, waiting_page = pages
+            store.save_ocr(
+                read_page["id"],
+                OCRResult("Accurate page text", 90.0, 3, []),
+                {"language": "eng"},
+            )
+            store.save_layout_extraction(
+                LayoutDocument(
+                    page_id=read_page["id"],
+                    source_sha256=read_page["sha256"],
+                    extraction_id="accurate-reading",
+                    provider="openai",
+                    model="gpt-test",
+                    created_at="2026-07-27T00:00:00+00:00",
+                    blocks=[
+                        LayoutBlock(
+                            id="body-paragraph-0001",
+                            kind="body_paragraph",
+                            order=0,
+                            text="Accurate page text",
+                        )
+                    ],
+                )
+            )
+            self.assertEqual(store.get_page(waiting_page["id"])["status"], "uploaded")
+
+            with patch.dict(
+                os.environ,
+                {"MDCS_PROJECT_DIR": project_directory},
+            ):
+                app = AppTest.from_file("app.py", default_timeout=30).run()
+                for section in ("Compare & Review", "Export"):
+                    app.sidebar.radio[0].set_value(section)
+                    app.run()
+                    self.assertEqual(list(app.exception), [])
+                    self.assertFalse(
+                        any(
+                            "rough local reader" in error.value
+                            for error in app.error
+                        )
+                    )
+                    self.assertTrue(
+                        any(
+                            warning.value.startswith("1")
+                            and (
+                                "do not yet have text" in warning.value
+                                or "have no text" in warning.value
+                            )
+                            for warning in app.warning
+                        )
+                    )
 
     def test_invalid_layout_is_reported_without_a_redacted_app_crash(self) -> None:
         with tempfile.TemporaryDirectory() as project_directory:
@@ -1011,6 +1115,12 @@ class StreamlitSmokeTests(unittest.TestCase):
                     any(
                         "offline backups" in warning.value
                         for warning in app.warning
+                    )
+                )
+                self.assertTrue(
+                    any(
+                        "still based on a rough local reading" in error.value
+                        for error in app.error
                     )
                 )
 

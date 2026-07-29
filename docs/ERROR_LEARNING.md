@@ -867,3 +867,35 @@ manuscript text. Do not delete resolved entries; append a dated resolution.
   credentials, virtual environments, caches, and private manuscript working
   data excluded, and perform a clean-clone recovery check before relying on
   GitHub as a tested restore path.
+
+## EL-039 — Missing provenance must not be presented as rough provenance
+
+- **Date:** 2026-07-27
+- **Status:** Resolved
+- **Area:** Reading state and reviewer trust
+- **Observation:** An uploaded Batch 5 page with no OCR text, confidence,
+  words, or layout artifact was simultaneously shown as **Waiting to be read**
+  and **Rough local draft**, followed by the warning that its local reading
+  might contain English-looking substitutions. The editor correctly said no
+  reconstructed text existed.
+- **Evidence:** `ProjectStore.layout_status()` used `local_tesseract` as the
+  default provider whenever no extraction existed. Batch 5 metadata showed
+  five completed OpenAI readings and seven uploaded pages; the reported Page 5
+  was one of the unread seven. The core status now exposes `has_reading=False`
+  and `provider=None` until OCR, layout, or correction data exists. A fresh
+  local browser check selected that real Page 5 and found **Not read yet**, no
+  rough badge/error/technical note, and the correct first-reading actions.
+  The exact canonical command
+  `.venv/bin/python -m unittest discover -s tests -v` ran 109 tests in 4.081
+  seconds and passed.
+- **Learning:** Absence of a higher-quality artifact is not evidence that a
+  lower-quality artifact exists. “Unread,” “rough local,” “accurate AI,” and
+  “human edited” are separate provenance states; inventing a fallback state
+  produces contradictory guidance and misleading downstream counts.
+- **Prevention / next check:** Keep the explicit reading-existence boundary in
+  Import, Compare, and Export. Regression tests must cover both an unread
+  upload and a real local draft, and missing pages must stay out of rough and
+  source-check warnings. The first targeted cross-page test initially failed
+  only because its assertion omitted the word “imported”; the assertion was
+  corrected and the product behavior passed. No reading button was pressed and
+  no manuscript data was sent externally during this diagnosis or verification.
