@@ -899,3 +899,36 @@ manuscript text. Do not delete resolved entries; append a dated resolution.
   only because its assertion omitted the word “imported”; the assertion was
   corrected and the product behavior passed. No reading button was pressed and
   no manuscript data was sent externally during this diagnosis or verification.
+
+## EL-040 — A partitioning report must account for every input row
+
+- **Date:** 2026-07-29
+- **Status:** Resolved
+- **Area:** Ground-truth evaluation reporting
+- **Observation:** The first evaluation report split pages into "scored",
+  "stale ground truth", and "awaiting a human transcription". A page that
+  had a finished human transcription but no machine reading matched none of
+  those branches and vanished from the report entirely. A CLI round trip on
+  a disposable project saved a transcription successfully and the report
+  then said "Pages with human ground truth: 0".
+- **Evidence:** `ProjectStore.evaluate_pages()` only appended an evaluation
+  row inside `for reading in self.page_readings(page_id)`. With no readings
+  the loop body never ran, and coverage counts derived from those rows, so
+  completed transcription work was reported as nonexistent. The method now
+  returns four disjoint groups — evaluations, stale, missing, unread — and a
+  test asserts every page lands in exactly one. Traits from unread ground
+  truth also count toward representativeness, because that is a property of
+  the transcriptions collected rather than of what a machine has read.
+  `.venv/bin/python -m unittest discover -s tests -v` ran 139 tests and
+  passed.
+- **Learning:** When a report classifies inputs into named groups, the
+  groups must be exhaustive, and the code should be shaped so that adding a
+  case forces the classification to stay complete. A dropped case is worse
+  than a wrong number here: an empty coverage figure reads as "no work has
+  been done" and would have quietly discredited real transcription effort.
+- **Prevention / next check:** Keep the "every page appears in exactly one
+  group" test. Any future evaluation dimension — a second provider, a
+  re-read, a review-time metric — must extend the partition rather than add
+  another silent `continue`. The defect was found by running the real CLI
+  end to end on a throwaway project, not by the unit tests written first;
+  keep exercising new tooling against real stored data before trusting it.

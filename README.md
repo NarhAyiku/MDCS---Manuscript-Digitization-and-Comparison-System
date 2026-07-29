@@ -119,6 +119,31 @@ rough local backup; they do not replace a better photograph or a human-verified
 transcription. Review every page before treating comparison or export as
 authoritative.
 
+## Measuring accuracy
+
+Confidence scores and agreement between models are not accuracy. The only
+way to know how good a reading is, is to compare it with a transcription a
+person verified against the photograph.
+
+```bash
+python scripts/mdcs_eval.py list                       # pages and their state
+python scripts/mdcs_eval.py template <page-id> > p.json
+# type the diplomatic transcription into p.json, then:
+python scripts/mdcs_eval.py add p.json
+python scripts/mdcs_eval.py report                     # CER, WER, block F1
+```
+
+`report` writes `manuscript_project/evaluation/report.json` and `report.md`,
+comparing local Tesseract with each stored provider reading. It contacts no
+provider and changes no manuscript text.
+
+Transcribe exactly what the photograph shows. Do not translate, modernise,
+or correct the printed spelling — if the page prints `Odomankoma` in a
+footnote and `Ɔdomankoma` in the body, both belong in the transcription as
+printed. Mark a photograph that cuts off text as `cropped`: those pages are
+aggregated separately, because no system can reach zero error on pixels that
+were never captured.
+
 ## Tests
 
 The core tests use Python's standard library test runner:

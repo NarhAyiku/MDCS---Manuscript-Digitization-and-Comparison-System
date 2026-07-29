@@ -19,6 +19,7 @@ import io
 import json
 import os
 import re
+import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -320,6 +321,7 @@ class VLMProcessingResult:
     prepared_width: int
     prepared_height: int
     usage: dict[str, Any]
+    latency_seconds: float | None = None
     verification_response_id: str | None = None
     verification_request_fingerprint: str | None = None
     verification_prompt_version: str | None = None
@@ -348,6 +350,7 @@ class VLMProcessingResult:
             "prepared_width": self.prepared_width,
             "prepared_height": self.prepared_height,
             "usage": self.usage,
+            "latency_seconds": self.latency_seconds,
             "verification": {
                 "response_id": self.verification_response_id,
                 "request_fingerprint": self.verification_request_fingerprint,
@@ -1382,6 +1385,7 @@ def process_manuscript_vlm(
             timeout_seconds=timeout_seconds,
         )
     )
+    request_started = time.perf_counter()
     try:
         response = active_client.responses.parse(
             model=requested_model,
@@ -1412,6 +1416,7 @@ def process_manuscript_vlm(
         raise VLMRequestError(
             "The online page reconstruction request failed."
         ) from exc
+    latency_seconds = round(time.perf_counter() - request_started, 3)
 
     status = getattr(response, "status", None)
     if status != "completed":
@@ -1490,6 +1495,7 @@ def process_manuscript_vlm(
         prepared_width=prepared.width,
         prepared_height=prepared.height,
         usage=_usage_dict(response),
+        latency_seconds=latency_seconds,
         verification_response_id=(
             verification.response_id if verification else None
         ),

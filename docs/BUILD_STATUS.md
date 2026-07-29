@@ -49,6 +49,7 @@ accurate on the real manuscript.
 | Published-text comparison | Exact, case-sensitive token alignment with per-difference decisions and a saved reviewed version. Canonically equivalent Unicode sequences compare equal, while case, punctuation, diacritics, and Ghanaian/phonetic characters remain significant | Works; alignment is whole-document rather than page/section aware. Compare shows a draft warning for pages that are not source-checked |
 | Export | TXT, DOCX, plain PDF, HTML, Markdown, book-style PDF, and comparison HTML. Unicode-capable font stacks are used for HTML/editor views; PDF export now fails closed rather than silently falling back to a font that can drop glyphs | Covered by format, Unicode, fail-closed, and reopen tests. Cross-machine HTML/DOCX rendering still depends on an appropriate installed font because no font is bundled |
 | Project package | Core can build a ZIP with manifest, quality report, page text, layouts, reference, and comparison | Tested in core but not exposed as a download in the current Export UI |
+| Ground-truth evaluation | `mdcs/evaluation.py` stores human diplomatic transcriptions per page, scores every stored machine reading with CER, WER, and reading-order-aware block precision/recall/F1, and builds a deterministic JSON/Markdown comparison report. `scripts/mdcs_eval.py` provides `list`, `template`, `add`, and `report`. Provider latency is now recorded at the request boundary | The harness is tested and verified against the real project, which currently holds **zero** human transcriptions. Ground truth must be attributed to a person; the model rejects provider and OCR-engine names. It measures agreement with a transcription, not correctness of the manuscript |
 | Search and scale | None | No SQLite/FTS index, background queue, multi-project manager, or automatic page mapping |
 
 ## Verified test and runtime state
@@ -59,7 +60,7 @@ Use `.venv/`.
 
 ```text
 .venv/bin/python -m unittest discover -s tests -v
-Ran 109 tests in 4.081s
+Ran 139 tests in 4.234s
 OK
 ```
 
@@ -97,6 +98,38 @@ reading, suppresses rough-reading warnings and diagnostic notes until a
 reading artifact exists, uses first-read action labels for unread pages, and
 keeps missing pages out of rough/source-check warning counts in Compare and
 Export.
+
+The latest run adds **30** evaluation tests: word error rate over exact
+whitespace tokens, reading-order-aware block scoring, rejection of provider
+and OCR-engine names in the transcriber field, refusal to attach a
+transcription to a photograph with a different SHA-256, exclusion of
+unaccepted reconstructed blocks from scores, omission of block metrics for
+the structure-blind local reader, exclusion of human corrections from system
+scoring, deterministic report output under input reordering, separation of
+complete-capture from cropped aggregates, and the four disjoint page groups
+that keep every page visible in the report.
+
+### Evaluation harness state
+
+`mdcs/evaluation.py` and `scripts/mdcs_eval.py` implement the measurement
+half of the highest-priority milestone. Verified against the real local
+project on 2026-07-29: `mdcs_eval.py list` correctly reported 13 pages, six
+of which carry both a local Tesseract reading and a saved
+`openai:gpt-5.6-sol` extraction, and `report` correctly reported **0** pages
+with human ground truth and 13 awaiting transcription. No provider call was
+made and no manuscript text was written.
+
+Three deliberate constraints:
+
+- ground truth is bound to one photograph by SHA-256, and a re-photographed
+  page is reported as stale rather than scored;
+- the local reader receives no block-detection score, because it does not
+  classify page structure and a fabricated number would misrepresent it;
+- cropped captures are aggregated separately from complete ones, because a
+  cropped photograph caps achievable accuracy for every system equally.
+
+The harness cannot produce the transcriptions themselves. Until a person
+types them, every aggregate in the report is empty by construction.
 
 The reported `ProjectDataError` at the layout-loading boundary is not
 reproducible in a fresh canonical process: the active extraction and all 14
@@ -378,16 +411,29 @@ ground truth for pixels missing from the photograph.
 Build a 10–20 page evaluation set representing clean, faded, skewed, damaged,
 footnoted, and special-layout pages. For each page, preserve:
 
-1. the original photograph and a capture-quality decision;
-2. a human-verified diplomatic transcription;
-3. expected page blocks and reading order;
-4. local Tesseract output;
-5. authorized provider outputs with model, prompt, cost, and latency metadata;
-6. CER, WER, block-detection accuracy, review time, and failure notes.
+1. the original photograph and a capture-quality decision — **implemented**
+   (`capture_decision` and `page_traits` on `GroundTruthPage`);
+2. a human-verified diplomatic transcription — **storage implemented, no
+   transcription written yet**;
+3. expected page blocks and reading order — **implemented**
+   (`expected_blocks`);
+4. local Tesseract output — **already stored and scored**;
+5. authorized provider outputs with model, prompt, cost, and latency
+   metadata — **implemented**; latency is now measured at the request
+   boundary, and token usage was already persisted;
+6. CER, WER, block-detection accuracy, review time, and failure notes —
+   **CER, WER, and block precision/recall/F1 implemented**; review time and
+   structured failure notes are not yet captured.
 
-The milestone is complete when MDCS can produce a reproducible report comparing
-local OCR and each enabled provider without silently accepting reconstructed
-wording.
+The measurement half is done: `scripts/mdcs_eval.py report` produces a
+deterministic JSON/Markdown comparison of local OCR against each stored
+provider reading, excluding unaccepted reconstructed wording exactly as
+exports do.
+
+The milestone is **not** complete. It now blocks on human work that no code
+can substitute for: typing 10–20 diplomatic transcriptions. The next
+concrete step is to choose the pages, recapture any that are cropped, and
+run `template` → fill → `add` for each.
 
 ## Proposed bulk-processing architecture
 
@@ -424,9 +470,13 @@ issue.
 3. Extend the implemented repeated-edge crop warning with validated blur,
    glare, skew, and minimum-readable-text checks.
 4. Surface stored low-confidence word boxes directly over the page viewer.
-5. Add ground-truth CER/WER and layout evaluation across the pilot set.
+5. ~~Add ground-truth CER/WER and layout evaluation across the pilot set.~~
+   The harness exists and is tested; **write the transcriptions**. Nothing
+   about accuracy can be claimed until this is done.
 6. Expand the completed one-page authorized OpenAI check to a cost-limited
    10–20 page pilot with human-verified diplomatic transcripts.
+7. Expose the evaluation set in the Streamlit UI so transcriptions can be
+   typed beside the photograph instead of edited as JSON files.
 
 ### P1 — after accuracy is measurable
 

@@ -20,6 +20,15 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 from xml.etree import ElementTree
 
+from .evaluation import (
+    GroundTruthPage,
+    PageSystemEvaluation,
+    build_report,
+    document_reading,
+    evaluate_reading,
+    format_report_markdown,
+    local_reading,
+)
 from .layout import (
     LayoutDocument,
     document_fingerprint,
@@ -282,6 +291,8 @@ class ProjectStore:
         self.layout_corrected_dir = self.root / "layout" / "corrected"
         self.layout_history_dir = self.root / "layout" / "history"
         self.exports_dir = self.root / "exports"
+        self.evaluation_dir = self.root / "evaluation"
+        self.ground_truth_dir = self.evaluation_dir / "ground_truth"
         self.manifest_path = self.root / "project.json"
 
         for directory in (
@@ -295,6 +306,8 @@ class ProjectStore:
             self.layout_corrected_dir,
             self.layout_history_dir,
             self.exports_dir,
+            self.evaluation_dir,
+            self.ground_truth_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
 
@@ -1256,6 +1269,186 @@ class ProjectStore:
                 }
             )
         return rows
+
+    # ------------------------------------------------------------------
+    # Ground-truth evaluation
+    # ------------------------------------------------------------------
+
+    def ground_truth_path(self, page_id: str) -> Path:
+        return self.ground_truth_dir / f"{page_id}.json"
+
+    def evaluation_report_path(self, suffix: str = "json") -> Path:
+        return self.evaluation_dir / f"report.{suffix}"
+
+    def save_ground_truth(self, truth: GroundTruthPage) -> GroundTruthPage:
+        """Persist a human transcription, bound to the current photograph.
+
+        The page must exist and its SHA-256 must match, so a transcription
+        can never be silently attached to a different image.
+        """
+
+        page = self.get_page(truth.page_id)
+        if truth.source_sha256 != page["sha256"]:
+            raise ValueError(
+                "This transcription was made from a different photograph "
+                "than the one stored for this page."
+            )
+        validated = GroundTruthPage.model_validate(
+            truth.model_dump(mode="json")
+        )
+        _atomic_write_text(
+            self.ground_truth_path(truth.page_id),
+            json.dumps(
+                validated.model_dump(mode="json"),
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+        )
+        return validated
+
+    def load_ground_truth(self, page_id: str) -> GroundTruthPage | None:
+        path = self.ground_truth_path(page_id)
+        if not path.exists():
+            return None
+        try:
+            return GroundTruthPage.model_validate(
+                json.loads(path.read_text(encoding="utf-8"))
+            )
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            raise ProjectDataError(
+                f"Cannot read the ground-truth transcription at {path}."
+            ) from exc
+
+    def delete_ground_truth(self, page_id: str) -> bool:
+        path = self.ground_truth_path(page_id)
+        if not path.exists():
+            return False
+        path.unlink()
+        return True
+
+    def ground_truth_page_ids(self) -> list[str]:
+        return sorted(
+            path.stem for path in self.ground_truth_dir.glob("*.json")
+        )
+
+    def page_readings(self, page_id: str) -> list[Any]:
+        """Every scorable machine reading stored for one page.
+
+        Human corrections are deliberately excluded: scoring a reviewer's
+        own edits against their own transcription measures nothing.
+        """
+
+        readings: list[Any] = []
+        if self.ocr_path(page_id).exists():
+            text = self.ocr_text(page_id)
+            if text.strip():
+                readings.append(local_reading(text))
+        loaded = self._load_layout_artifact(self.layout_extracted_path(page_id))
+        if loaded is not None:
+            document, metadata = loaded
+            provider = document.provider or "unknown"
+            readings.append(
+                document_reading(
+                    document,
+                    system=f"{provider}:{document.model}",
+                    metadata=metadata,
+                )
+            )
+        return readings
+
+    def evaluate_pages(self) -> dict[str, list[Any]]:
+        """Score every page that has a usable human transcription.
+
+        Reports four disjoint groups so no page can disappear: scored
+        evaluations, ground truth that no longer matches its photograph,
+        ground truth with nothing to score against, and pages still
+        awaiting a human transcription.
+        """
+
+        evaluations: list[PageSystemEvaluation] = []
+        stale: list[dict[str, Any]] = []
+        missing: list[dict[str, Any]] = []
+        unread: list[dict[str, Any]] = []
+
+        for page in self.all_pages():
+            page_id = page["id"]
+            summary = {
+                "page_id": page_id,
+                "batch_id": page["batch_id"],
+                "order": page["order"],
+                "source_filename": page["original_name"],
+            }
+            truth = self.load_ground_truth(page_id)
+            if truth is None:
+                missing.append(summary)
+                continue
+            if truth.source_sha256 != page["sha256"]:
+                stale.append(
+                    {
+                        **summary,
+                        "transcribed_sha256": truth.source_sha256,
+                        "current_sha256": page["sha256"],
+                    }
+                )
+                continue
+            readings = self.page_readings(page_id)
+            if not readings:
+                # Traits travel with the summary so an unread transcription
+                # still counts toward evaluation-set representativeness.
+                unread.append(
+                    {
+                        **summary,
+                        "capture_decision": truth.capture_decision,
+                        "page_traits": list(truth.page_traits),
+                    }
+                )
+                continue
+            for reading in readings:
+                evaluations.append(evaluate_reading(truth, reading))
+        return {
+            "evaluations": evaluations,
+            "stale": stale,
+            "missing": missing,
+            "unread": unread,
+        }
+
+    def build_evaluation_report(
+        self,
+        *,
+        target_page_count: int = 10,
+    ) -> dict[str, Any]:
+        groups = self.evaluate_pages()
+        return build_report(
+            groups["evaluations"],
+            stale_pages=groups["stale"],
+            unevaluated_pages=groups["missing"],
+            unread_pages=groups["unread"],
+            target_page_count=target_page_count,
+        )
+
+    def save_evaluation_report(
+        self,
+        report: dict[str, Any] | None = None,
+        *,
+        target_page_count: int = 10,
+    ) -> dict[str, Any]:
+        """Write the report as reproducible JSON plus a readable Markdown copy."""
+
+        if report is None:
+            report = self.build_evaluation_report(
+                target_page_count=target_page_count
+            )
+        _atomic_write_text(
+            self.evaluation_report_path("json"),
+            json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True)
+            + "\n",
+        )
+        _atomic_write_text(
+            self.evaluation_report_path("md"),
+            format_report_markdown(report),
+        )
+        return report
 
     def build_export_package(
         self,
