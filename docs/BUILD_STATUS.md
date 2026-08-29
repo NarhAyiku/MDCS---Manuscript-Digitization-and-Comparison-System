@@ -19,6 +19,84 @@ configuration still match the code, and no secret or manuscript artifact is
 included. A push or live deployment remains an explicit external action and
 must be reported separately from deploy readiness.
 
+## Sign-in and connection wording (2026-08-29)
+
+The sign-in gate is now a designed page rather than a bare form. It carries the
+seal and wordmark, a back button to the landing, sign-in and create-account
+tabs, forgotten-password recovery, and confirmation resend. Third-party
+providers are offered when `MDCS_OAUTH_PROVIDERS` names them (`google` first),
+returning through PKCE with the code verifier held per visitor rather than in
+the process-wide Supabase client — see EL-058, which is a concurrency defect
+single-user testing would never surface.
+
+`handle_auth_return()` runs in `app.py` before the landing check, because a
+browser coming back from Google or a reset email arrives at the site root and
+must not be shown the marketing page instead of having its round trip
+finished.
+
+Streamlit's own "server is not responding / are you connected to the internet?"
+dialog is rewritten to MDCS wording by `mdcs/connection_notice.py`. The rewrite
+is browser-side by necessity: the dialog appears precisely when Python has
+stopped answering. See EL-056.
+
+`.env` had a malformed line that had been warning on every run since at least
+July; it is commented out and all five keys now parse. The value on it differs
+from the valid `GEMINI_API_KEY`, so **which Gemini key is intended is an open
+question for the owner** (EL-059).
+
+Verified: 472 tests pass, and the gate renders through `AppTest` with no
+exception and no deprecation warning.
+
+## Publication-ready Word export (2026-08-29)
+
+`mdcs/docx_apparatus.py` is a new, export-independent layer holding the book
+apparatus `python-docx` 1.2 does not model: real Word footnotes (their own
+package part, content type and relationship), bookmarks and internal links,
+automatic hyphenation, kerning, and recto section starts. It is written
+against OOXML directly and is deliberately not tied to one export, so the
+manuscript side can be brought onto it without a second implementation.
+
+The E-Book Studio Word export now uses it:
+
+- **Real footnotes.** Notes are filed in `word/footnotes.xml` and referenced
+  from the body, so Word numbers, positions and renumbers them. The reference
+  is planted at the printed marker where one can be found, which also removes
+  the duplicated mark the reading carries.
+- **Clickable contents.** Entries link to their headings by bookmark. A live
+  `TOC` field was rejected deliberately — see EL-062, it would print Word's
+  page count against the original's folios.
+- **Chapters open on a recto**, as printed books do.
+- **Hyphenation and kerning**, which is what stops justified text opening
+  rivers of white space.
+- **A body face chosen by verified coverage**, the way the PDF export already
+  chose one. Handsome candidates are listed first and skipped when they cannot
+  spell the book: Georgia and Palatino have no ɛ, so this book is set in Times
+  New Roman on evidence rather than by default (EL-063).
+- **Raised characters set as real superscript** rather than as exotic glyphs,
+  so a marker above three is never a missing glyph (EL-064).
+- **Leading, ligatures and an `en-GB` language tag** — the last so a book of
+  Ghanaian material is not underlined as misspelled throughout and is
+  hyphenated by the right language's rules.
+
+Verified end to end on the real 731-page book (`batch-0010`): builds in ~31 s
+to 1.96 MB, 450 bookmarks against 450 links with none dead, footnote
+references matching notes filed, 67 recto chapter starts, all 2,921 XML parts
+well-formed, no raised character left undrawable, and the file opens in macOS
+`textutil` — a reader independent of `python-docx`. Paragraph styles are now `MDCS Book Body` (2,086), `Heading 1`
+(349) and `Heading 2` (300), so Word's navigation pane works.
+
+**Open finding:** that 731-page constitutional law sourcebook produced only
+**three** footnotes. The export is not the limit — `entry.footnotes` is
+almost never populated by the reading. Footnote recognition during page
+reading is the next thing to look at, and is worth far more to the finished
+book than any further typography.
+
+**The manuscript-side export is untouched and still a facsimile.** Its
+"Download Book-style Word" writes 4,908 paragraphs of which every one is
+`Normal`, 15% of them blank spacers, with no contents, no real footnotes and
+no page furniture. That is by design — it mirrors the photographed page — but
+it is not a publishable book and should not be offered as one.
+
 ## Where the build is now
 
 MDCS has moved beyond a basic OCR MVP. It currently provides a working
@@ -367,11 +445,11 @@ manuscript data externally.
 
 ### Known environment drift
 
-A second folder, `venv/`, is stale. Running the same suite there produced seven
-test-module import errors because at least `pydantic` and `python-docx` were
-missing. This is an environment-sync failure, not evidence that the 58 tested
-behaviors are broken. Remove or rebuild the duplicate only after confirming it
-is not being used by an active process.
+A second folder, `venv/`, was stale and has been removed (2026-08-29, 605 MB
+reclaimed). It was confirmed unused first: the running server and the test
+suite both execute from `.venv`, no process held a file under `venv/`, and the
+path is gitignored. `.venv` is the only environment; rebuild from
+`requirements.txt` if a second one is ever wanted.
 
 ### Framework and browser verification
 

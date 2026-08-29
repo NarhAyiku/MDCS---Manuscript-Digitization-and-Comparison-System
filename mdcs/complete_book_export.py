@@ -100,6 +100,23 @@ _SERIF_FONT_CANDIDATES = (
     },
 )
 
+#: Faces to set the Word book in, best first. Each is named as Word knows it
+#: and paired with a local file so its coverage can actually be checked. A
+#: handsome face that cannot render this book's characters is not a candidate:
+#: Georgia and Palatino, for instance, have no ɛ, which is not a compromise a
+#: book of Ghanaian material can make.
+_WORD_SERIF_CANDIDATES = (
+    ("Cambria", "/System/Library/Fonts/Supplemental/Cambria.ttc"),
+    ("Palatino Linotype", "/System/Library/Fonts/Palatino.ttc"),
+    ("Georgia", "/System/Library/Fonts/Supplemental/Georgia.ttf"),
+    ("Times New Roman", "/System/Library/Fonts/Supplemental/Times New Roman.ttf"),
+)
+
+#: Proofing and hyphenation language for the finished book. Ghanaian English
+#: follows British spelling, and the tag also stops Word hyphenating by
+#: American rules.
+_BOOK_LANGUAGE = "en-GB"
+
 _BLANK_NOTE = "This page is blank in the original book."
 
 #: Page furniture modes, deciding what the header and footer carry.
@@ -138,6 +155,35 @@ def _edition_notice_lines(draft: BookDraft) -> list[str]:
     lines.append("The pagination mirrors the original, page for page.")
     lines.append("Made with MDCS · E-Book Studio")
     return lines
+
+
+#: The marks a printed footnote is called by, in the order they are tried.
+#: Superscript digits come first because that is what the reader carries.
+_FOOTNOTE_MARKS = "¹²³⁴⁵⁶⁷⁸⁹⁰*†‡§¶"
+
+
+def _split_footnote_marker(footnote: str) -> tuple[str, str]:
+    """Separate a note's printed marker from the note itself.
+
+    A reading keeps the marker at the head of the note ("¹ Rattray, p. 214")
+    and again in the body where the note is called. Knowing the marker is what
+    lets the reference be planted where the original put it, rather than
+    appended to whatever paragraph happens to be last.
+    """
+
+    text = footnote.strip()
+    if not text:
+        return "", ""
+    marker = ""
+    for character in text:
+        if character in _FOOTNOTE_MARKS or (character.isdigit() and not marker):
+            marker += character
+            continue
+        break
+    if not marker:
+        return "", text
+    remainder = text[len(marker) :].lstrip(" .)]")
+    return marker, remainder or text
 
 
 def _resolve_image(
@@ -261,8 +307,45 @@ def complete_book_docx_bytes(
     except ImportError as exc:  # pragma: no cover - handled by readiness UI
         raise RuntimeError("Word export support is not installed.") from exc
 
+    from mdcs.docx_apparatus import (
+        Footnotes,
+        add_internal_link,
+        bookmark,
+        enable_hyphenation,
+        enable_ligatures,
+        font_covering,
+        normalise_raised_characters,
+        safe_anchor,
+        set_kerning,
+        set_language,
+        set_leading,
+        start_on_recto,
+        update_fields_on_open,
+    )
+
     ink = RGBColor(*INK_RGB)
     muted = RGBColor(107, 110, 102)
+
+    # Raised characters are set as real superscript further down, so they are
+    # not among the characters the face has to carry.
+    from mdcs.docx_apparatus import _RAISED
+
+    required = {
+        character
+        for character in _draft_characters(draft)
+        if character not in _RAISED
+    }
+    # On a host with none of these font files — the Linux container, for
+    # instance — no candidate can be verified and the export falls back to
+    # Times New Roman, which is both the safest name to put in a Word file and
+    # the face with the widest coverage of this material anyway. Choosing a
+    # face must never be able to stop a book being built.
+    try:
+        serif_name = (
+            font_covering(required, _WORD_SERIF_CANDIDATES) or _SERIF_FONT_NAME
+        )
+    except Exception:
+        serif_name = _SERIF_FONT_NAME
 
     document = Document()
     document.core_properties.title = draft.title
@@ -286,7 +369,7 @@ def complete_book_docx_bytes(
     text_width = Inches(6) - Inches(0.85) - Inches(0.7)
 
     normal = document.styles["Normal"]
-    normal.font.name = _SERIF_FONT_NAME
+    normal.font.name = serif_name
     normal.font.size = Pt(11)
     normal.font.color.rgb = ink
 
@@ -297,12 +380,33 @@ def complete_book_docx_bytes(
         "MDCS Book Body", WD_STYLE_TYPE.PARAGRAPH
     )
     body_style.base_style = document.styles["Normal"]
-    body_style.font.name = _SERIF_FONT_NAME
+    body_style.font.name = serif_name
     body_style.font.size = Pt(11)
     body_style.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
     body_style.paragraph_format.first_line_indent = Inches(0.3)
     body_style.paragraph_format.space_after = Pt(0)
     body_style.paragraph_format.widow_control = True
+
+    # Justified text without hyphenation opens rivers of white space between
+    # words, which is the clearest sign a book was generated rather than
+    # typeset. Kerning is what the typeface was drawn to be read with.
+    enable_hyphenation(document)
+    set_kerning(normal)
+    set_kerning(body_style)
+    enable_ligatures(normal)
+    enable_ligatures(body_style)
+    # Word's single spacing crowds an 11-point serif and greys the page; a
+    # book leads roughly a fifth over the type size.
+    set_leading(body_style, points=13.4)
+    # Untagged, a book of Ghanaian material is proofed against Word's default
+    # and underlined as misspelled almost throughout.
+    set_language(document, _BOOK_LANGUAGE)
+    update_fields_on_open(document)
+
+    # Real Word footnotes, kept in a part of their own, so they renumber and
+    # follow their reference instead of sitting as small text at a page foot.
+    notes = Footnotes(document)
+
 
     def set_vertical(section, value: str) -> None:
         sect_pr = section._sectPr
@@ -321,7 +425,7 @@ def complete_book_docx_bytes(
             run = paragraph.add_run(text)
             # Running heads are set apart from the body: a small sans
             # face in small caps, the way trade interiors set them.
-            run.font.name = _SANS_FONT_NAME if small_caps else _SERIF_FONT_NAME
+            run.font.name = _SANS_FONT_NAME if small_caps else serif_name
             run.font.size = Pt(8 if small_caps else 9)
             run.font.color.rgb = muted
             run.font.small_caps = small_caps
@@ -360,10 +464,13 @@ def complete_book_docx_bytes(
 
     def styled_heading(text: str, level: int, *, center: bool = False):
         heading = document.add_heading(text, level=level)
+        anchor = anchors.get(text)
+        if anchor:
+            bookmark(heading, anchor)
         if center:
             heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
         for run in heading.runs:
-            run.font.name = _SERIF_FONT_NAME
+            run.font.name = serif_name
             run.font.color.rgb = ink
             run.font.size = Pt(16 if level == 1 else 12.5)
         return heading
@@ -400,7 +507,7 @@ def complete_book_docx_bytes(
         if space_before:
             paragraph.paragraph_format.space_before = Pt(space_before)
         run = paragraph.add_run(text)
-        run.font.name = _SERIF_FONT_NAME
+        run.font.name = serif_name
         run.font.size = Pt(size)
         run.font.bold = bold
         run.font.color.rgb = color if color is not None else ink
@@ -430,13 +537,17 @@ def complete_book_docx_bytes(
             )
             if entry.level > 1:
                 paragraph.paragraph_format.left_indent = Inches(0.3)
-            title_part = paragraph.add_run(entry.title)
-            title_part.font.name = _SERIF_FONT_NAME
+            anchor = anchors.get(entry.title)
+            if anchor:
+                title_part = add_internal_link(paragraph, entry.title, anchor)
+            else:
+                title_part = paragraph.add_run(entry.title)
+            title_part.font.name = serif_name
             if entry.level == 1:
                 title_part.font.bold = True
             paragraph.add_run("\t")
             number_part = paragraph.add_run(entry.display_number or "—")
-            number_part.font.name = _SERIF_FONT_NAME
+            number_part.font.name = serif_name
             number_part.font.color.rgb = muted
 
     def render_blank_note() -> None:
@@ -462,6 +573,7 @@ def complete_book_docx_bytes(
             # title, the way printed chapters open partway down the page.
             drop = document.add_paragraph()
             drop.paragraph_format.space_after = Pt(60)
+        body_paragraphs: list = []
         if not entry.has_reading:
             placeholder = document.add_paragraph()
             run = placeholder.add_run(_unread_placeholder(entry))
@@ -492,17 +604,28 @@ def complete_book_docx_bytes(
                             paragraph.paragraph_format.first_line_indent = (
                                 Inches(0)
                             )
+                        body_paragraphs.append(paragraph)
                     flush_next = False
-        if entry.footnotes:
-            rule = document.add_paragraph()
-            rule.paragraph_format.space_before = Pt(10)
-            rule_run = rule.add_run("―――――――――――――")
-            rule_run.font.color.rgb = muted
-            rule_run.font.size = Pt(9)
-            for footnote in entry.footnotes:
-                note = document.add_paragraph()
-                note_run = note.add_run(footnote)
-                note_run.font.size = Pt(9)
+        for footnote in entry.footnotes:
+            marker, note_text = _split_footnote_marker(footnote)
+            if not note_text:
+                continue
+            # Planted where the original called it when the marker can be
+            # found; otherwise attached to the last paragraph of this page,
+            # which is the page Word will foot the note on either way.
+            placed = False
+            for paragraph in body_paragraphs:
+                if notes.add_at_marker(paragraph, marker, note_text):
+                    placed = True
+                    break
+            if not placed:
+                target = (
+                    body_paragraphs[-1]
+                    if body_paragraphs
+                    else document.add_paragraph()
+                )
+                notes.add(target, note_text)
+
         if include_images:
             photo = _resolve_image(image_path_for, entry.page_id)
             if photo is not None:
@@ -514,6 +637,27 @@ def complete_book_docx_bytes(
                 )
 
     plan = build_render_plan(draft)
+
+    # Every contents entry points at its heading. The numbers on the contents
+    # page stay the book's own printed folios, so a live TOC field is the
+    # wrong tool here: it would print Word's page count against them.
+    #
+    # Only a title that is actually set as a heading can be linked to. An
+    # anchor for a title that never becomes one leaves a contents entry that
+    # looks clickable and does nothing, which is worse than plain text.
+    rendered_headings = {
+        item.text
+        for page in plan
+        if page.entry is not None
+        for item in page.entry.items
+        if item.kind in (CHAPTER, SECTION)
+    }
+    anchors = {
+        entry.title: safe_anchor(entry.title, index)
+        for index, entry in enumerate(draft.toc)
+        if entry.title in rendered_headings
+    }
+
     furniture = _furniture_plan(draft, plan)
     for index, (page, spec) in enumerate(zip(plan, furniture)):
         section = (
@@ -522,6 +666,15 @@ def complete_book_docx_bytes(
             else document.add_section(WD_SECTION.NEW_PAGE)
         )
         furnish(section, spec)
+        if (
+            index
+            and page.entry is not None
+            and page.entry.items
+            and page.entry.items[0].kind == CHAPTER
+        ):
+            # Word inserts the blank verso itself when one is needed, so the
+            # chapter falls on a recto however the preceding text reflows.
+            start_on_recto(section)
         if page.kind == RENDER_COVER and page.entry is not None:
             photo = _resolve_image(image_path_for, page.entry.page_id)
             if photo is not None:
@@ -543,6 +696,16 @@ def complete_book_docx_bytes(
             render_blank_note()
         elif page.entry is not None:
             render_page(page.entry)
+
+    # Whatever raised characters the footnotes did not claim are set as real
+    # superscript, so none of them depends on the face carrying an exotic
+    # glyph. This is a whole-document pass rather than a per-page one because
+    # raised characters turn up in headings and centred lines as well as in
+    # body text, and it runs last so a marker that became a footnote
+    # reference is already gone. A reference run carries no text, so it is
+    # skipped rather than rebuilt.
+    for paragraph in document.paragraphs:
+        normalise_raised_characters(paragraph)
 
     output = io.BytesIO()
     document.save(output)

@@ -1492,3 +1492,186 @@ close-up-check failure.
   whatever its logic says. The dangling-word list is English-only by design
   and simply never matches a Twi or Ga book, which falls back to the
   language-neutral rule.
+
+## EL-056 — A framework's own error text is product copy the product did not write
+
+- **Date:** 2026-08-29
+- **Observation:** With the disk full, the local server stopped answering and
+  the browser showed Streamlit's own dialog: *"Connection error — Streamlit
+  server is not responding. Are you connected to the internet?"* Neither
+  sentence is MDCS's. It names a framework the owner of a book has no reason
+  to know, and it blames the internet for a server on the same machine.
+  Streamlit only offers its gentler "is it still running?" wording when the
+  host string is literally `localhost`; a run on `127.0.0.1` is the same
+  machine but a different string, so a local run gets the internet message.
+- **Cause:** The string lives in Streamlit's compiled JavaScript, not in any
+  MDCS file, so no amount of reading the repository would have found it.
+- **Why the obvious fixes do not work:** The dialog appears exactly when
+  Python has stopped answering, so nothing rendered by Python — `st.error` and
+  every other server call — can be involved in showing it. CSS alone cannot do
+  it either: Streamlit gives every dialog the same `stDialog` test id, and CSS
+  cannot match on text, so a CSS rule would have to hit every dialog or none.
+- **Correction:** `mdcs/connection_notice.py` installs a browser-side observer
+  once per page. It waits in the DOM, and when a dialog appears carrying one of
+  Streamlit's known connection phrases it rewrites the title and body to MDCS
+  wording and adds a reload button. Any other dialog is left untouched.
+- **Lesson:** A hosted product is judged on every sentence a visitor can see,
+  including the ones a dependency wrote. Before a launch, provoke the failure
+  states — kill the server, fill the disk, pull the network — and read what the
+  framework says on your behalf. Anything that must still be visible after the
+  server dies has to already be in the browser before it does.
+
+## EL-057 — A sign-in page with no way back is a dead end, not a gate
+
+- **Date:** 2026-08-29
+- **Observation:** The gate rendered a bare heading and two fields, with no
+  branding, no way back to the landing, no account creation, and no way to
+  recover a forgotten password. Anyone who mistyped their way in was stuck:
+  the only exits were the browser's back button or the owner opening the
+  Supabase dashboard on their behalf.
+- **Cause:** `app.py` calls `require_sign_in()` *after* `render_landing()` has
+  already run `st.stop()`, so the gate never inherited any of the landing's
+  design, and nothing on it pointed back at the page it interrupted.
+- **Correction:** `_render_sign_in()` is now a branded page — seal, wordmark,
+  a back button, provider buttons, sign in and create-account tabs, password
+  recovery, and confirmation resend. `handle_auth_return()` runs before the
+  landing check, because the return address from Google is the site root and a
+  visitor who has just approved a provider must not be dropped onto a
+  marketing page as though nothing had happened.
+- **Lesson:** A gate is a room people get stuck in, not a door they pass
+  through. Every authentication surface needs a way forward, a way back, and a
+  way to recover, or the owner becomes the password reset mechanism.
+
+## EL-058 — One shared provider client cannot hold per-visitor sign-in state
+
+- **Date:** 2026-08-29
+- **Observation:** Adding Google sign-in exposed a latent hazard in how the
+  Supabase client is held. `_client` is `@st.cache_resource`, which means one
+  client object for the whole process, shared by every visitor. The PKCE code
+  verifier that a provider sign-in depends on is kept *inside* that client.
+- **Cause:** Two people starting a provider sign-in in the same window would
+  each write a verifier into the same shared slot. The second overwrites the
+  first, and both exchanges then fail — the first with a verifier that is
+  gone, the second having raced. Nothing would show up in single-user testing,
+  which is exactly how this build has been exercised so far.
+- **Correction:** `_provider_url()` lifts the verifier out of the shared client
+  into `st.session_state`, which Streamlit keys to the visitor's own
+  connection, and `_complete_provider_sign_in()` hands it back explicitly.
+  Covered by a test that names the shared-client reason.
+- **Lesson:** `st.cache_resource` means process-wide. Anything cached that way
+  may hold connections, but never a value belonging to one visitor. When
+  adopting a library's flow, check where the library keeps its intermediate
+  state before assuming the cached object is safe to share.
+
+## EL-059 — A working credential hid malformed dotenv syntax, again
+
+- **Date:** 2026-08-29
+- **Observation:** Every reading run logged `python-dotenv could not parse
+  statement starting at line 3`. The run worked, so the warning was ignored for
+  weeks.
+- **Cause:** `.env` line 5 read `Gemini API Key=…` — a name with spaces, which
+  is not a valid variable name. `dotenv` abandons the statement and reports the
+  line the statement *started* on, which was the blank line 3, so the reported
+  line number pointed at nothing.
+- **Correction:** The malformed line is commented out with its value intact.
+  All five keys now parse with no warning. The value on it differs from the
+  valid `GEMINI_API_KEY` on line 2, so which Gemini key is the intended one is
+  an open question for the owner rather than something to guess at.
+- **Lesson:** This is EL-048 repeating. A dotenv parse warning is not cosmetic:
+  the statement it names is *not loaded*, and the only reason nothing broke is
+  that the key that mattered happened to sit on an earlier line. Also note the
+  reported line number is where the statement began, not where the error is.
+
+## EL-060 — A contents entry that looks clickable and is not is worse than plain text
+
+- **Date:** 2026-08-29
+- **Observation:** Linking the E-Book Studio's contents page to its headings
+  produced 648 links against only 450 bookmarks. Roughly 200 entries pointed
+  at anchors that were never planted, so they rendered as links and did
+  nothing when clicked.
+- **Cause:** The anchors were built from `draft.toc`, which lists every title
+  the book knows about. Bookmarks are only planted by `styled_heading`, which
+  runs only for titles that are actually set as a heading on a rendered page.
+  The two sets were assumed identical and are not.
+- **Correction:** The render plan is walked first to collect the headings that
+  will really be set, and only those titles get an anchor. Entries with no
+  heading stay plain text. Verified on the real 731-page book: 450 bookmarks,
+  450 links, none dead.
+- **Lesson:** When one pass emits references and a later pass emits targets,
+  the count of each is the test. Equal counts are not proof, but unequal
+  counts are proof of a defect, and neither set is visible by reading one
+  function.
+
+## EL-061 — Rebuilding a paragraph to place one footnote deleted the previous one
+
+- **Date:** 2026-08-29
+- **Observation:** A page carrying two footnotes filed both notes but produced
+  only one reference mark in the body. The first note became unreachable.
+- **Cause:** `add_at_marker` replaced the printed marker by clearing every run
+  in the paragraph and rebuilding it from the plain text. A footnote reference
+  is itself a run, so the second call destroyed the reference planted by the
+  first. The note remained in the footnotes part with nothing pointing at it.
+- **Correction:** Only the single run holding the marker is split now, and the
+  reference is inserted next to it, leaving every other run — including any
+  reference already planted — untouched.
+- **Lesson:** `paragraph.text` is lossy. Rebuilding a paragraph from it
+  discards every run-level thing that has no plain-text form: references,
+  bookmarks, fields, comments. Operate on the run that needs changing, never
+  on the paragraph as a string.
+
+## EL-062 — A live TOC field would have contradicted the book's own folios
+
+- **Date:** 2026-08-29
+- **Observation:** The obvious way to make a contents page publication-grade
+  is Word's `TOC` field, which builds and numbers itself. Adding one here
+  would have been a defect.
+- **Cause:** The E-Book Studio reproduces the original's pagination — one
+  photographed page becomes one Word page, and the folio printed in the footer
+  is the **original book's** number. A `TOC` field numbers by Word's own page
+  count. The contents would have read "45" against a page whose foot reads
+  "xii".
+- **Correction:** The printed folios stay on the contents page, and the entries
+  are made clickable with bookmarks instead. That delivers the half of a TOC
+  field that matters — navigation — without the half that would lie.
+- **Lesson:** A feature that is correct in general can be wrong in a specific
+  document model. Before adopting the standard mechanism, check which of the
+  two numbering systems in play it will report, and whether that is the one
+  already printed on the page.
+
+## EL-063 — The handsomest book face was the one that could not spell the book
+
+- **Date:** 2026-08-29
+- **Observation:** Setting the Word export in a better face than Times New
+  Roman looked like an obvious upgrade. Checking coverage against the real
+  731-page book reversed it: **Georgia and Palatino have no ɛ** (U+025B), and
+  Times New Roman was missing only `⁷`.
+- **Cause:** Times New Roman reads as the face chosen when nobody chose a
+  face, so it invites replacement on taste. But this book carries Ghanaian
+  characters, and a Word file names a font rather than carrying it — a missing
+  glyph is substituted per character on the reader's machine, so a single
+  uncovered letter shows up as a mismatched or empty box throughout.
+- **Correction:** The Word export now picks its face the way the PDF export
+  already did — by verified coverage of the characters this book actually
+  uses, best candidate first. Handsome faces are listed ahead of Times New
+  Roman and are simply skipped when they cannot spell the book.
+- **Lesson:** Typography is chosen against the text, not in the abstract. For
+  any book outside plain English, run the character set against the candidate
+  faces before changing one. "Nicer" is not a property a font has on its own.
+
+## EL-064 — A superscript marker no font could draw was fixed by not needing one
+
+- **Date:** 2026-08-29
+- **Observation:** Times New Roman carries ¹²³ but not ⁴-⁹, so a page's
+  seventh footnote marker rendered as a missing glyph — and it is the marker,
+  the one character a reader's eye is sent to.
+- **Cause:** The reading preserves the printed marker as the literal Unicode
+  superscript character. Almost no book face carries the whole range.
+- **Correction:** Raised characters are set as the plain character in a real
+  superscript run — `⁷` becomes a raised `7`, `ᵗʰ` a raised `th`. It reads
+  identically, is what a typesetter does, and cannot be missing from a font
+  because no exotic glyph is asked for. Verified: no raised character from the
+  map survives anywhere in the finished 731-page book.
+- **Lesson:** When a character is only ever a presentation of a simpler one,
+  the fix is to express the presentation rather than to hunt for a font that
+  carries the glyph. Note also that a per-page pass missed headings and
+  centred lines — a whole-document pass was needed to reach every paragraph.
