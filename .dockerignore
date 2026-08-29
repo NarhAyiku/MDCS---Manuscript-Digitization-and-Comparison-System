@@ -1,0 +1,23 @@
+.git
+.gitignore
+.venv
+venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# Never bake credentials or manuscript data into an image.
+.env
+.env.*
+.streamlit/secrets.toml
+manuscript_project/
+*.log
+
+# Design source material and development notes are not needed at runtime.
+assets/images/
+tests/
+docs/
+*.md
+!README.md

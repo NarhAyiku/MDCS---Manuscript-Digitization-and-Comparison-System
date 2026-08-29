@@ -1,0 +1,33 @@
+# Render blueprint: https://render.com/docs/blueprint-spec
+#
+# Deploy with New > Blueprint in the Render dashboard, point it at this repo,
+# then paste the API keys when Render prompts for them. Nothing secret is
+# stored in this file.
+services:
+  - type: web
+    name: mdcs
+    runtime: docker
+    plan: starter
+    region: frankfurt
+    healthCheckPath: /_stcore/health
+
+    # A mounted disk keeps page images, transcriptions, and exports across
+    # deploys and restarts. It also pins the service to a single instance,
+    # which is what Streamlit session state needs anyway.
+    disk:
+      name: manuscript-store
+      mountPath: /data
+      sizeGB: 10
+
+    envVars:
+      # sync: false means "prompt me, never store it in the repo".
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: MDCS_VLM_PROVIDER
+        value: openai
+      - key: MDCS_PROJECT_DIR
+        value: /data/manuscript_project
+      - key: MDCS_LOAD_DOTENV
+        value: "0"
