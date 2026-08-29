@@ -204,6 +204,19 @@ def _describe_failure(exc: Exception) -> str:
     if isinstance(exc, AuthWeakPasswordError):
         return "Choose a longer password."
     if isinstance(exc, AuthApiError):
+        # An account awaiting confirmation is the one failure worth naming.
+        # Reporting it as a bad password sends someone to reset a password
+        # that was always correct, and the confirmation email may never
+        # arrive: Supabase's default sender only delivers to project team
+        # members, at two messages an hour. This does disclose that the
+        # address has an account, which every other branch here avoids, so
+        # it stays narrowly scoped to this one code.
+        if getattr(exc, "code", None) == "email_not_confirmed":
+            return (
+                "This account has not been confirmed yet. Confirm it from "
+                "the Supabase dashboard (Authentication > Users), then sign "
+                "in."
+            )
         return "Email or password not recognised."
     return "Sign-in is unavailable right now. Please try again shortly."
 

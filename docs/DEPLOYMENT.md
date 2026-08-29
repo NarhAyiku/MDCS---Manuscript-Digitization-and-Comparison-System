@@ -70,6 +70,12 @@ What Supabase does supply is the accounts MDCS has never had.
 4. Invite people under **Authentication > Users**. Account creation inside the
    app stays closed unless you set `MDCS_ALLOW_SIGN_UP=1`.
 
+Tick **Auto Confirm User** when creating the account. Without it Supabase
+withholds sign-in until a confirmation email is clicked, and the default
+sender only delivers to project team members at two messages an hour — so the
+email may never arrive. An account in that state is told so at sign-in rather
+than being blamed for a wrong password.
+
 The gate fails shut: with `MDCS_REQUIRE_AUTH=1`, a missing or broken auth
 configuration refuses the workspace instead of opening it. Without Supabase
 configured and without that flag — a local run — nothing changes.

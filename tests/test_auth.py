@@ -166,6 +166,29 @@ class FailureMessageTests(unittest.TestCase):
         self.assertEqual(message, "Email or password not recognised.")
         self.assertNotIn("scribe@example.com", message)
 
+    def test_an_unconfirmed_account_is_named_rather_than_blamed(self) -> None:
+        """Reporting this as a bad password sends someone to reset a good one."""
+
+        from supabase import AuthApiError
+
+        message = auth._describe_failure(
+            AuthApiError("Email not confirmed", "400", "email_not_confirmed")
+        )
+
+        self.assertIn("not been confirmed", message)
+        self.assertNotIn("password", message)
+
+    def test_other_provider_codes_stay_generic(self) -> None:
+        """Only the unconfirmed case is named; everything else stays opaque."""
+
+        from supabase import AuthApiError
+
+        for code in ("invalid_credentials", "user_not_found", None):
+            message = auth._describe_failure(
+                AuthApiError("nope", "400", code)
+            )
+            self.assertEqual(message, "Email or password not recognised.", code)
+
     def test_an_unexpected_failure_is_reported_without_detail(self) -> None:
         message = auth._describe_failure(RuntimeError("connection to https://x failed"))
 

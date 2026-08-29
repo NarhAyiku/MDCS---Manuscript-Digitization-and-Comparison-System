@@ -11,7 +11,7 @@ published edition — without the pages ever leaving your control.
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Streamlit](https://img.shields.io/badge/built%20with-Streamlit-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
-[![Tests](https://img.shields.io/badge/tests-351%20passing-464836)](tests/)
+[![Tests](https://img.shields.io/badge/tests-353%20passing-464836)](tests/)
 [![Local first](https://img.shields.io/badge/data-local%20first-A6AC80)](#security-and-secrets)
 
 </div>
@@ -323,7 +323,7 @@ mdcs/                   Application package
   auth.py               Supabase sign-in gate for the workspace
   pages/                One module per navigation destination
 scripts/                Command-line equivalents of the batch actions
-tests/                  Test suite (351 tests)
+tests/                  Test suite (353 tests)
 docs/                   Build status, error ledger, deployment guide
 assets/                 Branding and landing imagery
 ```
