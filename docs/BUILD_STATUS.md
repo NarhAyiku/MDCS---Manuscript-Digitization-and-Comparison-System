@@ -1,6 +1,6 @@
 # MDCS Build Status and Context Handoff
 
-Last verified: **2026-07-29 (Africa/Accra)**
+Last verified: **2026-08-29 (Africa/Accra)**
 
 Current state: **pilot-capable local application; not production-ready**
 
@@ -8,12 +8,32 @@ This is the living handoff for future context windows. Update it after every
 material change. Detailed failures and lessons belong in
 [`ERROR_LEARNING.md`](ERROR_LEARNING.md).
 
+## Shared working and release rule
+
+The owner alternates between Claude and Codex. Both assistants now use
+`AGENTS.md`, with `CLAUDE.md` as Claude's entry point, and communicate durable
+state through this file and `ERROR_LEARNING.md` rather than through assumed
+chat memory. Every completed change should be left deploy-ready: the canonical
+suite and relevant startup/container checks pass, deployment documentation and
+configuration still match the code, and no secret or manuscript artifact is
+included. A push or live deployment remains an explicit external action and
+must be reported separately from deploy readiness.
+
 ## Where the build is now
 
 MDCS has moved beyond a basic OCR MVP. It currently provides a working
-local-first workflow for importing manuscript photographs, local Tesseract
-reading, structured page reconstruction, section-level correction, comparison
-with a published reference, and multi-format export.
+workflow for importing manuscript photographs, AI-vision page reading,
+structured page reconstruction, section-level correction, comparison with a
+published reference, and multi-format export.
+
+**As of 2026-08-29 there is exactly one reading engine.** Every page —
+manuscript, scanned reference, and E-Book Studio book page — is read by an AI
+vision model: OpenAI by default, with Claude and Gemini as configurable
+alternatives and as automatic per-page failover. Tesseract and Apple Vision
+are gone from the production path, from `requirements.txt`, and from the
+Docker image, so a page reads identically on a laptop and on Render. A
+reading that fails is recorded and the page is left untouched; no rough draft
+is ever written over a page.
 
 The code is strongest as a **single-user pilot**. Its largest remaining risk is
 not missing UI features; it is the absence of a representative, human-corrected
@@ -24,7 +44,7 @@ accurate on the real manuscript.
 
 | Phase | State | Meaning |
 |---|---|---|
-| 0. Local OCR MVP | Complete | Import, preprocess, Tesseract OCR, correction, comparison, and basic exports work. |
+| 0. Local OCR MVP | Superseded 2026-08-29 | Import, preprocess, correction, comparison, and basic exports work. The Tesseract/Apple Vision readers this phase delivered were removed once AI vision became the only reader. |
 | 1. Structured reconstruction | Substantially implemented | Typed layout blocks, an explicit AI-first OpenAI vision action, independent close-up verification, review-only readable proposals, repair quarantine, layout editor, history, and book-style exports exist. |
 | 2. Pilot validation | In progress but under-evidenced | The active Batch 5 contains 12 pages, but there is still no human ground-truth corpus or batch accuracy report. |
 | 3. Production hardening | Not started | Multi-project storage, database/search, jobs, access control, recovery UI, monitoring, and deployment controls are deferred. |
@@ -33,20 +53,32 @@ accurate on the real manuscript.
 
 | Area | Current implementation | Verification or limitation |
 |---|---|---|
-| Page import | Ordered JPEG, PNG, TIFF, BMP, and WebP import with duplicate-content protection | Covered by core tests |
+| Page order from the text | A printed folio is one witness to page order; the sentence running from the foot of one sheet onto the head of the next is a second, independent one, and on a photographed book it is often the stronger — a folio sits at the very edge of the sheet, exactly where a hand-held photograph clips. `mdcs/continuity.py::classify_break_text` returns `continues`, `clean`, `broken`, or `unknown` for each break, and `mdcs/complete_book.py::_apply_continuity` makes the two witnesses arbitrate: a folio that **skips** while the text runs straight on is reported as a probable misread number rather than missing pages; a break with **no readable folio either side** where the sentence is interrupted is reported as a probably missing photograph; a break where the folios are consecutive but the line lacks a full stop becomes a note on that sheet and one summary line, not a book-level alarm. A confirmed continuation also strengthens the wording of an estimated page number. Three refinements were driven by the owner's real book: prose includes `special_passage` (308 of its sheets end in one), a trailing word that cannot end a sentence ("…Order in" / "Council 1949…") carries the sentence over even onto a capital, and a sheet opening a new labelled field ("Contents:", "Sources:") ends the previous one even without a full stop | 17 tests in `tests/test_page_continuity.py`. Measured on the owner's live 731-sheet book: the refinements moved the verdicts from 124 continues / 13 broken to **182 continues / 231 clean / 39 broken**, eliminated every false "missing page" the first version raised, and surfaced real folio skips (a sheet numbered 132 followed by one numbered 480 with the sentence running straight on). Nothing here reorders pages or rewrites a number; it only records evidence and raises notices |
+| Unreadable text is shown, not closed | Where the reader could not make out words it writes `⟦unclear⟧` and never guesses. The soft copy renders each one as `[...]` (`mdcs/complete_book.py::mark_unreadable`), so a reviewer reading beside the photograph can see exactly where words belong and type them in. The placeholder is deliberately bracketed punctuation rather than a word like "unclear", which could read as part of the sentence and survive into a final copy. Each affected sheet carries a warning naming the count, and the draft carries one summary notice. Stored page text is never modified — this is presentation | Covered by `tests/test_page_continuity.py`, including that the placeholder contains no letters. On the live book: 17 gaps across 6 sheets, e.g. "transmitted in any fo`[...]` by any means" |
+| Page import | **Any file a person has.** `mdcs/intake.py` is the single door every upload passes through, and it answers one question: what pages are in this file? It decides from the bytes, never the filename — a PDF named `.jpg` is read as a PDF, a JPEG with no extension opens normally. A PDF or a multi-page TIFF **expands into one image per page** (`pypdfium2` at 300 DPI, clamped so no rendered page exceeds 4,500 px on its long edge); a single photograph passes through byte for byte. HEIC/HEIF and AVIF open through `pillow-heif` and Pillow; anything outside `SUPPORTED_IMAGE_FORMATS` is re-encoded to upright JPEG before anything downstream sees it. Page identity carries the source file's hash and the page's position, so **two identical blank leaves inside one PDF stay two pages** while re-uploading the whole file still deduplicates. A decompression bomb is refused rather than merely warned about, and the size limit is checked before anything is decoded | 21 tests plus 8 subtests in `tests/test_intake.py`, plus store-level tests for a PDF becoming ordered pages, re-upload deduplication, and one unusable file not stopping the others. Verified by hand against real PDF, multi-page TIFF, HEIC, WebP, GIF, BMP, and extensionless fixtures. **Camera RAW (CR2/NEF/ARW/DNG) still cannot be decoded** — that needs `rawpy`, deferred until somebody actually uploads one. Streamlit holds uploads in server memory, so a single 700-file drop is a memory risk on a small instance, not a format one |
+| No format list anywhere | No uploader declares a `type=` filter, so Streamlit cannot render an extension list in its own caption, and no help text enumerates formats. The only format-shaped message a person can see is a per-file refusal, and those name what the file appears to be and what to do next ("looks like text rather than pictures of pages", "unzip it and upload the page images inside") instead of reciting permitted extensions. Import reports one headline (pages added), then duplicates, then an expander listing only the files that held no pages | A test asserts that no refusal message contains `jpg`, `jpeg`, `png`, `tiff`, `webp`, or `bmp`. An AppTest check confirms both products' uploaders report `accepted_types=[]` and that no help string names a format. This is owner direction: a person uploads what they have, and is never asked to match a list |
 | Batch workspaces | The sidebar can create and select separate numbered batches. Each batch has its own page order, published reference, comparison decisions/report, reviewed manuscript, and export inputs. Existing manifests are treated as Batch 1 without moving files and gain the additive fields on their next manifest write | Migration, cross-batch duplicate-image handling, artifact isolation, switching, and empty-new-batch behavior are tested. This is batch separation inside one local project, not multi-project or multi-user management |
 | Recoverable page removal | A confirmed **Remove this page** action hides a mistaken upload from review, comparison, and export. A collapsed **Removed pages** section restores it; source images, OCR, layouts, corrections, and history are not erased | Core file-preservation and Streamlit remove/restore interactions are tested. Permanent artifact deletion is intentionally not exposed |
 | Recoverable batch deletion | A sidebar **Delete Batch** popover removes the selected batch after an explicit per-batch confirmation. `ProjectStore.delete_batch()` writes a `deleted_batch.json` record, then moves that batch's photographs, readings, corrections, text/layout history, ground truth, reference, comparison, and reviewed manuscript into `deleted_batches/<batch-id>-<timestamp>/`. Nothing is erased. The manifest is saved before any file moves, so an interrupted delete can only orphan files, never leave the manifest pointing at a missing photograph. The last remaining batch cannot be deleted, and deleting Batch 1 moves its root-level artifacts individually without touching the project root | Core tests cover file preservation, the recovery record, the Batch 1 root-safety case, the single-batch guard, and unknown IDs. A Streamlit test covers the confirmation gate, the success notice, and the recoverable error when the guard refuses. A live browser check confirmed one click deletes exactly one batch and that six later reruns delete nothing. The owner exercised the control on the real project on 2026-07-29, deleting nine empty batches in succession with no data loss, no crash, and correct reassignment of the active batch. The confirmation is re-checked in Python, so a disabled control alone never decides whether saved work leaves the workspace. Recovery is a manual file-system restore; no in-app undo exists |
+| Two separate products | `app.py` is a router only: it resolves which product the browser asked for and draws exactly one shell. `mdcs/shell_manuscript.py` and `mdcs/shell_ebook.py` own their own sidebars and import nothing from each other. Neither contains a control that opens the other — the removed `open_ebook_studio` and `ebook_back_to_manuscripts` buttons are replaced by one **← MDCS home** exit per product, so moving between them is an exit to the landing chooser and a fresh entry (hub-and-spoke). The product lives in the address bar (`?app=manuscript` / `?app=ebook`), so each has its own bookmarkable link and survives a reload; a link straight to a product skips the chooser. `mdcs/session.py` keeps each product's remembered values in its own namespace, cleared wholesale on exit. Detached reading uses a separate state/log channel for E-Book Studio, so it cannot overwrite or block the manuscript reader's progress state | Eight tests in `tests/test_complete_book_page.py` cover the studio's chrome, the absence of a cross-link in **both** directions, the exit returning to the chooser, the estimator, and the corrected large-book start call. `tests/test_background_reading.py` proves the two reader channels do not block or overwrite one another. This is separation of presentation, routing, session state, batch state, and reading-job state inside one deployment; it is not two deployments, and both products still share one sign-in and one project folder |
+| Product-owned batches | A batch belongs to exactly one product, decided by `batch_product()` in `mdcs/core.py`: the `complete_book` kind belongs to the E-Book Studio, every other kind (including `scattered`) to the Manuscript Workspace. `batches_for_product()` is the only list either product builds from. The manifest now carries `active_batch_by_product`, so opening an e-book no longer moves the manuscript side's selection and returning to a product reopens what it had. `select_batch_for_product()` and `delete_batch(..., product=...)` refuse a batch belonging to the other product, so the boundary holds in storage and not only in the UI | Twelve tests in `tests/test_product_separation.py` cover the product of each kind, per-product listing, refusal to open or delete across the boundary, independent pointers, pointer recovery after a delete, and a hand-edited manifest whose pointers are dropped rather than treated as fatal. Verified against the real project on 2026-08-29: 11 batches partition as 8 manuscript / 3 e-book, and the 731-page book is visible only to the studio. The two products still share one project folder; separate folders per product remain unimplemented |
+| Batch descriptions | Every batch carries an optional `description` (free prose, control characters stripped, 400 characters) beside its name. `ProjectStore.update_batch()` renames and re-describes without ever changing which product owns the batch. Both products show the description in the sidebar under the open batch, in the e-book chooser cards, and in the delete confirmation; a batch nobody has described yet shows a factual stand-in built from its page count and start date rather than an empty line, and newly created batches are given a starting description. A **Rename or describe** popover edits both fields | Covered by the description tests in `tests/test_product_separation.py` (sanitizing, round-trip, rename, clearing, refusal of a blank name, an invalid stored type reported rather than silently kept) and by the studio's describe-then-delete interaction test |
+| Recoverable e-book deletion | The E-Book Studio has a delete control of its own, which it previously lacked. Both products use `mdcs/batch_admin.py`, whose confirmation names the batch, states what leaves with it, says where the files go, and commits through a button that spells out the outcome (`Delete E-Book 2 and its 731 pages`) rather than relying on colour. The confirmation is re-checked in Python before the store is called | Covered by the studio's delete interaction test and by the existing manuscript batch-deletion tests, which now address the commit button by key because its label names the batch. Deletion remains recoverable-from-disk only: files move to `deleted_batches/`, and there is still no in-app undo |
+| Reading cost and time estimate | `mdcs/cost.py` estimates what a reading run will cost and how long it will take, from this project's own saved token usage rather than from a guess, and reports every figure as a low-typical-high range. The E-Book Studio shows it **before** any photograph is transmitted, with the page count, the typical cost and time, the basis of the estimate, and a downloadable estimate report. A model with no recorded rate reports no price instead of inventing one. Rates are overridable with `MDCS_MODEL_RATES` because a published price is a fact about a vendor on a date | Fourteen tests in `tests/test_cost.py` cover measurement from real artifacts, restriction to e-book page IDs, exclusion of other models' readings, skipping an unreadable artifact, the documented fallback for a project with no history, rate overrides, the absence of a price for an unpriced model, the bracketing range, zero pages, worker scaling, and duration formatting. On 2026-08-29, 339 saved e-book readings measured a median 5,980 input / 1,844 output tokens. The active 731-page book had 339 accurate online readings, 7 old offline drafts, and 385 unread pages: its 392 remaining accurate reads estimate at $13.36 typical / $21.38 high and 43 minutes typical / 67 minutes high with six workers. **The estimate is a planning figure, not an invoice**: it is not reconciled against a provider bill |
 | Workflow navigation | The four Overview workflow cards contain full-width actions that open Import & Review, Compare & Review, or Export through the scheduled-navigation boundary | All four destinations are covered by Streamlit interaction tests and a live browser check |
-| Landing pages | `mdcs/landing.py` greets each new browser session with three swipeable pages — 1 · About Us, 2 · Get Started, 3 · Preview — before any workspace chrome renders. A numbered stepper, Back/Next, and Enter actions move between them; the workspace sidebar stays hidden until the visitor enters. Preview offers two self-contained try-it demos (fix a drafted line, decide a manuscript-vs-book difference) plus jump-in buttons that open Import & Review, Compare & Review, or Export directly through the scheduled-navigation boundary. There is deliberately no authentication or payment; the gate in `app.py` is the seam where sign-in and plans will slot in later. `MDCS_SKIP_LANDING=1` bypasses the landing for scripts and tests. The landing carries a hero over a softened 1825 Adinkra-cloth backdrop, framed public-domain page scans from Christaller's 1875 Twi grammar (`assets/landing/`, sources in its `ATTRIBUTION.md`), fade-up/hover animations gated behind `prefers-reduced-motion`, and an explicit "every language in the world — we started with three" message | Eight tests in `tests/test_landing.py` cover first-visit gating, stepper and Back/Next order, entering to Overview, Preview jump-in to Import & Review, the skip flag, and the presence of the landing image and logo assets. All were verified together with the whole suite (`.venv/bin/python -m unittest discover -s tests`, 307 tests, OK, 2026-08-08) plus a live Playwright browser check of all three pages, the hero logo, and the workspace sidebar. The landing shows once per browser session (session state), not once per person — there is no persistent "seen" record yet |
+| Landing pages | `mdcs/landing.py` greets each new browser session with three focused panels — **Choose a path**, **See the process**, and **Try the review** — before workspace chrome renders. The opening decision now defines the app as two separate products: Manuscript Workspace for source-faithful review/comparison and E-Book Studio for ordered printed-book conversion. Each card states its best use, review work, output, and direct entry; an at-a-glance table compares the paths rather than comparing MDCS with outside scanning services. The process panel gives each workspace its own three-step flow, and the trial panel demonstrates a wording decision versus a page-order decision. Transfer copy now says selected photographs are sent only when reading starts; the false absolute “Nothing leaves this computer” and stale “No account is needed” claims are absent. `MDCS_SKIP_LANDING=1` still bypasses the landing for scripts/tests, and the existing public-domain branding assets and reduced-motion behavior remain | Eleven tests cover first-visit gating, all panels, both direct paths, navigation, the two-workspace copy contract, rejection of stale privacy/account copy, assets, and bypass behavior. A live Chrome/CDP audit at 1440 × 1200 inspected all three panels; a 390 × 844 audit verified the compact one-row stepper and stacked mobile path. Both reported zero rendered exceptions and `scrollWidth == clientWidth`. The full command `.venv/bin/python -m pytest tests -q` passed 373 tests plus 7 subtests on 2026-08-29. The landing still shows once per browser session, not once per person |
 | Brand identity | `assets/branding/` holds the new MDCS mark: a cream scroll-wave curl inside a stamped ring on the app's olive tile, redrawn as a vector (`mdcs_logo.svg`) from the circled spiral medallions of the public-domain 1825 Adinkra cloth (`medallion_source.jpg` keeps the provenance crop; rules in the folder's `README.md`). PNG exports at 1024/512/128/64/32 with transparent rounded corners are generated from the SVG for app icons and future store listings. The sidebar lockup, landing hero, and the browser-tab icon (`st.set_page_config`) all use it, each falling back to the legacy book glyph or 📜 emoji when the asset is absent | Asset presence and the data-URI helper are covered by `tests/test_landing.py`; rendering was verified in a live browser check of the sidebar, hero, and tab icon on 2026-08-08. The design intentionally replaces the earlier open-book glyph |
 | Local image processing | Rotation, grayscale enhancement, adaptive threshold, Otsu threshold, scaling, and a separate natural preview | Covered by image-processing tests |
-| Local text reading | Tesseract text, word confidence, coordinate-only word boxes, settings, and derived images are persisted | Works locally; confidence is not ground-truth accuracy |
+| Local text reading | **Removed 2026-08-29.** `run_tesseract_ocr`, `runtime_diagnostics`, and `tesseract_languages` are deleted from `mdcs/core.py`; `pytesseract` and `ocrmac` are out of `requirements.txt` and `tesseract-ocr` is out of the `Dockerfile`. Saved `local_tesseract` readings from earlier runs are still recognised, labelled "Old offline draft", and offered for an AI re-read | The retirement is covered by the reading, app, and cross-check tests; the legacy-state handling is covered by the selection tests |
 | Capture warning | Repeated, spatially independent OCR boxes touching one image edge trigger a text-free recapture warning | Crop-edge detection is tested; blur, glare, skew, and minimum text size are not yet assessed |
 | Structured layout | Provider-neutral headings, body paragraphs, special passages, footnotes, and overlay fragments | Pydantic validation and persistence tests pass. The save boundary now revalidates complete serialized documents before replacing a readable artifact, and a structured-data mismatch is shown as a recoverable in-app error instead of an uncaught redacted Streamlit crash |
 | Accurate AI reading | The primary explicit action uses the OpenAI Responses API, GPT-5.6 Sol, original-detail natural PNG, medium reasoning, `text.verbosity=high`, a strict structured schema, `store=False`, safe metadata, and an independent close-up pass. Prompt version `mdcs-layout-v5-occurrence-literal` treats the photograph as the sole authority, forbids Anglicization/translation/normalization, and requires every repeated term to be judged from its own printed glyphs | One explicitly authorized live page completed successfully. It proved the boundary and persistence path, but also exposed visible transcription errors and cannot be certified complete because the source photograph is cropped |
-| Rough local draft | OpenCV/Tesseract remains available as a separately labelled offline backup. Its percentage is labelled as a local-reader score rather than accuracy, and persistent warnings explain that substantial proofreading may be required | Tested as an explicit action that never calls the online reader |
-| Reading-action hierarchy | The two readers are no longer peer buttons. Both the upload panel and the per-page controls show exactly one primary action — whichever reader can actually produce text in the current configuration — and move the other into a collapsed **Other ways to read these pages** / **Other ways to read this page** section that states plainly what it does and when to reach for it. With a key configured, accurate AI reading is primary and the rough draft is the explained fallback; with no key, the rough draft becomes primary and the AI action sits disabled in the expander with a pointer to the README. The rough-draft overwrite confirmation moved into the same expander, so replacing a saved AI reading stays a deliberate two-step act | Covered by the existing Import & Review smoke test, which still finds both action labels and the not-configured warning. Verified in a browser on a throwaway project in dark mode. This is presentation only: no reading behaviour, consent boundary, or persistence path changed |
+| Failure handling | **Replaces the rough-draft fallback (2026-08-29).** A transient failure is retried three times with a growing pause, then on each remaining configured service in turn. If they all fail the page is left exactly as it was — a previous AI reading is kept, an unread page stays unread — with the reason recorded via `record_ocr_failure`. A batch-fatal failure (dead key, exhausted credits) still stops the run early | Tested for the retry ladder, the leave-unread path, the keep-previous-reading path, the not-retried cases, and the early stop |
+| Reading action | One action, **Read Pages with AI** (**Re-read with AI** per page). With no service configured it is disabled and a warning points at the README rather than offering a lesser reader. The caption names the service the pages go to and the services a failure is retried on. The rough-draft button, its overwrite-confirmation checkbox, and the "Other ways to read" expander are all removed | Covered by the Import & Review smoke tests, which assert the single label, the absence of the rough-draft label, and the not-configured warning |
+
+| Provider fallback chain | `mdcs/vlm.py` supports `openai`, `claude`, and `gemini`. `MDCS_VLM_PROVIDER` picks the primary (unset: the first with a key); `MDCS_VLM_FALLBACK_PROVIDERS` gives the retry order (unset: every other supported service in `VLM_PROVIDERS` order; `none` switches failover off). Services without an installed SDK or a key are dropped from the chain, so listing one costs nothing until its key is added. The Gemini adapter uses `google-genai` `generate_content` with the layout schema carried in the prompt and validated locally — the same shape as the Claude adapter, because the schema is too deeply nested for either provider's structured-output compiler | Nine tests cover chain order, configured order, switching failover off, surfacing the primary error, key resolution, model defaults, the Gemini request shape, its validator-retry loop, and truncation/refusal mapping. On 2026-08-29 a live `models.list` check accepted the replacement key. A synthetic, non-manuscript image-to-layout request then passed on `gemini-3.5-flash` in 10.143 seconds (4 blocks; 6,039 tokens), proving the adapter boundary. The configured default `gemini-3.7-flash` attempt received a provider-side 503 high-demand error after the SDK's retries; real-page quality remains unmeasured |
+
+| Page language hint | A **Page language** selector (Asante Twi, Fante, Ewe, Ga, Dangme, Dagbani, Dagaare, Gurene, Kasem, Nzema, Gonja, Kusaal, Likpakpaanl, Sisaala, English, or free text) replaces the old Tesseract language-pack picker. The chosen name is appended to the per-page task text for every provider and recorded in the request fingerprint and saved metadata. The wording states explicitly that it selects which alphabet to expect and is *not* permission to translate, transliterate, or normalise | Tested end to end: the selection reaches `process_manuscript_vlm(language_hint=...)` from the batch reader and the reference reader, a named language reaches the OpenAI task text, and `auto` leaves the task text byte-identical. **Its effect on Ɔ/Ɛ/Ŋ accuracy is unmeasured** — no ground-truth page has been scored with and without a hint |
 | Source image views | The three renderings of the page photograph (Original photo, Natural cleaned, High contrast) are a single **Image view** dropdown rather than a row of three radio choices, with the per-view explanation kept as a caption and a combined tooltip | A Streamlit test asserts the dropdown's options, default, and that switching to High contrast persists. Document view (Edit text / Page preview) intentionally stays a two-option radio |
 | Whole-batch reading | The per-page reading loop now lives in the UI-independent `mdcs/reading.py`, shared by the Import & Review buttons and the new `scripts/mdcs_read_all.py`. The CLI selects `unread`, `not-accurate` (default: unread plus rough-only pages, leaving saved AI readings alone), or `all` pages, refuses accurate mode without the explicit `--send-to-ai` consent flag, isolates per-page failures, and reports remaining coverage. Import & Review shows “X of Y pages have a reading”, and Export directs unread pages back to reading. Re-running is idempotent: pages with an accurate reading are skipped by default | Nine dedicated tests cover scope selection, rough-draft persistence with ordered progress, preservation of a saved AI reading when a new accurate attempt fails, and the CLI list/consent-refusal/unknown-batch/rough paths. An authorized live run completed all seven waiting Batch 5 pages in one command. Reading remains a synchronous foreground process, not the durable Phase A job queue |
 | Independent verification | Accurate mode locally crops up to 12 located blocks, re-reads them without the first-pass wording, and marks exact normalized agreement, disputes, uncertainty, or missing source. It verifies passage/footnote labels separately, preserves verse line boundaries, and treats Ghanaian/phonetic look-alikes such as `Ɔ/O`, `ɛ/e`, and `ŋ/n` as differences. A different visible reading now remains available as a review-only proposal even when the section is cropped; it never replaces canonical text automatically | Live re-verification of nine blocks produced one confirmation and eight cropped/missing review proposals. Model agreement and proposals are review signals, not accuracy. A section omitted entirely by the first pass still cannot receive a block crop |
@@ -65,14 +97,101 @@ accurate on the real manuscript.
 Use `.venv/`.
 
 ```text
-.venv/bin/python -m unittest discover -s tests -v
-Ran 152 tests in 6.787s
-OK
+.venv/bin/python -m pytest tests -q
+443 passed, 15 subtests passed in 25.49s
 ```
 
-Verified 2026-07-29. The 152-test run includes the three batch-deletion core
-tests and the batch-deletion Streamlit interaction test described in the
-capability map above.
+Verified 2026-08-29, after the two products were separated, the reading
+estimator was added, background-reading state was split by product, and page
+import was opened to any file. The run adds `tests/test_intake.py` (21 tests
+plus 8 subtests: content-based detection, PDF and multi-page expansion,
+identical blank leaves staying separate pages, decompression-bomb refusal,
+and the rule that no refusal message recites permitted formats),
+`tests/test_product_separation.py` (12
+tests: batch ownership by product, per-product listing, refusal to open or
+delete across the boundary, independent active-batch pointers, and batch
+descriptions) and `tests/test_cost.py` (14 tests: measurement from saved
+readings, the documented fallback, rate overrides, refusal to price an
+unknown model, and range formatting), and rewrites
+`tests/test_complete_book_page.py` around the new entry point, asserting in
+both directions that neither product offers a control opening the other.
+
+The earlier run before that work passed 373 tests plus 7 subtests, after the
+switch to AI-only page reading. It covers
+the rewritten `tests/test_reading.py` (AI-only pipeline, leave-unread on
+failure, language hint reaching the request), the three-provider fallback
+chain in `tests/test_vlm_fallback.py`, the Gemini adapter and language-hint
+suites in `tests/test_vlm.py`, and the Import & Review smoke tests asserting
+that the rough-draft action is gone.
+
+An earlier `unittest` run of 152 tests on 2026-07-29 included the three
+batch-deletion core tests and the batch-deletion Streamlit interaction test
+described in the capability map above.
+
+### Deployment readiness at this handoff
+
+- `.venv/bin/python -m py_compile app.py mdcs/core.py mdcs/vlm.py
+  mdcs/reading.py mdcs/session.py mdcs/shell_manuscript.py
+  mdcs/shell_ebook.py mdcs/background_reading.py mdcs/batch_admin.py
+  mdcs/cost.py mdcs/pages/complete_book_page.py` completed successfully.
+- `git diff --check` completed successfully.
+- The real app was started headless against the real 1,089-page project on
+  ports 8511 and 8512 in two verification passes. `/_stcore/health` returned
+  200, `/?app=ebook` returned 200, and
+  the boot log contained no traceback, error, or exception. The server was
+  stopped afterwards; the separate long-running server on port 8501 was left
+  alone.
+- The real project manifest was loaded read-only under the new normalizer:
+  11 batches partition as 8 manuscript and 3 e-book, the 731-page book is
+  visible only to the E-Book Studio, and each product resolves its own
+  remembered batch. No manuscript artifact was written.
+- Local `main` and `origin/main` have no committed divergence, but the working
+  tree contains 53 modified or new paths from the active development stream.
+  Those changes are test-green but have not been consolidated into a release
+  commit, pushed, or deployed.
+- Docker is not available in this local session, so the container has not been
+  built here. `Dockerfile`, `.dockerignore`, `render.yaml`, and the Render
+  deployment guide exist, but a platform build remains the next container
+  proof.
+- `render.yaml` now pins `MDCS_HIGH_ACCURACY_VLM_MODEL=gpt-5.6-terra`. Without
+  it a hosted deploy would have read every page with `gpt-5.6-sol`, the
+  built-in high-accuracy default, at roughly four times the cost — about $57
+  rather than $15 for a 400-page book. The local `.env` had this pinned; the
+  blueprint did not, and a deployment never sees `.env`.
+- The service plan moved from `starter` to `standard`. This is a memory
+  decision, not a speed one: Streamlit holds every uploaded file in server
+  memory until the import completes, so adding a 400-page book as
+  photographs puts well over a gigabyte in flight and would be killed on
+  starter's 512 MB.
+- The app imports cleanly under a simulated container environment
+  (`MDCS_LOAD_DOTENV=0`, `MDCS_REQUIRE_AUTH=1`, `/data` project dir).
+- Docker is still unavailable in this local session, so the image itself has
+  not been built here. The first Render build is the container proof.
+- No live deployment was performed in this handoff. The owner asked on
+  2026-08-29 for the work to be pushed and deployed to Render; the push is
+  an authorized external action, and creating the Render service requires
+  the owner's own account and keys.
+
+### Not verified by this run
+
+- No manuscript page was sent in this verification. A live Gemini
+  `models.list` request accepted the replacement key, and the image-to-layout
+  `generate_content` adapter passed on a disposable synthetic page with
+  `gemini-3.5-flash`. The configured `gemini-3.7-flash` attempt received a
+  provider-side 503 high-demand response, and neither model has been scored on
+  real manuscript ground truth (see the environment table and EL-049).
+- The AI book-reading path replaces a free on-device reader with a paid one.
+  Cost per book is now real. `mdcs/cost.py` restricts the E-Book Studio
+  estimate to 339 saved e-book `gpt-5.6-terra` readings (median 5,980 input
+  and 1,844 output tokens per page), and the pilot's completed runs give the wall
+  clock: 340 book pages in 32.1 minutes at six concurrent readers (5.7 s per
+  page), against 279 manuscript pages in 71.6 minutes on the earlier mixed
+  sol/terra path. **No full book has been read end to end and reconciled
+  against a provider invoice**, so the estimate remains a planning figure.
+  The 731-page book in `batch-0010` stands at 339 accurate online readings,
+  7 old offline drafts, and 385 unread pages. The 392 pages that still need
+  an accurate read stopped on exhausted credits, not on a code fault.
+- The language hint's effect on Ghanaian-character accuracy is unmeasured.
 
 The passing run covered the app smoke tests, core storage, preprocessing,
 capture-edge warnings, layout models and history, review-only readable
@@ -447,10 +566,11 @@ here.
 | Item | State | How to use it well |
 |---|---|---|
 | `OPENAI_API_KEY` in `.env` | Present and non-empty | `app.py` now calls a narrow `python-dotenv` helper at startup. Existing process variables win, values are never returned or logged, and `MDCS_LOAD_DOTENV=0` disables loading for tests or managed deployments. |
-| `GEMINI_API_KEY` in `.env` | Present and non-empty | No Gemini SDK or provider adapter exists. The key currently does nothing in MDCS. |
+| `GEMINI_API_KEY` in `.env` | Present, non-empty, and accepted by Google | A non-manuscript `models.list` call on 2026-08-29 accepted the replacement key and included the configured `gemini-3.7-flash`. A synthetic layout request passed with `gemini-3.5-flash`; the `gemini-3.7-flash` request hit a temporary 503 high-demand response. No manuscript was sent, and transcription quality is still unmeasured. |
 | OpenAI Python package | Installed in `.venv` (`2.48.0` at verification) | The accurate page-reading boundary uses the Responses parse helper with structured Pydantic output. |
-| `python-dotenv` | Installed in `.venv` (`1.2.2`) and declared in `requirements.txt` | Only the explicit project `.env` path is loaded; configuration tests cover opt-out and non-overwrite behavior. |
-| Gemini Python SDK | Not installed | Do not add it only because a key exists; first create a provider-neutral benchmark and privacy/cost criteria. |
+| `python-dotenv` | Installed in `.venv` (`1.2.2`) and declared in `requirements.txt` | Only the explicit project `.env` path is loaded; configuration tests cover opt-out and non-overwrite behavior. Both detached workers (`mdcs_read_all.py`, `mdcs_read_book.py`) load it — see EL-047 for why the book worker did not. |
+| Gemini Python SDK | Installed in `.venv` and declared as `google-genai>=1.60,<2` | Imported lazily, only when a Gemini client is created. The default model is `gemini-3.7-flash`, overridable with `MDCS_GEMINI_VLM_MODEL`; model discovery confirms it is available, but its first synthetic request hit high demand. `gemini-3.5-flash` completed the same adapter smoke test successfully. |
+| Project `.env` syntax | One malformed non-comment line remains | `python-dotenv` reports a parse warning while continuing to load the valid assignments. Values were not printed. Remove or correct the malformed line before relying on clean fresh-process configuration; managed deployment uses dashboard variables and `MDCS_LOAD_DOTENV=0`, so it does not read this file. See EL-048. |
 | `.streamlit/secrets.toml` | Not present | Still supported as an alternative private configuration path; the example file is included. |
 | Secret ignore rules | Present | `.env` and `.streamlit/secrets.toml` are listed in `.gitignore`. |
 | `.env` permissions | `-rw-r--r--` | Tighten to owner-only before treating this machine as a secure working environment. |

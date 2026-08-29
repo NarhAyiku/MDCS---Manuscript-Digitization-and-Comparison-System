@@ -16,6 +16,7 @@ from mdcs.layout import BoundingBox, LayoutBlock, LayoutDocument
 from mdcs.vlm import (
     CropReading,
     CropVerification,
+    DEFAULT_GEMINI_VLM_MODEL,
     DEFAULT_VLM_MODEL,
     EXTRACTION_INSTRUCTIONS,
     EXTRACTION_TASK,
@@ -27,8 +28,12 @@ from mdcs.vlm import (
     prepare_block_crops,
     prepare_manuscript_image,
     process_manuscript_vlm,
+    resolve_gemini_api_key,
     resolve_openai_api_key,
+    select_gemini_vlm_model,
+    select_vlm_fallback_providers,
     select_vlm_model,
+    select_vlm_provider,
     verify_document_crops_vlm,
     vlm_diagnostics,
 )
@@ -52,6 +57,12 @@ class FakeExtraction:
         if not isinstance(value, dict) or not isinstance(value.get("text"), str):
             raise ValueError("invalid extraction")
         return cls(value["text"])
+
+    @classmethod
+    def model_validate_json(cls, value: str) -> "FakeExtraction":
+        # The prompt-carried-schema providers (Claude, Gemini) validate the
+        # raw JSON reply locally, exactly as the real pydantic model does.
+        return cls.model_validate(json.loads(value))
 
 
 def fake_layout_api():
@@ -246,6 +257,234 @@ class ConfigurationTests(unittest.TestCase):
             )
         self.assertTrue(diagnostics["ready"])
         self.assertNotIn("secret-value", repr(diagnostics))
+
+
+class GeminiProviderTests(unittest.TestCase):
+    """The third service must be reachable, not merely declared."""
+
+    def _source(self, directory: str) -> Path:
+        source = Path(directory) / "page.jpg"
+        sample_image(source)
+        return source
+
+    def _response(self, payload: str, *, finish_reason: str = "STOP"):
+        return SimpleNamespace(
+            text=payload,
+            candidates=[
+                SimpleNamespace(
+                    finish_reason=SimpleNamespace(name=finish_reason),
+                    content=SimpleNamespace(parts=[]),
+                )
+            ],
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=11,
+                candidates_token_count=22,
+                total_token_count=33,
+            ),
+            model_version=DEFAULT_GEMINI_VLM_MODEL,
+            response_id="gemini_test",
+        )
+
+    def test_key_resolution_accepts_either_google_variable(self) -> None:
+        with patch.dict(
+            os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}
+        ):
+            self.assertIsNone(resolve_gemini_api_key(None, secrets={}))
+            self.assertEqual(
+                resolve_gemini_api_key(None, secrets={"GOOGLE_API_KEY": " k "}),
+                "k",
+            )
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "from-env"}):
+            self.assertEqual(resolve_gemini_api_key(), "from-env")
+
+    def test_model_default_is_overridable(self) -> None:
+        with patch.dict(os.environ, {"MDCS_GEMINI_VLM_MODEL": ""}):
+            self.assertEqual(
+                select_gemini_vlm_model(), DEFAULT_GEMINI_VLM_MODEL
+            )
+        with patch.dict(
+            os.environ, {"MDCS_GEMINI_VLM_MODEL": "gemini-test"}
+        ):
+            self.assertEqual(select_gemini_vlm_model(), "gemini-test")
+
+    def test_provider_can_be_selected_explicitly(self) -> None:
+        with patch.dict(os.environ, {"MDCS_VLM_PROVIDER": "gemini"}):
+            self.assertEqual(select_vlm_provider(), "gemini")
+
+    def test_request_carries_the_image_the_schema_and_the_instructions(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = self._source(directory)
+            generate = Mock(
+                return_value=self._response(json.dumps({"text": "Ɔdɔ"}))
+            )
+            client = SimpleNamespace(
+                models=SimpleNamespace(generate_content=generate)
+            )
+            with patch("mdcs.vlm._layout_api", side_effect=fake_layout_api):
+                result = process_manuscript_vlm(
+                    source, client=client, provider="gemini"
+                )
+
+            self.assertEqual(result.provider, "gemini")
+            self.assertEqual(result.document["text"], "Ɔdɔ")
+            self.assertEqual(result.model_returned, DEFAULT_GEMINI_VLM_MODEL)
+            self.assertEqual(result.usage["input_tokens"], 11)
+            self.assertEqual(result.usage["output_tokens"], 22)
+            self.assertEqual(result.response_id, "gemini_test")
+
+            call = generate.call_args.kwargs
+            self.assertEqual(call["model"], DEFAULT_GEMINI_VLM_MODEL)
+            self.assertEqual(
+                call["config"].system_instruction, EXTRACTION_INSTRUCTIONS
+            )
+            self.assertEqual(
+                call["config"].response_mime_type, "application/json"
+            )
+            self.assertEqual(call["config"].temperature, 0.0)
+            image_part, text_part = call["contents"]
+            self.assertEqual(image_part.inline_data.mime_type, "image/png")
+            self.assertTrue(image_part.inline_data.data)
+            # The schema travels in the prompt, because the full layout
+            # schema is too deeply nested for Gemini's response_schema.
+            self.assertIn('"text"', text_part.text)
+            self.assertIn(EXTRACTION_TASK, text_part.text)
+
+    def test_rejected_json_is_retried_with_the_validator_complaint(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = self._source(directory)
+            generate = Mock(
+                side_effect=[
+                    self._response(json.dumps({"text": 7})),
+                    self._response(json.dumps({"text": "Ɛyɛ"})),
+                ]
+            )
+            client = SimpleNamespace(
+                models=SimpleNamespace(generate_content=generate)
+            )
+            with patch("mdcs.vlm._layout_api", side_effect=fake_layout_api):
+                result = process_manuscript_vlm(
+                    source, client=client, provider="gemini"
+                )
+            self.assertEqual(result.document["text"], "Ɛyɛ")
+            self.assertEqual(generate.call_count, 2)
+            retry_text = generate.call_args_list[1].kwargs["contents"][1].text
+            self.assertIn("Validator error", retry_text)
+
+    def test_a_truncated_reply_is_an_incomplete_response(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = self._source(directory)
+            client = SimpleNamespace(
+                models=SimpleNamespace(
+                    generate_content=Mock(
+                        return_value=self._response(
+                            "{", finish_reason="MAX_TOKENS"
+                        )
+                    )
+                )
+            )
+            with patch("mdcs.vlm._layout_api", side_effect=fake_layout_api):
+                with self.assertRaises(VLMIncompleteResponseError):
+                    process_manuscript_vlm(
+                        source, client=client, provider="gemini"
+                    )
+
+    def test_a_blocked_reply_is_a_refusal(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = self._source(directory)
+            client = SimpleNamespace(
+                models=SimpleNamespace(
+                    generate_content=Mock(
+                        return_value=self._response("", finish_reason="SAFETY")
+                    )
+                )
+            )
+            with patch("mdcs.vlm._layout_api", side_effect=fake_layout_api):
+                with self.assertRaises(VLMRefusalError):
+                    process_manuscript_vlm(
+                        source, client=client, provider="gemini"
+                    )
+
+
+class LanguageHintTests(unittest.TestCase):
+    """Naming the language must steer the alphabet, never the wording."""
+
+    def _source(self, directory: str) -> Path:
+        source = Path(directory) / "page.jpg"
+        sample_image(source)
+        return source
+
+    def test_a_named_language_reaches_the_openai_task_text(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = self._source(directory)
+            response = SimpleNamespace(
+                status="completed",
+                output_parsed=FakeExtraction("text"),
+                output=[],
+                id=None,
+                model=DEFAULT_VLM_MODEL,
+                usage=None,
+            )
+            client = SimpleNamespace(
+                responses=SimpleNamespace(parse=Mock(return_value=response))
+            )
+            with patch("mdcs.vlm._layout_api", side_effect=fake_layout_api):
+                process_manuscript_vlm(
+                    source, client=client, language_hint="akan_twi"
+                )
+            task_text = client.responses.parse.call_args.kwargs["input"][1][
+                "content"
+            ][0]["text"]
+            self.assertIn("Asante Twi", task_text)
+            self.assertIn("not permission to translate", task_text)
+
+    def test_an_unnamed_language_leaves_the_task_text_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = self._source(directory)
+            response = SimpleNamespace(
+                status="completed",
+                output_parsed=FakeExtraction("text"),
+                output=[],
+                id=None,
+                model=DEFAULT_VLM_MODEL,
+                usage=None,
+            )
+            client = SimpleNamespace(
+                responses=SimpleNamespace(parse=Mock(return_value=response))
+            )
+            with patch("mdcs.vlm._layout_api", side_effect=fake_layout_api):
+                process_manuscript_vlm(
+                    source, client=client, language_hint="auto"
+                )
+            task_text = client.responses.parse.call_args.kwargs["input"][1][
+                "content"
+            ][0]["text"]
+            self.assertEqual(task_text, EXTRACTION_TASK)
+
+
+class FallbackSelectionTests(unittest.TestCase):
+    def test_unconfigured_services_are_dropped_from_the_chain(self) -> None:
+        with (
+            patch.dict(os.environ, {"MDCS_VLM_FALLBACK_PROVIDERS": ""}),
+            patch(
+                "mdcs.vlm._provider_is_configured",
+                side_effect=lambda name, **kwargs: name == "gemini",
+            ),
+        ):
+            self.assertEqual(
+                select_vlm_fallback_providers("openai"), ("gemini",)
+            )
+
+    def test_an_unknown_name_is_a_configuration_error(self) -> None:
+        with patch.dict(
+            os.environ, {"MDCS_VLM_FALLBACK_PROVIDERS": "llama"}
+        ):
+            with self.assertRaises(Exception) as caught:
+                select_vlm_fallback_providers("openai")
+            self.assertIn("llama", str(caught.exception))
 
 
 class ResponseTests(unittest.TestCase):

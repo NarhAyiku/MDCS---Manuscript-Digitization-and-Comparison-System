@@ -1,7 +1,24 @@
 # MDCS Continuity Protocol
 
 These instructions apply to the entire repository. Their purpose is to keep
-the project state, mistakes, and lessons available across context windows.
+the project state, mistakes, and lessons available across context windows and
+across Codex and Claude sessions.
+
+## Shared-agent handoff
+
+- `AGENTS.md` is the common working agreement. `CLAUDE.md` points Claude back
+  here so both assistants inherit the same rules.
+- Do not rely on chat memory to brief the other assistant. Put durable current
+  state in `docs/BUILD_STATUS.md` and reusable failures in
+  `docs/ERROR_LEARNING.md` before handing work over.
+- Preserve uncommitted work unless its ownership and scope are clear. Record
+  overlapping or unfinished changes in the build-status handoff instead of
+  silently replacing them.
+- The owner wants every completed change to remain ready for a live deploy.
+  “Deploy-ready” means the canonical suite passes, relevant startup/container
+  checks pass, deployment configuration and docs match the code, and no secret
+  or manuscript artifact is staged. It does not authorize a push or external
+  deployment unless the owner requested that action.
 
 ## Start every material task here
 
@@ -15,7 +32,7 @@ Before planning or changing the app:
    canonical environment is `.venv/`, and the canonical test command is:
 
    ```bash
-   .venv/bin/python -m unittest discover -s tests -v
+   .venv/bin/python -m pytest tests -q
    ```
 
 5. Treat statuses in the docs as observations from their stated verification
@@ -34,6 +51,14 @@ Before declaring work complete:
 - Distinguish implemented behavior from proposed work and from behavior that
   exists but has not been tested against real manuscript pages.
 - If the docs were stale, correct them in the same task.
+- Run the canonical suite and any focused checks needed by the change. If the
+  suite is not green, do not call the branch deploy-ready; record the exact
+  blocker and preserve enough evidence for the next assistant.
+- For a release-facing change, also verify the app startup or container path
+  in proportion to risk and state explicitly whether a live deployment was
+  performed, merely prepared, or not attempted.
+- Check `git status` before handoff. Never stage, commit, push, or deploy
+  unrelated user/agent changes as though they belong to the current task.
 
 A material task is not fully handed off until these records describe the state
 the next context window will inherit.
@@ -66,4 +91,3 @@ follow-up instead of deleting history.
   human ground truth and a reproducible metric such as CER or WER.
 - Source files, persisted artifacts, and tests are primary evidence. Label
   untested expectations as proposed or unverified.
-

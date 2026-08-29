@@ -39,8 +39,6 @@ from mdcs.core import (
     ScannedReferenceError,
     decode_reference_upload,
     preprocess_image,
-    runtime_diagnostics,
-    tesseract_languages,
 )
 from mdcs.cross_check import pages_needing_cross_check
 from mdcs.editor_component import apply_editor_submission, mount_editor
@@ -69,7 +67,6 @@ from mdcs.missing_text import (
 )
 from mdcs.reading import (
     ReadingBatchResult,
-    ReadingMode,
     pages_needing_reading,
     read_pages,
 )
@@ -93,10 +90,22 @@ from mdcs.ui import (
     empty_state,
     page_header,
     page_label,
-    quality_display,
     status_label,
 )
-from mdcs.vlm import VLMError, vlm_diagnostics
+from mdcs.vlm import (
+    PAGE_LANGUAGE_LABELS,
+    PAGE_LANGUAGES,
+    VLMError,
+    vlm_diagnostics,
+)
+
+
+#: Service names as a reviewer should read them in the workspace.
+_PROVIDER_LABELS = {
+    "openai": "OpenAI",
+    "claude": "Claude",
+    "gemini": "Gemini",
+}
 
 
 GHANAIAN_CHARACTERS = (
@@ -135,22 +144,18 @@ BACKGROUND_READ_THRESHOLD = 8
 def _reading_options() -> dict[str, Any]:
     with st.expander("Page reading options", expanded=False):
         st.caption(
-            "These settings prepare the inspection images and the rough local "
-            "backup. Change them only when a page is sideways, faded, or "
-            "arranged unusually."
+            "“Image style” only affects the cleaned copy you inspect beside "
+            "the text; the AI reader always sees the original photograph. "
+            "Change these only when a page is sideways, faded, or written in "
+            "a language you can name."
         )
-        columns = st.columns(3)
+        columns = st.columns(2)
         cleanup = columns[0].selectbox(
             "Image style",
             ["Balanced", "Strong contrast", "Black and white"],
             key="reading_cleanup",
         )
-        layout = columns[1].selectbox(
-            "Text arrangement",
-            ["Automatic", "Normal page", "One column", "Scattered words"],
-            key="reading_layout",
-        )
-        rotation = columns[2].selectbox(
+        rotation = columns[1].selectbox(
             "Page direction",
             [0, 90, 180, 270],
             format_func=lambda value: (
@@ -158,30 +163,21 @@ def _reading_options() -> dict[str, Any]:
             ),
             key="reading_rotation",
         )
-        languages = [
-            language
-            for language in tesseract_languages()
-            if language not in {"osd", "snum"}
-        ]
         language = st.selectbox(
-            "Rough-draft language pack",
-            languages or ["eng"],
-            format_func=lambda value: (
-                "English (rough backup only)"
-                if value == "eng"
-                else value.upper()
-            ),
-            disabled=not languages,
+            "Page language",
+            list(PAGE_LANGUAGES),
+            format_func=lambda value: PAGE_LANGUAGE_LABELS[value],
             key="reading_language",
             help=(
-                "This affects only the offline rough draft, not the accurate "
-                "AI reading."
+                "Naming the language tells the reader which alphabet to "
+                "expect, so Ɔ, Ɛ, Ŋ, and tone marks are far less likely to "
+                "be flattened into English letters."
             ),
         )
         st.caption(
-            "The local language pack is only an emergency draft. An English "
-            "pack can replace or omit Ghanaian and phonetic characters; use "
-            "the accurate AI action for source-faithful reading."
+            "The reader still copies exactly what is printed, including "
+            "passages in another language. Leave this on “Detect from the "
+            "page” for a mixed-language manuscript."
         )
 
     return {
@@ -193,12 +189,6 @@ def _reading_options() -> dict[str, Any]:
         "scale": 2.0,
         "rotation": rotation,
         "language": language,
-        "page_segmentation_mode": {
-            "Automatic": 3,
-            "Normal page": 6,
-            "One column": 4,
-            "Scattered words": 11,
-        }[layout],
     }
 
 
@@ -228,9 +218,7 @@ def _read_pages(
     pages: Sequence[dict[str, Any]],
     settings: dict[str, Any],
     *,
-    reading_mode: ReadingMode,
     update_editors: bool = False,
-    allow_rough_overwrite: bool = False,
 ) -> ReadingBatchResult:
     if not pages:
         return ReadingBatchResult()
@@ -270,8 +258,6 @@ def _read_pages(
         store,
         pages,
         settings,
-        reading_mode=reading_mode,
-        allow_rough_overwrite=allow_rough_overwrite,
         progress=show_progress,
         on_page_saved=reset_editor,
         workers=min(FOREGROUND_READ_WORKERS, len(pages)),
@@ -944,11 +930,6 @@ def _show_reading_result(result: ReadingBatchResult) -> None:
             f"{result.accurate_count} page(s) received a full-detail AI "
             "reading and independent close-up check."
         )
-    if result.rough_count:
-        st.warning(
-            f"{result.rough_count} rough local draft(s) were created. These "
-            "are offline backups, not finished transcriptions."
-        )
     for notice in result.notices:
         st.warning(notice)
     for filename, message in result.failures:
@@ -960,7 +941,7 @@ def _render_background_read_panel(
 ) -> None:
     pages = store.pages(status.get("batch_id"))
     total = len(pages)
-    accurate = rough = done = 0
+    accurate = legacy = done = 0
     for item in pages:
         page_status = store.layout_status(item["id"])
         if page_status["has_reading"]:
@@ -968,22 +949,20 @@ def _render_background_read_panel(
         if page_status["provider"] in ACCURATE_AI_PROVIDERS:
             accurate += 1
         elif page_status["provider"] == "local_tesseract":
-            rough += 1
-    accurate_mode = status.get("mode") == "accurate"
-    breakdown = (
-        f"{accurate} read accurately, {rough} rough draft(s), "
-        f"{total - done} unread"
-    )
+            legacy += 1
+    unread = total - accurate
+    breakdown = f"{accurate} read with AI, {unread} still to read"
+    if legacy:
+        breakdown += f" ({legacy} on an old offline draft)"
     if status["running"]:
         st.info(
             f"A background reading run is working through this batch: "
-            f"{done} of {total} pages have a reading so far "
-            f"({breakdown}). It keeps going even if you close the browser "
+            f"{breakdown}. It keeps going even if you close the browser "
             "or restart the app — finished pages appear below as they are "
             "saved."
         )
         if total:
-            st.progress((accurate if accurate_mode else done) / total)
+            st.progress(accurate / total)
         if status.get("log_tail"):
             with st.expander("Reading progress log"):
                 st.code("\n".join(status["log_tail"]), language=None)
@@ -993,14 +972,13 @@ def _render_background_read_panel(
     else:
         st.success(
             f"The background reading run has finished: {done} of {total} "
-            f"pages now have a reading ({breakdown})."
+            f"pages now have a reading — {breakdown}."
         )
-        if accurate_mode and rough:
+        if unread:
             st.warning(
-                f"{rough} page(s) still hold only a rough local draft — "
-                "the AI reading did not succeed for them. Use the "
-                "“Re-read rough page(s) accurately with AI” button below "
-                "to retry just those pages."
+                f"{unread} page(s) were not read — the AI service did not "
+                "succeed for them, and nothing was written over them. Press "
+                "the reading button below to retry just those pages."
             )
         if status.get("log_tail"):
             with st.expander("Reading result log"):
@@ -1122,19 +1100,14 @@ def _render_scattered_book_panel(store: ProjectStore) -> None:
         )
     elif not book_pages and not list_book_uploads(store):
         st.caption(
-            "Upload the full main book here — a PDF or the page photos. "
+            "Upload the full main book here. "
             "It is read page by page on this computer (free), so MDCS can "
             "say exactly which book page each found sheet falls after."
         )
 
     nonce = int(st.session_state.get("scattered_book_upload_nonce", 0))
     uploads = st.file_uploader(
-        "Upload the main book (PDF or page images)",
-        type=[
-            "pdf",
-            "jpg", "jpeg", "png", "tif", "tiff", "bmp", "webp",
-            "heic", "heif", "avif", "gif",
-        ],
+        "Upload the main book",
         accept_multiple_files=True,
         key=f"scattered_book_uploads_{nonce}",
         help=(
@@ -1496,7 +1469,6 @@ def render(store: ProjectStore) -> None:
             _live_background_panel()
         else:
             _render_background_read_panel(store, background_status)
-    local_diagnostics = runtime_diagnostics()
     online_diagnostics = vlm_diagnostics(high_accuracy=True)
 
     with st.container(border=True, key="batch_upload_panel"):
@@ -1513,9 +1485,9 @@ def render(store: ProjectStore) -> None:
             "Choose manuscript images",
             accept_multiple_files=True,
             help=(
-                "Any image file works — JPG, PNG, HEIC, TIFF, and more — up "
-                f"to {MAX_UPLOAD_MEGABYTES} MB each. Files that are not "
-                "readable images are reported by name after import."
+                f"Up to {MAX_UPLOAD_MEGABYTES} MB per file. Anything that "
+                "cannot be read as pages is reported by name after import, "
+                "and the rest still import."
             ),
             key=f"batch_page_uploads_{uploader_nonce}",
         )
@@ -1593,97 +1565,55 @@ def render(store: ProjectStore) -> None:
         ]
         has_pages_to_read = bool(uploads or waiting_pages)
         accurate_ready = bool(online_diagnostics.get("ready", False))
-        local_ready = bool(local_diagnostics.get("ready", False))
-        # Only one reading action is offered up front: the one that actually
-        # produces usable text here. The other stays reachable and explained
-        # under "Other ways to read" instead of competing for the same click.
-        accurate_button = {
-            "label": "Read Accurately with AI",
-            "disabled": not has_pages_to_read or not accurate_ready
-            or not local_ready or background_active,
-            "key": "read_accurately",
-            "help": (
+        # Pages are read by an AI vision model and nothing else, so there is
+        # one reading action. Without a configured service the button stays
+        # disabled rather than quietly producing a lesser transcription.
+        accurate_clicked = st.button(
+            "Read Pages with AI",
+            type="primary",
+            disabled=(
+                not has_pages_to_read
+                or not accurate_ready
+                or background_active
+            ),
+            width="stretch",
+            key="read_accurately",
+            help=(
                 "Creates a careful structured reading and keeps uncertain "
                 "wording separate for review."
             ),
-        }
-        rough_button = {
-            "label": "Create Rough Local Draft",
-            "disabled": not has_pages_to_read or not local_ready
-            or background_active,
-            "key": "create_rough_local_draft",
-            "help": (
-                "Works offline, but usually needs substantial correction on "
-                "dense, damaged, or Akan/Twi pages."
-            ),
-        }
-        primary, secondary = (
-            (accurate_button, rough_button)
-            if accurate_ready
-            else (rough_button, accurate_button)
-        )
-        primary_clicked = st.button(
-            primary["label"],
-            type="primary",
-            disabled=primary["disabled"],
-            width="stretch",
-            key=primary["key"],
-            help=primary["help"],
         )
         if accurate_ready:
-            st.caption(
-                "Accurate reading starts only when you press the button. "
-                "Your pages are sent to the configured AI service, and "
-                "uncertain wording stays separate for your review."
+            fallbacks = online_diagnostics.get("fallback_providers") or []
+            caption = (
+                "Reading starts only when you press the button. Your pages "
+                "are sent to "
+                f"{_PROVIDER_LABELS.get(online_diagnostics.get('provider'), 'the AI service')}"
+                ", and uncertain wording stays separate for your review."
             )
+            if fallbacks:
+                names = ", ".join(
+                    _PROVIDER_LABELS.get(name, name) for name in fallbacks
+                )
+                caption += (
+                    f" If a page fails there it is retried on {names}."
+                )
+            st.caption(caption)
         else:
             st.warning(
-                "Accurate reading is not configured, so the rough local draft "
-                "is the reading available here. It will need much more "
-                "proofreading, especially for Ghanaian or phonetic characters."
+                "Page reading is unavailable until an API key is configured "
+                "for one of the AI vision services. See the README section "
+                "\"Accurate AI page reading\". Pages can still be imported "
+                "now and read once a key is set."
             )
-        with st.expander(
-            "Other ways to read these pages",
-            expanded=False,
-        ):
-            if accurate_ready:
-                st.caption(
-                    "**Create Rough Local Draft** reads the pages on this "
-                    "computer with Tesseract. Nothing is sent anywhere, so it "
-                    "is useful without internet or while the AI service is "
-                    "unavailable. It frequently replaces Ghanaian or phonetic "
-                    "characters with English-looking letters, so accurate "
-                    "reading is the better first choice whenever it works."
-                )
-            else:
-                st.caption(
-                    "**Read Accurately with AI** stays unavailable until an "
-                    "OpenAI API key is configured. See the README section "
-                    "\"Accurate AI page reading\". It reads the page "
-                    "structure far more reliably, including Ghanaian and "
-                    "phonetic characters."
-                )
-            secondary_clicked = st.button(
-                secondary["label"],
-                disabled=secondary["disabled"],
-                width="stretch",
-                key=secondary["key"],
-                help=secondary["help"],
-            )
-        accurate_clicked = (
-            primary_clicked if accurate_ready else secondary_clicked
-        )
-        rough_clicked = (
-            secondary_clicked if accurate_ready else primary_clicked
-        )
         if waiting_pages:
             st.caption(
                 f"{len(waiting_pages)} previously imported page(s) will also be processed."
             )
         settings = _reading_options()
 
-        # Pages whose only reading is a rough local draft are invisible to
-        # the batch buttons above (their status is already "ocr_complete"),
+        # Pages left over from the retired offline reader are invisible to
+        # the batch button above (their status is already "ocr_complete"),
         # so they get their own recovery action.
         rough_only_pages = (
             [
@@ -1692,19 +1622,19 @@ def render(store: ProjectStore) -> None:
                 if store.layout_status(page["id"])["provider"]
                 == "local_tesseract"
             ]
-            if accurate_ready and local_ready and not background_active
+            if accurate_ready and not background_active
             else []
         )
         if rough_only_pages:
             reread_rough_clicked = st.button(
-                f"Re-read {len(rough_only_pages)} rough page(s) accurately "
-                "with AI",
+                f"Re-read {len(rough_only_pages)} old offline draft(s) with "
+                "AI",
                 key="reread_rough_pages",
                 width="stretch",
                 help=(
-                    "Upgrades every page that only has a rough local draft "
-                    "to a full-detail AI reading. Pages that already have "
-                    "an accurate AI reading are left alone."
+                    "Upgrades every page still carrying a draft from the "
+                    "retired offline reader to a full AI reading. Pages that "
+                    "already have an AI reading are left alone."
                 ),
             )
             if reread_rough_clicked:
@@ -1712,24 +1642,18 @@ def render(store: ProjectStore) -> None:
                     start_background_read(
                         store.root,
                         batch_id=store.active_batch_id(),
-                        mode="accurate",
-                        language=str(settings.get("language", "eng")),
-                        send_to_ai=True,
+                        language=str(settings.get("language", "auto")),
                     )
                     st.rerun()
                 reading_result = _read_pages(
                     store,
                     rough_only_pages,
                     settings,
-                    reading_mode="accurate_ai",
                     update_editors=True,
                 )
                 _show_reading_result(reading_result)
 
-        if accurate_clicked or rough_clicked:
-            reading_mode: ReadingMode = (
-                "accurate_ai" if accurate_clicked else "rough_local"
-            )
+        if accurate_clicked:
             result = (
                 store.add_uploads(
                     (upload.name, upload.getvalue()) for upload in uploads
@@ -1746,7 +1670,7 @@ def render(store: ProjectStore) -> None:
                 for page in store.pages()
                 if page.get("status") in {"uploaded", "failed"}
             ]
-            if pages_to_process and local_diagnostics.get("ready", False):
+            if pages_to_process and accurate_ready:
                 if len(pages_to_process) > BACKGROUND_READ_THRESHOLD:
                     # A run this size cannot live inside the script thread —
                     # any rerun would kill it partway. Hand it to a detached
@@ -1754,27 +1678,20 @@ def render(store: ProjectStore) -> None:
                     start_background_read(
                         store.root,
                         batch_id=store.active_batch_id(),
-                        mode=(
-                            "accurate"
-                            if reading_mode == "accurate_ai"
-                            else "rough"
-                        ),
-                        language=str(settings.get("language", "eng")),
-                        send_to_ai=reading_mode == "accurate_ai",
+                        language=str(settings.get("language", "auto")),
                     )
                     st.rerun()
                 reading_result = _read_pages(
                     store,
                     pages_to_process,
                     settings,
-                    reading_mode=reading_mode,
                     update_editors=True,
                 )
                 _show_reading_result(reading_result)
             elif pages_to_process:
                 st.warning(
-                    "Your pages were imported, but the local image-reading tools "
-                    "need setup before the text can be prepared."
+                    "Your pages were imported, but no AI vision service is "
+                    "configured yet, so they could not be read."
                 )
             elif uploads and not result["errors"]:
                 st.info("Those images are already in this project.")
@@ -1850,10 +1767,10 @@ def render(store: ProjectStore) -> None:
         st.caption(f"All {len(pages)} pages in this batch have a reading.")
     if rough_page_count:
         st.caption(
-            f"⚠ {rough_page_count} page(s) hold only a rough local draft "
-            "(marked in the page list). The **Re-read rough page(s) "
-            "accurately with AI** button above upgrades all of them in one "
-            "run."
+            f"⚠ {rough_page_count} page(s) still carry a draft from the "
+            "retired offline reader (marked in the page list). The "
+            "**Re-read old offline draft(s) with AI** button above upgrades "
+            "all of them in one run."
         )
     prepared_count = sum(
         1
@@ -1920,7 +1837,7 @@ def render(store: ProjectStore) -> None:
         source_name = "Not read yet"
     elif document.provider == "human_review":
         source_name = (
-            "Saved edits · rough local source"
+            "Saved edits · old offline source"
             if layout_status["provider"] == "local_tesseract"
             else "Saved edits · AI source"
         )
@@ -1932,31 +1849,18 @@ def render(store: ProjectStore) -> None:
     elif layout_status["provider"] in ACCURATE_AI_PROVIDERS:
         source_name = "AI page reading"
     elif layout_status["provider"] == "local_tesseract":
-        source_name = "Rough local draft"
+        source_name = "Old offline draft"
     else:
         source_name = "Saved reading"
     accurate_ready = bool(online_diagnostics.get("ready", False))
-    local_ready = bool(local_diagnostics.get("ready", False))
     accurate_reread_label = (
-        "Re-read Accurately with AI" if has_reading else "Read Accurately with AI"
-    )
-    rough_reread_label = (
-        "Rebuild Rough Draft" if has_reading else "Create Rough Local Draft"
+        "Re-read with AI" if has_reading else "Read with AI"
     )
     technical_notes = list(
         dict.fromkeys(
             note.strip()
             for note in document.warnings
             if note.strip()
-        )
-    )
-    # The confirmation checkbox lives inside the popover, so its state is read
-    # up front from session state; toggling it reruns the script before this
-    # line executes again.
-    replacing_ai_with_rough = (
-        layout_status["provider"] not in ACCURATE_AI_PROVIDERS
-        or bool(
-            st.session_state.get(f"allow_rough_overwrite_{page['id']}", False)
         )
     )
 
@@ -1972,34 +1876,19 @@ def render(store: ProjectStore) -> None:
         f'<span class="mdcs-pill">{source_name}</span>',
         unsafe_allow_html=True,
     )
-    accurate_reread_clicked = False
-    rough_reread_clicked = False
     with status_row[2]:
-        if accurate_ready:
-            accurate_reread_clicked = st.button(
-                accurate_reread_label,
-                type="primary",
-                disabled=not local_ready,
-                key=f"accurate_reread_{page['id']}",
-                width="stretch",
-                help=(
-                    "Reads only this page with the configured AI service. A "
-                    "failed attempt never replaces the saved reading, and "
-                    "human corrections are preserved."
-                ),
-            )
-        else:
-            rough_reread_clicked = st.button(
-                rough_reread_label,
-                type="primary",
-                disabled=not local_ready or not replacing_ai_with_rough,
-                key=f"rough_reread_{page['id']}",
-                width="stretch",
-                help=(
-                    "Works offline but is less reliable for Ghanaian-language "
-                    "characters."
-                ),
-            )
+        accurate_reread_clicked = st.button(
+            accurate_reread_label,
+            type="primary",
+            disabled=not accurate_ready,
+            key=f"accurate_reread_{page['id']}",
+            width="stretch",
+            help=(
+                "Reads only this page with the configured AI service. A "
+                "failed attempt never replaces the saved reading, and "
+                "human corrections are preserved."
+            ),
+        )
     suggest_clicked = status_row[3].button(
         "Suggest Missing Text",
         disabled=not has_reading or not accurate_ready,
@@ -2020,80 +1909,22 @@ def render(store: ProjectStore) -> None:
             )
         elif layout_status["provider"] == "local_tesseract":
             st.caption(
-                "Local reader score (not accuracy): "
-                f"{quality_display(page.get('ocr_confidence'))}"
+                "Read by the retired offline reader. Re-read it with AI "
+                "before treating the text as a transcription."
             )
         else:
-            st.caption(
-                "No text reading exists yet. Choose accurate reading or "
-                "create a rough local draft."
-            )
+            st.caption("No text reading exists yet.")
         st.caption(
             "Reading actions process only this page. A failed attempt never "
             "replaces the saved reading, and human corrections are preserved "
             "when a page is processed again."
         )
-        if accurate_ready:
+        if not accurate_ready:
             st.caption(
-                f"**{rough_reread_label}** reads this page offline with "
-                "Tesseract. Use it when the AI service is unavailable. It is "
-                "markedly less reliable for Ghanaian and phonetic characters, "
-                "so replacing a saved AI reading needs the confirmation below."
+                "**Read with AI** stays unavailable until an API key is "
+                "configured for one of the AI vision services. See the "
+                "README section \"Accurate AI page reading\"."
             )
-            if layout_status["provider"] in ACCURATE_AI_PROVIDERS:
-                st.checkbox(
-                    "Allow a rough local draft to replace this saved AI reading",
-                    value=False,
-                    key=f"allow_rough_overwrite_{page['id']}",
-                    help=(
-                        "The current AI result remains in project history, but "
-                        "the rough draft would become the text shown in the "
-                        "workspace."
-                    ),
-                )
-                replacing_ai_with_rough = bool(
-                    st.session_state.get(
-                        f"allow_rough_overwrite_{page['id']}", False
-                    )
-                )
-            rough_reread_clicked = st.button(
-                rough_reread_label,
-                disabled=not local_ready or not replacing_ai_with_rough,
-                key=f"rough_reread_{page['id']}",
-                width="stretch",
-                help=(
-                    "Works offline but is less reliable for Ghanaian-language "
-                    "characters. Confirm replacement above when an AI reading "
-                    "exists."
-                ),
-            )
-        else:
-            st.caption(
-                "**Read Accurately with AI** stays unavailable until an "
-                "OpenAI API key is configured. See the README section "
-                "\"Accurate AI page reading\"."
-            )
-            accurate_reread_clicked = st.button(
-                accurate_reread_label,
-                disabled=True,
-                key=f"accurate_reread_{page['id']}",
-                width="stretch",
-                help=(
-                    "Processes this page with the configured AI service once a "
-                    "key is available."
-                ),
-            )
-            if layout_status["provider"] in ACCURATE_AI_PROVIDERS:
-                st.checkbox(
-                    "Allow a rough local draft to replace this saved AI reading",
-                    value=False,
-                    key=f"allow_rough_overwrite_{page['id']}",
-                    help=(
-                        "The current AI result remains in project history, but "
-                        "the rough draft would become the text shown in the "
-                        "workspace."
-                    ),
-                )
         if technical_notes:
             st.divider()
             st.caption(
@@ -2109,11 +1940,11 @@ def render(store: ProjectStore) -> None:
         and not page_is_source_checked
     ):
         st.error(
-            "This page is still based on a rough local reading, not a literal "
-            "transcription. It may replace Ghanaian or phonetic characters "
-            "with English-looking text. Do not treat it as ready for copying, "
-            "comparison, or final export until it has been read accurately or "
-            "checked character by character against the photograph."
+            "This page still carries a draft from the retired offline "
+            "reader, not a literal transcription. It may replace Ghanaian or "
+            "phonetic characters with English-looking text. Re-read it with "
+            "AI before treating it as ready for copying, comparison, or "
+            "final export."
         )
     elif page_is_source_checked:
         st.success(
@@ -2121,20 +1952,12 @@ def render(store: ProjectStore) -> None:
             "the photograph. Any further edit or reread will remove that mark."
         )
 
-    if accurate_reread_clicked or rough_reread_clicked:
-        reread_mode: ReadingMode = (
-            "accurate_ai" if accurate_reread_clicked else "rough_local"
-        )
+    if accurate_reread_clicked:
         reading_result = _read_pages(
             store,
             [page],
             settings,
-            reading_mode=reread_mode,
             update_editors=True,
-            allow_rough_overwrite=(
-                reread_mode == "rough_local"
-                and replacing_ai_with_rough
-            ),
         )
         if reading_result.failures:
             st.session_state["import_review_notice"] = {
@@ -2155,14 +1978,6 @@ def render(store: ProjectStore) -> None:
                 "message": (
                     "This page was read again at full detail and checked in "
                     "close-up. Review any marked sections before saving."
-                ),
-            }
-        elif reading_result.rough_count:
-            st.session_state["import_review_notice"] = {
-                "level": "warning",
-                "message": (
-                    "A new rough local draft was created. Expect substantial "
-                    "proofreading before it is suitable for export."
                 ),
             }
         st.rerun()
@@ -2196,7 +2011,7 @@ def render(store: ProjectStore) -> None:
         "Cross Check",
         key="cross_check_batch",
         width="stretch",
-        disabled=not accurate_ready or not local_ready or background_active,
+        disabled=not accurate_ready or background_active,
         help=(
             "One last check of the whole batch. Finding the problem pages "
             "is free; the AI service is paid only for pages that were not "
@@ -2205,7 +2020,7 @@ def render(store: ProjectStore) -> None:
     )
     cross_check_row[1].caption(
         "Checks every page for free, then re-reads with AI only the pages "
-        "not done well: unread pages, rough drafts, and pages whose text "
+        "not done well: unread pages, old offline drafts, and pages whose text "
         "still shows ⟦unclear⟧ or flagged sections. Pages already done well "
         "— including every source-checked page — use no credit."
     )
@@ -2385,7 +2200,9 @@ def render(store: ProjectStore) -> None:
                 elif not has_reading:
                     preview_title = "### Page Preview — Waiting to Be Read"
                 elif layout_status["provider"] == "local_tesseract":
-                    preview_title = "### Rough Draft Preview — Not Exact"
+                    preview_title = (
+                        "### Old Offline Draft Preview — Not Exact"
+                    )
                 else:
                     preview_title = (
                         "### AI Transcription Preview — Check the Source"
@@ -2400,8 +2217,8 @@ def render(store: ProjectStore) -> None:
                     )
                 else:
                     st.caption(
-                        "No transcription exists for this page yet. Read it "
-                        "accurately or create a rough local draft first."
+                        "No transcription exists for this page yet. Read "
+                        "it with AI first."
                     )
                 st.iframe(
                     render_facsimile_html(

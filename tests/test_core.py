@@ -10,9 +10,12 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 from mdcs.core import (
+    EBOOK_BATCH_KIND,
     MAX_IMAGE_BYTES,
     MAX_UPLOAD_MEGABYTES,
     OCRResult,
+    PRODUCT_EBOOK,
+    PRODUCT_MANUSCRIPT,
     ProjectDataError,
     ProjectStore,
     assess_capture_quality,
@@ -56,6 +59,53 @@ class ProjectStoreTests(unittest.TestCase):
         )
         self.assertEqual(result["errors"], [])
         return result["added"]
+
+    def test_product_guards_reject_cross_product_open_and_delete(self) -> None:
+        manuscript_id = self.store.active_batch_id()
+        ebook = self.store.create_batch(
+            "Book", kind=EBOOK_BATCH_KIND, description="Printed book"
+        )
+
+        self.assertEqual(
+            [batch["id"] for batch in self.store.batches_for_product(
+                PRODUCT_MANUSCRIPT
+            )],
+            [manuscript_id],
+        )
+        self.assertEqual(
+            [batch["id"] for batch in self.store.batches_for_product(
+                PRODUCT_EBOOK
+            )],
+            [ebook["id"]],
+        )
+        with self.assertRaises(ProjectDataError):
+            self.store.select_batch_for_product(
+                PRODUCT_MANUSCRIPT, ebook["id"]
+            )
+        with self.assertRaises(ProjectDataError):
+            self.store.delete_batch(
+                ebook["id"], product=PRODUCT_MANUSCRIPT
+            )
+        self.assertEqual(len(self.store.batches()), 2)
+
+    def test_each_product_remembers_its_own_open_batch(self) -> None:
+        first_manuscript = self.store.active_batch_id()
+        second_manuscript = self.store.create_batch("Second manuscript")
+        ebook = self.store.create_batch("Book", kind=EBOOK_BATCH_KIND)
+
+        self.store.select_batch_for_product(
+            PRODUCT_MANUSCRIPT, first_manuscript
+        )
+        self.assertEqual(
+            self.store.active_batch_id_for_product(PRODUCT_EBOOK),
+            ebook["id"],
+        )
+        self.store.select_batch_for_product(PRODUCT_EBOOK, ebook["id"])
+        self.assertEqual(
+            self.store.active_batch_id_for_product(PRODUCT_MANUSCRIPT),
+            first_manuscript,
+        )
+        self.assertNotEqual(second_manuscript["id"], first_manuscript)
 
     def test_cleaned_preview_has_a_separate_derived_image_path(self) -> None:
         self.assertTrue(self.store.cleaned_images_dir.is_dir())

@@ -20,10 +20,15 @@ from mdcs.background_reading import (
 )
 
 
-def _wait_until_not_running(project_root: Path, timeout: float = 10.0) -> dict:
+def _wait_until_not_running(
+    project_root: Path,
+    timeout: float = 10.0,
+    *,
+    channel: str | None = None,
+) -> dict:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        status = background_read_status(project_root)
+        status = background_read_status(project_root, channel=channel)
         if status is not None and not status["running"]:
             return status
         time.sleep(0.1)
@@ -48,19 +53,34 @@ class BackgroundReadingTests(unittest.TestCase):
     def test_no_state_means_no_status(self) -> None:
         self.assertIsNone(background_read_status(self.project_root))
 
-    def test_accurate_mode_requires_explicit_consent(self) -> None:
+    def test_unknown_scope_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
             start_background_read(
                 self.project_root,
                 batch_id="batch-0001",
-                mode="accurate",
-                send_to_ai=False,
+                scope="everything",
             )
+
+    def test_the_reader_is_launched_with_the_transfer_consent_flag(
+        self,
+    ) -> None:
+        self._patch_reader(
+            "import sys, pathlib\n"
+            "pathlib.Path(sys.argv[0]).with_name('argv.txt')"
+            ".write_text(' '.join(sys.argv[1:]))\n"
+        )
+        start_background_read(
+            self.project_root, batch_id="batch-0001", language="akan_twi"
+        )
+        _wait_until_not_running(self.project_root)
+        recorded = (self.project_root / "argv.txt").read_text()
+        self.assertIn("--send-to-ai", recorded)
+        self.assertIn("akan_twi", recorded)
 
     def test_run_lifecycle_start_status_stop_dismiss(self) -> None:
         self._patch_reader("import time\ntime.sleep(60)\n")
         state = start_background_read(
-            self.project_root, batch_id="batch-0001", mode="rough"
+            self.project_root, batch_id="batch-0001"
         )
         self.assertGreater(state["pid"], 0)
 
@@ -71,7 +91,7 @@ class BackgroundReadingTests(unittest.TestCase):
 
         with self.assertRaises(RuntimeError):
             start_background_read(
-                self.project_root, batch_id="batch-0001", mode="rough"
+                self.project_root, batch_id="batch-0001"
             )
         with self.assertRaises(RuntimeError):
             dismiss_background_read(self.project_root)
@@ -85,13 +105,47 @@ class BackgroundReadingTests(unittest.TestCase):
     def test_finished_run_reports_completion_and_log(self) -> None:
         self._patch_reader("print('4 page(s) received a reading')\n")
         start_background_read(
-            self.project_root, batch_id="batch-0001", mode="rough"
+            self.project_root, batch_id="batch-0001"
         )
         status = _wait_until_not_running(self.project_root)
         self.assertIn(
             "4 page(s) received a reading", "\n".join(status["log_tail"])
         )
         self.assertFalse(stop_background_read(self.project_root))
+        dismiss_background_read(self.project_root)
+
+    def test_channels_do_not_block_or_overwrite_each_other(self) -> None:
+        self._patch_reader(
+            "import time\n"
+            "print('channel started', flush=True)\n"
+            "time.sleep(60)\n"
+        )
+        manuscript = start_background_read(
+            self.project_root, batch_id="batch-0001"
+        )
+        ebook = start_background_read(
+            self.project_root,
+            batch_id="batch-0002",
+            channel="ebook",
+        )
+        self.assertNotEqual(manuscript["pid"], ebook["pid"])
+        self.assertEqual(
+            background_read_status(
+                self.project_root, channel="ebook"
+            )["batch_id"],
+            "batch-0002",
+        )
+        self.assertEqual(
+            background_read_status(self.project_root)["batch_id"],
+            "batch-0001",
+        )
+        self.assertTrue(
+            stop_background_read(self.project_root, channel="ebook")
+        )
+        self.assertTrue(stop_background_read(self.project_root))
+        _wait_until_not_running(self.project_root, channel="ebook")
+        _wait_until_not_running(self.project_root)
+        dismiss_background_read(self.project_root, channel="ebook")
         dismiss_background_read(self.project_root)
 
 

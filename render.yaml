@@ -7,13 +7,22 @@ services:
   - type: web
     name: mdcs
     runtime: docker
-    plan: starter
+    # Standard, not Starter, for memory rather than for speed. Streamlit
+    # holds every uploaded file in server memory until the import finishes,
+    # so adding a 400-page book as photographs is well over a gigabyte in
+    # flight. Starter's 512 MB would be killed mid-upload. Drop back to
+    # starter only if books are always added as a single PDF.
+    plan: standard
     region: frankfurt
     healthCheckPath: /_stcore/health
 
     # A mounted disk keeps page images, transcriptions, and exports across
     # deploys and restarts. It also pins the service to a single instance,
     # which is what Streamlit session state needs anyway.
+    # Stored pages are the bulk of this: the pilot project averages about
+    # 7 MB per page across the original photograph, its cleaned copy, and
+    # the saved reading, so one 400-page book is roughly 3 GB. 10 GB holds
+    # about three books; raise it before adding a fourth.
     disk:
       name: manuscript-store
       mountPath: /data
@@ -25,8 +34,24 @@ services:
         sync: false
       - key: ANTHROPIC_API_KEY
         sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+
+      # Which service reads a page, and which ones a failed page is retried
+      # on. Only services with a key set above are actually tried.
       - key: MDCS_VLM_PROVIDER
         value: openai
+      - key: MDCS_VLM_FALLBACK_PROVIDERS
+        value: claude,gemini
+
+      # Which model reads a page. This is the single largest cost decision
+      # in MDCS and it must be set explicitly: page reading asks for the
+      # high-accuracy model, whose built-in default is gpt-5.6-sol at about
+      # 14.2 cents a page. gpt-5.6-terra reads the same page for about 3.7
+      # cents with differences that were punctuation-level on this material.
+      # Unset, a 400-page book costs roughly $57 instead of roughly $15.
+      - key: MDCS_HIGH_ACCURACY_VLM_MODEL
+        value: gpt-5.6-terra
       - key: MDCS_PROJECT_DIR
         value: /data/manuscript_project
       - key: MDCS_LOAD_DOTENV

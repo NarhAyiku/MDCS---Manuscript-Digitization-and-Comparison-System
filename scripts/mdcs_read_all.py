@@ -1,26 +1,25 @@
 #!/usr/bin/env python3
 """Read every remaining page of an MDCS batch so the book can be completed.
 
-This is the command-line counterpart of the Import & Review reading buttons.
-It uses the same shared reading pipeline, so all safety rules hold: an AI
-failure never replaces a saved AI reading, a rough rebuild never overwrites
-an AI reading without --allow-rough-overwrite, and one failed page does not
-stop the rest.
+This is the command-line counterpart of the Import & Review reading button.
+It uses the same shared AI reading pipeline, so all safety rules hold: a
+failed reading never replaces a saved reading and never writes a guess of
+its own, and one failed page does not stop the rest.
 
-Accurate mode sends each selected page photograph to the configured AI
-service. That external transfer never happens implicitly: the run refuses to
-start without the explicit --send-to-ai flag.
+Every page photograph is sent to the configured AI vision service. That
+external transfer never happens implicitly: the run refuses to start without
+the explicit --send-to-ai flag.
 
 Usage:
 
     # Show what would be processed; contacts no external service.
     .venv/bin/python scripts/mdcs_read_all.py --list
 
-    # Accurately transcribe every page that has no AI reading yet.
+    # Transcribe every page that has no AI reading yet.
     .venv/bin/python scripts/mdcs_read_all.py --send-to-ai
 
-    # Offline rough drafts only (emergency backup quality).
-    .venv/bin/python scripts/mdcs_read_all.py --mode rough
+    # Name the language so the alphabet is expected, not guessed.
+    .venv/bin/python scripts/mdcs_read_all.py --send-to-ai --language akan_twi
 """
 
 from __future__ import annotations
@@ -33,20 +32,20 @@ APP_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(APP_ROOT))
 
 from mdcs.config import load_project_environment  # noqa: E402
-from mdcs.core import ProjectStore, runtime_diagnostics  # noqa: E402
+from mdcs.core import ProjectStore  # noqa: E402
 from mdcs.reading import (  # noqa: E402
     default_reading_settings,
     pages_needing_reading,
     read_pages,
 )
-from mdcs.vlm import vlm_diagnostics  # noqa: E402
+from mdcs.vlm import PAGE_LANGUAGES, vlm_diagnostics  # noqa: E402
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Read all remaining pages of an MDCS batch with the accurate AI "
-            "reader or the rough local reader."
+            "Read all remaining pages of an MDCS batch with the AI vision "
+            "reader."
         ),
     )
     parser.add_argument(
@@ -60,23 +59,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Batch id (default: the active batch).",
     )
     parser.add_argument(
-        "--mode",
-        choices=("accurate", "rough"),
-        default="accurate",
-        help=(
-            "accurate = structured AI reading with close-up checks; "
-            "rough = offline Tesseract backup draft (default: accurate)."
-        ),
-    )
-    parser.add_argument(
         "--scope",
         choices=("unread", "not-accurate", "cross-check", "all"),
         default="not-accurate",
         help=(
             "unread = only pages with no reading at all; "
-            "not-accurate = unread pages plus rough-only pages, leaving "
-            "saved AI readings alone (default); cross-check = one last "
-            "quality sweep — rough or unread pages plus AI readings that "
+            "not-accurate = unread pages plus pages left on an old offline "
+            "draft, leaving saved AI readings alone (default); cross-check = "
+            "one last quality sweep — those pages plus AI readings that "
             "still show unclear or flagged text, skipping source-checked "
             "pages; all = re-read every page."
         ),
@@ -85,22 +75,19 @@ def _build_parser() -> argparse.ArgumentParser:
         "--send-to-ai",
         action="store_true",
         help=(
-            "Required for accurate mode: explicitly authorize sending the "
-            "selected page photographs to the configured AI service."
-        ),
-    )
-    parser.add_argument(
-        "--allow-rough-overwrite",
-        action="store_true",
-        help=(
-            "Rough mode only: allow a rough draft to replace a saved AI "
-            "reading (the AI result stays in layout history)."
+            "Required: explicitly authorize sending the selected page "
+            "photographs to the configured AI service."
         ),
     )
     parser.add_argument(
         "--language",
-        default="eng",
-        help="Tesseract language pack for the rough/local draft (default: eng).",
+        default="auto",
+        help=(
+            "The language the pages are written in, so the reader expects "
+            "its alphabet instead of English. One of "
+            f"{', '.join(PAGE_LANGUAGES)}, or any language name "
+            "(default: auto)."
+        ),
     )
     parser.add_argument(
         "--list",
@@ -160,33 +147,26 @@ def main(argv: list[str] | None = None) -> int:
     if args.list:
         return 0
 
-    local = runtime_diagnostics()
-    if not local.get("ready", False):
+    if not args.send_to_ai:
         print(
-            "The local image-reading tools (Tesseract/OpenCV) are not ready.",
+            "Reading sends the listed page photographs to the configured AI "
+            "service. Re-run with --send-to-ai to authorize that transfer.",
             file=sys.stderr,
         )
         return 2
-
-    if args.mode == "accurate":
-        if not args.send_to_ai:
-            print(
-                "Accurate mode sends the listed page photographs to the "
-                "configured AI service. Re-run with --send-to-ai to "
-                "authorize that transfer, or use --mode rough to stay "
-                "offline.",
-                file=sys.stderr,
-            )
-            return 2
-        online = vlm_diagnostics(high_accuracy=True)
-        if not online.get("ready", False):
-            print(f"Accurate reading is not configured: {online['message']}",
-                  file=sys.stderr)
-            return 2
-        print(
-            f"Sending {len(pages)} page photograph(s) to the configured AI "
-            "service for accurate reading with independent close-up checks…"
-        )
+    online = vlm_diagnostics(high_accuracy=True)
+    if not online.get("ready", False):
+        print(f"AI page reading is not configured: {online['message']}",
+              file=sys.stderr)
+        return 2
+    destination = online["provider"]
+    fallbacks = online.get("fallback_providers") or []
+    if fallbacks:
+        destination += f" (falling back to {', '.join(fallbacks)})"
+    print(
+        f"Sending {len(pages)} page photograph(s) to {destination} for "
+        "reading…"
+    )
 
     settings = default_reading_settings()
     settings["language"] = args.language
@@ -199,8 +179,6 @@ def main(argv: list[str] | None = None) -> int:
         store,
         pages,
         settings,
-        reading_mode="accurate_ai" if args.mode == "accurate" else "rough_local",
-        allow_rough_overwrite=args.allow_rough_overwrite,
         progress=show_progress,
         workers=max(1, min(args.workers, 16)),
     )
@@ -210,11 +188,6 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"{result.accurate_count} page(s) received a full-detail AI "
             "reading and independent close-up check."
-        )
-    if result.rough_count:
-        print(
-            f"{result.rough_count} rough local draft(s) were created. These "
-            "are offline backups, not finished transcriptions."
         )
     for notice in result.notices:
         print(f"NOTE: {notice}")

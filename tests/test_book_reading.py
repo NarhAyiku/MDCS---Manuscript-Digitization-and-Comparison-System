@@ -34,7 +34,7 @@ def store(tmp_path: Path) -> ProjectStore:
 
 def _reader_returning(text: str):
     def reader(image_path, work_dir, language):
-        return f"{text} {image_path.stem}", "local_apple_vision"
+        return f"{text} {image_path.stem}", "openai"
 
     return reader
 
@@ -69,7 +69,7 @@ def test_read_book_combines_text_files_and_pages_in_name_order(store):
     )
     provenance = store.load_reference_provenance()
     assert [entry["page_number"] for entry in provenance["pages"]] == [1, 2]
-    assert provenance["pages"][0]["provider"] == "local_apple_vision"
+    assert provenance["pages"][0]["provider"] == "openai"
     assert provenance["pages"][0]["source_name"] == "b_page.png"
 
 
@@ -82,7 +82,7 @@ def test_interrupted_read_resumes_without_rereading_finished_pages(store):
     def failing_reader(image_path, work_dir, language):
         if image_path.stem == "page_002":
             raise RuntimeError("engine crashed")
-        return "First page text", "local_apple_vision"
+        return "First page text", "openai"
 
     first = read_book(store, page_reader=failing_reader)
     assert first.read_now == 1
@@ -95,7 +95,7 @@ def test_interrupted_read_resumes_without_rereading_finished_pages(store):
 
     def second_reader(image_path, work_dir, language):
         calls.append(image_path.stem)
-        return "Second page text", "local_apple_vision"
+        return "Second page text", "openai"
 
     second = read_book(store, page_reader=second_reader)
     assert calls == ["page_002"]  # page 1 was not re-read

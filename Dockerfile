@@ -3,10 +3,11 @@
 # reading runs are detached child processes that must outlive any one request.
 FROM python:3.11-slim
 
-# Tesseract backs the offline rough-draft reading path. libglib2.0-0 is the
-# one shared library opencv-python-headless still links against on slim.
+# Pages are read by an AI vision service, so the image carries no OCR
+# engine. libglib2.0-0 is the one shared library opencv-python-headless
+# still links against on slim, and OpenCV is used only to level a tilted
+# photograph before it is sent.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        tesseract-ocr \
         libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 

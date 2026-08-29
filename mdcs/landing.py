@@ -7,12 +7,14 @@ from pathlib import Path
 
 import streamlit as st
 
+from mdcs.core import PRODUCT_EBOOK, PRODUCT_MANUSCRIPT
 from mdcs.styles import BRAND, BRAND_MARK, BRAND_SERIF, brand_logo_uri
 
 
-#: The landing is a three-panel walk, ordered the way a visitor decides:
-#: what this is, how it works, then a place to try it before entering.
-LANDING_STEPS = ("What we do", "How it works", "Try it")
+#: The landing is a three-panel walk, ordered around the app's defining
+#: choice: select the right workspace, understand its process, then try one
+#: representative task from each side before entering.
+LANDING_STEPS = ("Choose a path", "See the process", "Try the review")
 _ASSETS = Path(__file__).resolve().parent.parent / "assets" / "landing"
 # The demo sentence carries one visible mistake so a visitor can experience a
 # correction without any manuscript photograph, AI call, or saved state.
@@ -24,12 +26,6 @@ _ATTRIBUTION = (
     "Internet Archive. Backdrop: Adinkra cloth collected in 1825, the "
     "earliest known dated example — public domain, Wikimedia Commons."
 )
-#: Published rates of overseas book-scanning services, quoted on the landing
-#: so a visitor can weigh the alternative honestly. Both ends of the range
-#: come from public price lists (per page, before per-book and freight fees).
-_OUTSOURCED_PAGE_RATE = "$0.06 – $0.26 a page"
-
-
 def should_show_landing() -> bool:
     """The landing greets each new browser session until the visitor enters.
 
@@ -58,14 +54,20 @@ def _asset_uri(name: str) -> str | None:
 
 
 def _enter_workspace(destination: str | None = None) -> None:
-    """Leave the landing for the manuscript workspace.
+    """Leave the landing for the Manuscript Workspace.
 
     Every landing button runs this as an on_click callback, so the state is
     already set when the script body next runs. Rerunning from inside the
     script instead would abandon a half-drawn page and leave the previous
     panel's widgets stranded in the element tree.
+
+    The product is named explicitly rather than left to whatever was open
+    before: this landing is the home chooser both products exit to, so a
+    door must always open the product it is labelled with.
     """
     st.session_state["workspace_entered"] = True
+    st.session_state["pending_app_mode"] = "manuscript"
+    st.session_state["pending_app_mode"] = PRODUCT_MANUSCRIPT
     if destination:
         # app.py applies pending_navigation before the sidebar radio is
         # created, so entering from the landing can open any section.
@@ -75,12 +77,12 @@ def _enter_workspace(destination: str | None = None) -> None:
 def _enter_ebook_studio() -> None:
     """Enter the app on its E-Book Studio side, skipping the workspace.
 
-    The studio is the second side of the app: photographs of a hard-copy
-    book in, a finished e-book out. app.py applies pending_app_mode before
-    either sidebar is created.
+    The studio is MDCS's other product: photographs of a hard-copy book in,
+    a finished e-book out. app.py applies pending_app_mode before either
+    shell is drawn.
     """
     st.session_state["workspace_entered"] = True
-    st.session_state["pending_app_mode"] = "ebook"
+    st.session_state["pending_app_mode"] = PRODUCT_EBOOK
 
 
 def _go_to_step(step: int) -> None:
@@ -118,7 +120,7 @@ def _apply_landing_styles(active_step: int) -> None:
         .mdcs-landing-hero {{
           position: relative;
           border-radius: 1.1rem;
-          padding: 2.6rem 2.4rem 2.4rem;
+          padding: 1.8rem 2.1rem 1.7rem;
           margin-bottom: 1.1rem;
           background: {hero_layers};
           background-size: cover;
@@ -128,10 +130,10 @@ def _apply_landing_styles(active_step: int) -> None:
         }}
         .mdcs-landing-hero__mark {{
           display: block;
-          width: 3.7rem;
-          height: 3.7rem;
+          width: 3.15rem;
+          height: 3.15rem;
           border-radius: .85rem;
-          margin-bottom: 1.1rem;
+          margin-bottom: .8rem;
           background-color: {mark_background};
           background-image: url("{brand_mark}");
           background-repeat: no-repeat;
@@ -142,7 +144,7 @@ def _apply_landing_styles(active_step: int) -> None:
         .mdcs-landing-hero strong {{
           display: block;
           font-family: {BRAND_SERIF};
-          font-size: 2.5rem;
+          font-size: 2.25rem;
           line-height: 1.05;
           letter-spacing: .12em;
           color: #F9F9F4;
@@ -160,15 +162,15 @@ def _apply_landing_styles(active_step: int) -> None:
         /* The claim the whole page has to defend, set larger than the body
            copy so it reads before anything else. */
         .mdcs-landing-hero .mdcs-claim {{
-          margin: 1.25rem 0 0;
+          margin: .95rem 0 0;
           max-width: 640px;
           font-family: {BRAND_SERIF};
-          font-size: 1.72rem;
+          font-size: 1.55rem;
           line-height: 1.24;
           color: #FFFDF5 !important;
         }}
         .mdcs-landing-hero p {{
-          margin: .8rem 0 0;
+          margin: .65rem 0 0;
           max-width: 620px;
           font-size: 1.04rem;
           line-height: 1.55;
@@ -188,40 +190,6 @@ def _apply_landing_styles(active_step: int) -> None:
           color: #F7F7F2;
           font-size: .8rem;
           font-weight: 700;
-        }}
-
-        /* ---- The three zeros ------------------------------------------- */
-        /* One committed claim per figure. These are the three things a
-           visitor is actually afraid of when handing over a book. */
-        .mdcs-stat-band {{
-          display: grid;
-          grid-template-columns: repeat(3, 1fr);
-          gap: .9rem;
-          margin: 0 0 1.4rem;
-        }}
-        .mdcs-stat {{
-          background: var(--mdcs-surface);
-          border: 1px solid var(--mdcs-border);
-          border-radius: .9rem;
-          padding: 1.1rem 1.2rem;
-          box-shadow: 0 8px 24px var(--mdcs-shadow);
-        }}
-        .mdcs-stat b {{
-          display: block;
-          font-family: {BRAND_SERIF};
-          font-size: 2.6rem;
-          line-height: 1;
-          color: {BRAND};
-        }}
-        .mdcs-stat strong {{
-          display: block;
-          margin: .5rem 0 .2rem;
-          font-size: .95rem;
-        }}
-        .mdcs-stat span {{
-          color: var(--mdcs-muted);
-          font-size: .86rem;
-          line-height: 1.45;
         }}
 
         /* ---- Section headings ------------------------------------------ */
@@ -250,6 +218,7 @@ def _apply_landing_styles(active_step: int) -> None:
           border-radius: 1rem;
           border-top: 4px solid {BRAND};
           padding: 1.3rem 1.35rem 1.1rem;
+          min-height: 21.5rem;
           box-shadow: 0 10px 28px var(--mdcs-shadow);
         }}
         .mdcs-door--gold {{ border-top-color: #B98A2C; }}
@@ -271,6 +240,21 @@ def _apply_landing_styles(active_step: int) -> None:
           color: var(--mdcs-muted);
           font-size: .93rem;
           line-height: 1.5;
+        }}
+        .mdcs-door ul {{
+          margin: .75rem 0 1rem;
+          padding-left: 1.15rem;
+          color: var(--mdcs-text);
+          font-size: .88rem;
+          line-height: 1.55;
+        }}
+        .mdcs-door li {{ margin-bottom: .35rem; }}
+        .mdcs-door__output {{
+          margin-top: 1rem !important;
+          padding-top: .8rem;
+          border-top: 1px solid var(--mdcs-border);
+          color: var(--mdcs-text) !important;
+          font-weight: 700;
         }}
         .mdcs-door__flow {{
           display: flex;
@@ -324,10 +308,11 @@ def _apply_landing_styles(active_step: int) -> None:
           width: 26%;
           color: var(--mdcs-text);
         }}
-        .mdcs-compare td.mdcs-them {{ color: var(--mdcs-muted); }}
-        .mdcs-compare td.mdcs-us {{
-          font-weight: 600;
+        .mdcs-compare td.mdcs-manuscript {{
           background: color-mix(in srgb, {BRAND} 7%, transparent);
+        }}
+        .mdcs-compare td.mdcs-ebook {{
+          background: color-mix(in srgb, #B98A2C 7%, transparent);
         }}
         .mdcs-compare-wrap {{ overflow-x: auto; }}
 
@@ -349,6 +334,33 @@ def _apply_landing_styles(active_step: int) -> None:
           font-size: .92rem;
           line-height: 1.5;
         }}
+        .mdcs-process-step {{
+          display: grid;
+          grid-template-columns: 2.2rem 1fr;
+          gap: .8rem;
+          align-items: start;
+          margin-bottom: .7rem;
+          padding: .9rem 1rem;
+          border: 1px solid var(--mdcs-border);
+          border-radius: .8rem;
+          background: var(--mdcs-surface);
+        }}
+        .mdcs-process-step b {{
+          display: grid;
+          place-items: center;
+          width: 2.2rem;
+          height: 2.2rem;
+          border-radius: 999px;
+          background: {BRAND};
+          color: #FFFFFF;
+        }}
+        .mdcs-process-step--gold b {{ background: #B98A2C; }}
+        .mdcs-process-step strong {{ display: block; margin-bottom: .2rem; }}
+        .mdcs-process-step span {{
+          color: var(--mdcs-muted);
+          font-size: .88rem;
+          line-height: 1.45;
+        }}
         .mdcs-landing-photo {{
           display: block;
           width: 100%;
@@ -369,24 +381,28 @@ def _apply_landing_styles(active_step: int) -> None:
         }}
 
         /* ---- Buttons ---------------------------------------------------- */
-        /* The E-Book Studio door is the gold path throughout: the corner
-           entry and the door button below read as the same action. */
-        .st-key-landing_ebook_entry button,
-        .st-key-landing_door_ebook button {{
+        /* The E-Book Studio door is the gold path throughout. */
+        .st-key-landing_door_ebook button,
+        .st-key-landing_how_ebook button,
+        .st-key-landing_try_ebook button {{
           border-radius: 999px !important;
           background: linear-gradient(115deg, #B98A2C, #9A6F1E) !important;
           border: 1px solid rgba(185,138,44,.65) !important;
           font-weight: 700 !important;
         }}
-        .st-key-landing_ebook_entry button *,
-        .st-key-landing_door_ebook button * {{
+        .st-key-landing_door_ebook button *,
+        .st-key-landing_how_ebook button *,
+        .st-key-landing_try_ebook button * {{
           color: #FFFDF5 !important;
         }}
-        .st-key-landing_ebook_entry button:hover,
-        .st-key-landing_door_ebook button:hover {{
+        .st-key-landing_door_ebook button:hover,
+        .st-key-landing_how_ebook button:hover,
+        .st-key-landing_try_ebook button:hover {{
           filter: brightness(1.07);
         }}
-        .st-key-landing_door_manuscript button {{
+        .st-key-landing_door_manuscript button,
+        .st-key-landing_how_manuscript button,
+        .st-key-landing_try_manuscript button {{
           border-radius: 999px !important;
           font-weight: 700 !important;
         }}
@@ -416,7 +432,6 @@ def _apply_landing_styles(active_step: int) -> None:
           .mdcs-landing-hero,
           [data-testid="stMainBlockContainer"] h1,
           .mdcs-subtitle,
-          .mdcs-stat,
           .mdcs-door,
           .mdcs-compare-wrap,
           .mdcs-landing-photo-frame {{
@@ -448,11 +463,46 @@ def _apply_landing_styles(active_step: int) -> None:
         }}
 
         @media (max-width: 760px) {{
-          .mdcs-landing-hero {{ padding: 1.8rem 1.4rem; }}
-          .mdcs-landing-hero strong {{ font-size: 1.9rem; }}
-          .mdcs-landing-hero .mdcs-claim {{ font-size: 1.32rem; }}
-          .mdcs-stat-band {{ grid-template-columns: 1fr; }}
-          .mdcs-stat b {{ font-size: 2.1rem; }}
+          .mdcs-landing-hero {{ padding: 1.2rem 1.05rem 1.1rem; }}
+          .mdcs-landing-hero__mark {{
+            width: 2.55rem;
+            height: 2.55rem;
+            margin-bottom: .6rem;
+          }}
+          .mdcs-landing-hero strong {{ font-size: 1.75rem; }}
+          .mdcs-landing-hero em {{ font-size: .62rem; }}
+          .mdcs-landing-hero .mdcs-claim {{
+            margin-top: .7rem;
+            font-size: 1.18rem;
+          }}
+          .mdcs-landing-hero p {{
+            margin-top: .5rem;
+            font-size: .88rem;
+            line-height: 1.42;
+          }}
+          .mdcs-landing-hero__pills {{ gap: .3rem; margin-top: .75rem; }}
+          .mdcs-landing-hero__pills span {{
+            padding: .22rem .5rem;
+            font-size: .7rem;
+          }}
+          div[data-testid="stHorizontalBlock"]:has(.st-key-landing_step_0) {{
+            flex-wrap: nowrap !important;
+            gap: .3rem !important;
+          }}
+          div[data-testid="stHorizontalBlock"]:has(.st-key-landing_step_0)
+          > div[data-testid="stColumn"] {{
+            flex: 1 1 0 !important;
+            width: auto !important;
+            min-width: 0 !important;
+          }}
+          div[data-testid="stHorizontalBlock"]:has(.st-key-landing_step_0)
+          button {{
+            min-height: 2.6rem;
+            padding: .32rem .25rem !important;
+          }}
+          div[data-testid="stHorizontalBlock"]:has(.st-key-landing_step_0)
+          button p {{ font-size: .7rem !important; }}
+          .mdcs-door {{ min-height: 0; }}
         }}
         </style>
         """,
@@ -467,16 +517,15 @@ def _render_hero() -> None:
           <span class="mdcs-landing-hero__mark"></span>
           <strong>MDCS</strong>
           <em>Manuscript Digitization &amp; Comparison System</em>
-          <p class="mdcs-claim">Your book never leaves your hands.</p>
-          <p>Photograph a printed book or a handwritten manuscript on the
-          desk in front of you. Leave with a clean, correctly ordered
-          soft copy you can download — every word checked against the page
-          it came from.</p>
+          <p class="mdcs-claim">One home. Two independent products.</p>
+          <p>Choose the path that matches the pages in front of you. Turn a
+          printed book into a clean e-book, or preserve and compare a
+          manuscript where every word and mark matters.</p>
           <div class="mdcs-landing-hero__pills">
-            <span>📖 Printed books → Word &amp; PDF</span>
-            <span>📜 Manuscripts → verified text</span>
-            <span>💻 Nothing leaves this computer</span>
-            <span>🌍 Any language — we started with three</span>
+            <span>📜 Manuscript Workspace</span>
+            <span>📖 E-Book Studio</span>
+            <span>🔎 Human review before final use</span>
+            <span>🌍 Source characters preserved</span>
           </div>
         </div>
         """,
@@ -511,6 +560,23 @@ def _feature_cards(cards: tuple[tuple[str, str], ...]) -> None:
         )
 
 
+def _process_steps(
+    cards: tuple[tuple[str, str], ...], *, gold: bool = False
+) -> None:
+    """Compact vertical steps for one of the two workspace paths."""
+    modifier = " mdcs-process-step--gold" if gold else ""
+    for index, (title, message) in enumerate(cards, start=1):
+        st.markdown(
+            f"""
+            <div class="mdcs-process-step{modifier} mdcs-anim-{index}">
+              <b>{index}</b>
+              <div><strong>{title}</strong><span>{message}</span></div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+
 def _section(eyebrow: str, title: str) -> None:
     """A labelled section heading, used to keep the page scannable."""
     st.markdown(
@@ -520,53 +586,54 @@ def _section(eyebrow: str, title: str) -> None:
     )
 
 
-def _render_stat_band() -> None:
-    """Three figures, each one a promise the rest of the page defends."""
-    stats = (
-        (
-            "0",
-            "books posted away",
-            "Overseas scanning bureaux want the physical book in a crate. "
-            "MDCS wants a photograph.",
-        ),
-        (
-            "0",
-            "spines cut",
-            "The cheap tier of commercial scanning saws the binding off. "
-            "Your copy is never opened flat, let alone cut.",
-        ),
-        (
-            "0",
-            "pages stored online",
-            "The project folder lives on this computer. Photographs reach "
-            "an AI reader only when you press the button.",
-        ),
-    )
-    cells = "".join(
-        f'<div class="mdcs-stat mdcs-anim-{index + 1}"><b>{figure}</b>'
-        f"<strong>{label}</strong><span>{detail}</span></div>"
-        for index, (figure, label, detail) in enumerate(stats)
-    )
-    st.markdown(
-        f'<div class="mdcs-stat-band">{cells}</div>', unsafe_allow_html=True
-    )
-
-
 def _render_doors() -> None:
     """Two unrelated jobs, side by side, each with its own entrance."""
-    book_column, manuscript_column = st.columns(2, gap="large")
+    manuscript_column, book_column = st.columns(2, gap="large")
+    with manuscript_column:
+        st.markdown(
+            """
+            <div class="mdcs-door mdcs-anim-1">
+              <p class="mdcs-door__kicker">Manuscript Workspace</p>
+              <h4>Preserve and compare a manuscript</h4>
+              <p>Choose this path when the exact wording, spelling, symbol,
+              or difference from another edition matters.</p>
+              <ul>
+                <li>Review every section beside its photograph.</li>
+                <li>Keep uncertain repairs separate from accepted text.</li>
+                <li>Compare your transcription with a published version.</li>
+              </ul>
+              <p class="mdcs-door__output">You get: reviewed text, a
+              difference report, and publication-ready exports.</p>
+              <div class="mdcs-door__flow">
+                <i>Source photographs</i><u>→</u><i>Verified edition</i>
+              </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.button(
+            "📜 Open the Manuscript Workspace",
+            key="landing_door_manuscript",
+            width="stretch",
+            on_click=_enter_workspace,
+        )
     with book_column:
         st.markdown(
             """
             <div class="mdcs-door mdcs-door--gold mdcs-anim-1">
               <p class="mdcs-door__kicker">E-Book Studio</p>
-              <h4>I have a printed book</h4>
-              <p>A hardcover, a paperback, a book that is falling apart, or
-              a title that went out of print and was never typed up. Every
-              page is read, the printed page numbers are followed, and a
-              fresh table of contents is built to match.</p>
+              <h4>Turn a printed book into an e-book</h4>
+              <p>Choose this path when you want an accessible digital copy
+              of a hard-copy book, without manuscript comparison tools.</p>
+              <ul>
+                <li>Upload a whole run of photographed pages.</li>
+                <li>Check page order, printed numbers, and missing pages.</li>
+                <li>Assemble chapters and a fresh table of contents.</li>
+              </ul>
+              <p class="mdcs-door__output">You get: an ordered Word or PDF
+              e-book that follows the printed original.</p>
               <div class="mdcs-door__flow">
-                <i>Photographs</i><u>→</u><i>Word or PDF e-book</i>
+                <i>Book photographs</i><u>→</u><i>Word or PDF</i>
               </div>
             </div>
             """,
@@ -578,69 +645,54 @@ def _render_doors() -> None:
             width="stretch",
             on_click=_enter_ebook_studio,
         )
-    with manuscript_column:
-        st.markdown(
-            """
-            <div class="mdcs-door mdcs-anim-2">
-              <p class="mdcs-door__kicker">Manuscript Workspace</p>
-              <h4>I have a handwritten manuscript</h4>
-              <p>Pages in someone's hand, where the wording itself is the
-              thing at stake. Every word can be checked against its
-              photograph, and every difference from a published edition is
-              decided by you — never silently by software.</p>
-              <div class="mdcs-door__flow">
-                <i>Photographs</i><u>→</u><i>Verified, compared text</i>
-              </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        st.button(
-            "📜 Open the workspace",
-            key="landing_door_manuscript",
-            width="stretch",
-            on_click=_enter_workspace,
-        )
 
 
 def _render_comparison() -> None:
-    """The honest case against the alternative a visitor is weighing."""
+    """Make the boundary between the two workspaces explicit."""
     rows = (
         (
-            "Where the book goes",
-            "Into a crate, across a border, out of your hands for weeks.",
-            "Nowhere. It stays on the desk you photographed it on.",
+            "Best for",
+            "Unique, handwritten, fragile, annotated, or historically "
+            "important pages.",
+            "Printed books that need a clean, searchable digital copy.",
         ),
         (
-            "What happens to the binding",
-            "The cheaper tier removes the spine and the book is not "
-            "returned.",
-            "Nothing. A photograph does not touch the book.",
+            "Primary goal",
+            "Preserve the exact source and make every editorial difference "
+            "reviewable.",
+            "Rebuild the book in the correct order and format it for reading.",
         ),
         (
-            "What it costs",
-            f"{_OUTSOURCED_PAGE_RATE}, plus a fee per book, plus freight "
-            "both ways.",
-            "A phone, this computer, and AI reading only on the pages you "
-            "choose to send.",
+            "Human review",
+            "Character-by-character checking and explicit decisions between "
+            "the manuscript and a published edition.",
+            "Page-order, heading, missing-page, and final-format checks.",
         ),
         (
-            "Ɔ, ɛ, ŋ and their companions",
-            "Routinely flattened into look-alike letters, which quietly "
-            "ruins a Twi, Ga, or Ewe text.",
-            "Carried through unchanged, from photograph to final export.",
+            "Main outputs",
+            "Verified transcription, comparison report, Word, PDF, HTML, "
+            "Markdown, and text.",
+            "An assembled Word or PDF e-book with page order and structure.",
         ),
         (
-            "Who settles a doubtful word",
-            "Whatever the OCR guessed. You find out when a reader "
-            "complains.",
-            "You do, with the photograph open beside the word.",
+            "Use this when",
+            "The page itself is the authority and silent rewriting would be "
+            "a serious error.",
+            "The content is already a printed book and the goal is a usable "
+            "digital edition.",
+        ),
+        (
+            "What leaves this machine",
+            "Reading starts only when you choose it, and only the selected "
+            "photographs are sent to the reading service.",
+            "The same: only the selected photographs are sent, and only "
+            "once you start the reading.",
         ),
     )
     body = "".join(
         f"<tr><th>{label}</th>"
-        f'<td class="mdcs-them">{them}</td>'
-        f'<td class="mdcs-us">{us}</td></tr>'
+        f'<td class="mdcs-manuscript">{them}</td>'
+        f'<td class="mdcs-ebook">{us}</td></tr>'
         for label, them, us in rows
     )
     st.markdown(
@@ -648,19 +700,14 @@ def _render_comparison() -> None:
         <div class="mdcs-compare-wrap mdcs-anim-2">
           <table class="mdcs-compare">
             <thead>
-              <tr><th></th><th>Sending it to a scanning bureau</th>
-              <th>MDCS</th></tr>
+              <tr><th></th><th>Manuscript Workspace</th>
+              <th>E-Book Studio</th></tr>
             </thead>
             <tbody>{body}</tbody>
           </table>
         </div>
         """,
         unsafe_allow_html=True,
-    )
-    st.caption(
-        "Bureau rates are the published per-page prices of commercial "
-        "book-scanning services; the range covers destructive and "
-        "non-destructive tiers before per-book and shipping fees."
     )
 
 
@@ -683,42 +730,36 @@ def _framed_photo(name: str, caption: str, *, right: bool = False) -> bool:
 
 
 def _render_what_we_do() -> None:
-    st.title("What we do")
+    st.title("Choose your path")
     st.markdown(
-        '<p class="mdcs-subtitle">Two jobs, one method: photograph the '
-        "pages, read them carefully, and hand back a soft copy that matches "
-        "the original — without the original ever leaving you.</p>",
+        '<p class="mdcs-subtitle">MDCS contains two separate workspaces. '
+        "Start with the kind of source you have and the result you need; "
+        "each path keeps its own batches, tools, and outputs.</p>",
         unsafe_allow_html=True,
     )
 
-    _render_stat_band()
-
-    _section("Pick your door", "Which one do you have?")
+    _section("Start here", "What is in front of you?")
     _render_doors()
 
-    _section("The alternative", "Why not just send the book away?")
+    _section("At a glance", "The difference between the two workspaces")
     _render_comparison()
 
-    _section("Why it was built this way", "Pages that deserve the attention")
+    _section("Clear boundary", "What each product protects on its own")
     text_column, photo_column = st.columns((7, 4), gap="large")
     with text_column:
         st.markdown(
-            "Old books and manuscripts carry wording, spellings, and marks "
-            "that matter. Some of them — like the 1875 Twi grammar pictured "
-            "here — fixed a language in print for the first time. MDCS was "
-            "built to give those pages the same care a scholar would: every "
-            "page read from a photograph, every word checkable against that "
-            "photograph, and every difference from a published edition "
-            "decided by a person."
+            "Each product keeps its own batches, page selection, progress, "
+            "review checks, and downloads. A manuscript batch never appears "
+            "inside E-Book Studio, and an e-book never appears in manuscript "
+            "comparison or export. To leave either product, return to this "
+            "home chooser; there is no direct switch between them."
         )
         st.markdown(
-            "MDCS is for pages in **every language in the world** — we "
-            "simply started with three. The system grew around a real "
-            "digitization project for a manuscript written in Twi, so "
-            "characters most software mishandles — Ɔ, ɛ, ŋ and their "
-            "companions — are treated as meaningful everywhere: in reading, "
-            "in review, and in export. That same care extends to whatever "
-            "alphabet your pages hold."
+            "Both products protect source characters. MDCS began with Twi, "
+            "Ga, and Ewe material, so distinctions such "
+            "as **Ɔ/O, ɛ/e, and ŋ/n** are treated as meaningful from reading "
+            "through export. The same source-faithful rule applies to every "
+            "language and alphabet."
         )
     with photo_column:
         _framed_photo(
@@ -729,93 +770,97 @@ def _render_what_we_do() -> None:
 
 
 def _render_how_it_works() -> None:
-    st.title("How it works")
+    st.title("See the process")
     st.markdown(
-        '<p class="mdcs-subtitle">Four steps take a folder of photographs '
-        "to a finished, downloadable file. All you need is your "
-        "photographs and this computer.</p>",
+        '<p class="mdcs-subtitle">Both paths begin with page photographs, '
+        "then separate because a manuscript whose exact wording matters "
+        "needs different decisions from a printed book.</p>",
         unsafe_allow_html=True,
     )
-    _feature_cards(
-        (
-            (
-                "1 · Photograph & import",
-                "Add the pictures in reading order. Uploads are "
-                "straightened and rotated automatically; duplicates are "
-                "caught for you.",
-            ),
-            (
-                "2 · Read the pages",
-                "The reader drafts the text of every page. Big books read "
-                "in the background, so a browser refresh cannot strand a "
-                "half-finished job.",
-            ),
-            (
-                "3 · Check & assemble",
-                "Printed page numbers are followed, gaps where a "
-                "photograph is missing are flagged, and a fresh table of "
-                "contents is built to match.",
-            ),
-            (
-                "4 · Download",
-                "Take the finished text away as Word, PDF, TXT, HTML, or a "
-                "book-style facsimile.",
-            ),
-        )
-    )
 
-    _section("What you get back", "Formats and guarantees")
-    _feature_cards(
-        (
+    manuscript_column, book_column = st.columns(2, gap="large")
+    with manuscript_column:
+        _section("Manuscript Workspace", "From source page to reviewed edition")
+        _process_steps(
             (
-                "📄 A real e-book",
-                "Word and PDF that mirror the original: same page order, "
-                "same printed numbers, chapter headings where the book has "
-                "them.",
-            ),
-            (
-                "🔍 A missing-page check",
-                "Breaks in the printed numbering are reported before the "
-                "book is bound, so nothing is discovered missing later.",
-            ),
-            (
-                "🔤 Your alphabet intact",
-                "Special characters are never flattened into look-alikes — "
-                "a Ɔ stays a Ɔ, from photograph to final export.",
-            ),
+                (
+                    "Read the source",
+                    "Import photographs in a batch and create a structured "
+                    "reading without replacing earlier human work.",
+                ),
+                (
+                    "Verify every section",
+                    "Check every section beside the source; uncertain or "
+                    "reconstructed wording remains a proposal.",
+                ),
+                (
+                    "Compare and publish",
+                    "Review each difference against a published edition, "
+                    "then export only the wording you accepted.",
+                ),
+            )
         )
-    )
+        st.button(
+            "📜 Start manuscript work",
+            key="landing_how_manuscript",
+            width="stretch",
+            on_click=_enter_workspace,
+        )
+    with book_column:
+        _section("E-Book Studio", "From printed pages to a digital book")
+        _process_steps(
+            (
+                (
+                    "Read the book",
+                    "Upload the photographed pages of one printed book and "
+                    "read them as a batch.",
+                ),
+                (
+                    "Restore its structure",
+                    "Use printed page numbers, headings, and gap checks to "
+                    "restore the book's order and structure.",
+                ),
+                (
+                    "Build the e-book",
+                    "Create an ordered Word or PDF e-book with a fresh table "
+                    "of contents.",
+                ),
+            ),
+            gold=True,
+        )
+        st.button(
+            "📖 Start an e-book",
+            key="landing_how_ebook",
+            width="stretch",
+            on_click=_enter_ebook_studio,
+        )
 
-    st.markdown("")
+    # This sentence is a disclosure, not marketing: it must keep saying that
+    # page photographs leave this machine, and when. Reading is the only step
+    # that transmits anything, and it never starts on its own.
     st.info(
-        "No account is needed today — the workspace opens directly. "
-        "Sign-in and plans will arrive in a later release, and your local "
-        "project will carry over unchanged.",
-        icon="🔓",
-    )
-    st.button(
-        "Open the workspace",
-        key="landing_open_workspace",
-        type="primary",
-        width="stretch",
-        on_click=_enter_workspace,
+        "Reading starts only when you choose it, and only the selected "
+        "photographs are sent to the reading service. A failed reading "
+        "leaves saved text untouched, and the final wording remains yours "
+        "to review.",
+        icon="🔎",
     )
 
 
 def _render_try_it() -> None:
-    st.title("Try it")
+    st.title("Try the review")
     st.markdown(
-        '<p class="mdcs-subtitle">The two decisions you will make most '
-        "often — right here, before entering the app.</p>",
+        '<p class="mdcs-subtitle">Try one representative decision from '
+        "each workspace. Nothing here is uploaded or saved.</p>",
         unsafe_allow_html=True,
     )
 
-    demo_column, photo_column = st.columns((7, 4), gap="large")
-    with demo_column:
-        st.markdown("#### Try it: fix a reading")
+    manuscript_column, book_column = st.columns(2, gap="large")
+    with manuscript_column:
+        st.markdown("#### 📜 Manuscript: protect the wording")
         st.caption(
             "The reader drafted this line with one mistake. Correct it the "
-            "way you would in the workspace."
+            "way the source page requires."
         )
         demo_text = st.text_area(
             "Drafted line",
@@ -857,15 +902,53 @@ def _render_try_it() -> None:
             "Every difference in a real comparison is decided this way — "
             "one at a time, by you."
         )
-    with photo_column:
-        _framed_photo(
-            "alphabet_1875.jpg",
-            "Reading letter by letter: the Twi alphabet as printed in 1875. "
-            "MDCS keeps this level of attention on every page.",
-            right=True,
+        st.button(
+            "📜 Open the Manuscript Workspace",
+            key="landing_try_manuscript",
+            width="stretch",
+            on_click=_enter_workspace,
         )
 
-    _section("Skip ahead", "Jump straight in")
+    with book_column:
+        st.markdown("#### 📖 E-book: restore the page order")
+        st.caption(
+            "Three photographs arrived out of order. Their printed page "
+            "numbers are 42, 40, and 41. Choose the finished reading order."
+        )
+        order = st.radio(
+            "Which order should the e-book use?",
+            (
+                "40 → 41 → 42",
+                "42 → 40 → 41",
+            ),
+            key="landing_demo_order",
+        )
+        if order.startswith("40"):
+            st.success(
+                "Correct. E-Book Studio follows the printed sequence and "
+                "flags gaps before export.",
+                icon="✅",
+            )
+        else:
+            st.info(
+                "That is upload order. E-Book Studio uses the printed page "
+                "numbers to restore 40 → 41 → 42.",
+                icon="🔢",
+            )
+        _framed_photo(
+            "alphabet_1875.jpg",
+            "Printed order and printed characters both remain visible for "
+            "review.",
+            right=True,
+        )
+        st.button(
+            "📖 Open the E-Book Studio",
+            key="landing_try_ebook",
+            width="stretch",
+            on_click=_enter_ebook_studio,
+        )
+
+    _section("Manuscript shortcuts", "Jump to a specific review stage")
     jump_columns = st.columns(3)
     jumps = (
         ("landing_try_import", "📥 Import pages", "Import & Review"),
@@ -890,27 +973,8 @@ def render_landing() -> None:
 
     _apply_landing_styles(active_step)
 
-    # Top-right corner: the direct door into the app's second side. No
-    # manuscript, no comparison — photographs of a hard-copy book in, a
-    # downloadable e-book out.
-    corner_spacer, corner = st.columns((5, 3))
-    with corner:
-        st.button(
-            "📖 Make your hard copy book an e-book",
-            key="landing_ebook_entry",
-            width="stretch",
-            on_click=_enter_ebook_studio,
-            help=(
-                "Open the E-Book Studio: upload the photographs of a "
-                "hard-copy book — up to the whole book at once — and "
-                "download it as Word or PDF, looking just like the "
-                "original."
-            ),
-        )
-
     _render_hero()
     _render_stepper(active_step)
-    st.divider()
 
     renderers = (_render_what_we_do, _render_how_it_works, _render_try_it)
     renderers[active_step]()

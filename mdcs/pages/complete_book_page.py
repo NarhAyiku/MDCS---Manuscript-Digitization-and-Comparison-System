@@ -30,6 +30,8 @@ from mdcs.background_reading import (
     stop_background_read,
 )
 from mdcs.complete_book import (
+    new_book_description,
+    new_book_name,
     BOOK_BATCH_KIND,
     KIND_AUTO,
     KIND_BACK_COVER,
@@ -54,7 +56,17 @@ from mdcs.complete_book_export import (
     complete_book_docx_bytes,
     complete_book_pdf_bytes,
 )
-from mdcs.core import ProjectStore
+from mdcs import batch_admin
+from mdcs.core import PRODUCT_EBOOK, ProjectStore
+from mdcs.intake import count_pages
+from mdcs.cost import (
+    RATES_RECORDED_ON,
+    estimate_run,
+    format_cost_range,
+    format_duration,
+    format_time_range,
+    measure_token_shape,
+)
 from mdcs.layout import ACCURATE_AI_PROVIDERS
 from mdcs.reading import (
     default_reading_settings,
@@ -69,6 +81,7 @@ from mdcs.vlm import vlm_diagnostics
 BACKGROUND_READ_THRESHOLD = 8
 #: Page previews are shown in groups so a 300-page book stays responsive.
 PREVIEW_GROUP_SIZE = 20
+BACKGROUND_CHANNEL = "ebook"
 
 _NUMBER_SOURCE_LABELS = {
     NUMBER_PRINTED: "printed on the sheet",
@@ -90,16 +103,129 @@ _KIND_LABELS = {
 }
 
 
+@st.cache_data(show_spinner=False, ttl=300)
+def _book_token_shape(
+    project_root: str, model: str, page_ids: tuple[str, ...]
+):
+    """Reuse recent e-book measurements without re-reading every artifact."""
+    return measure_token_shape(
+        project_root,
+        model,
+        limit=1_000,
+        page_ids=page_ids,
+    )
+
+
+def _render_reading_estimate(
+    store: ProjectStore,
+    diagnostics: dict[str, Any],
+    *,
+    batch_id: str,
+    suggested_pages: int,
+) -> None:
+    """Show cost and duration before any page photograph is transmitted."""
+    with st.expander("Plan the reading · cost and time", expanded=True):
+        planned_pages = int(
+            st.number_input(
+                "How many pages will be read?",
+                min_value=1,
+                # A book is whatever length it is. This ceiling exists only
+                # to catch a typo, not to say how long a book may be.
+                max_value=20_000,
+                value=max(1, min(int(suggested_pages), 5_000)),
+                step=1,
+                key=f"book_estimate_pages_{batch_id}",
+                help=(
+                    "Use the number of page photographs, including covers "
+                    "and front matter. This calculation sends nothing."
+                ),
+            )
+        )
+        model = str(diagnostics.get("model") or "")
+        book_page_ids = tuple(
+            sorted(
+                page["id"]
+                for book in _book_batches(store)
+                for page in store.pages(book["id"])
+            )
+        )
+        shape = _book_token_shape(str(store.root), model, book_page_ids)
+        estimate = estimate_run(
+            planned_pages,
+            model=model,
+            workers=6,
+            token_shape=shape,
+        )
+
+        columns = st.columns(3)
+        columns[0].metric("Pages planned", f"{planned_pages:,}")
+        if estimate.has_cost:
+            columns[1].metric(
+                "Typical reading cost",
+                f"${estimate.typical_cost:,.2f}",
+                help=(
+                    "API balance estimate, not an invoice. Dense pages and "
+                    "retries can cost more."
+                ),
+            )
+        else:
+            columns[1].metric("Typical reading cost", "Not available")
+        columns[2].metric(
+            "Typical reading time",
+            format_duration(estimate.typical_seconds),
+            help="Six pages are read concurrently during a large run.",
+        )
+        st.caption(
+            f"Cost: {format_cost_range(estimate)}. Time: "
+            f"{format_time_range(estimate)}. Keep at least the top of the "
+            "cost range available so a dense page or retry cannot stop the "
+            "book halfway through."
+        )
+        evidence = (
+            f"{shape.sample_size} saved e-book page readings"
+            if shape.source == "measured"
+            else "the conservative MDCS pilot default"
+        )
+        st.caption(
+            f"Basis: {evidence}; six parallel readers; price reference "
+            f"checked {RATES_RECORDED_ON}. This is a planning estimate. It "
+            "does not inspect or transmit the pages."
+        )
+
+        cost_line = format_cost_range(estimate)
+        time_line = format_time_range(estimate)
+        report = "\n".join(
+            (
+                "# MDCS E-Book Reading Estimate",
+                "",
+                f"- Pages planned: {planned_pages:,}",
+                f"- Estimated API balance: {cost_line}",
+                f"- Estimated elapsed time: {time_line}",
+                "- Concurrent page readers: 6",
+                f"- Evidence: {evidence}",
+                f"- Price reference checked: {RATES_RECORDED_ON}",
+                "",
+                "This is a planning estimate, not an invoice or a promise. "
+                "Dense pages, provider rate limits, failed photographs, and "
+                "retries can increase cost or elapsed time. No page was "
+                "transmitted to produce this report.",
+            )
+        )
+        st.download_button(
+            "Download estimate report",
+            data=report,
+            file_name="mdcs-ebook-reading-estimate.md",
+            mime="text/markdown",
+            key=f"book_estimate_download_{batch_id}",
+        )
+
+
 def _book_batches(store: ProjectStore) -> list[dict[str, Any]]:
-    return [
-        batch
-        for batch in store.batches()
-        if batch.get("kind") == BOOK_BATCH_KIND
-    ]
+    return store.batches_for_product(PRODUCT_EBOOK)
 
 
 def _open_batch(batch_id: str) -> None:
-    st.session_state["pending_batch_selection"] = batch_id
+    st.session_state["ebook_pending_batch_selection"] = batch_id
     st.rerun()
 
 
@@ -118,25 +244,45 @@ def _render_book_chooser(store: ProjectStore) -> None:
     books = _book_batches(store)
     if books:
         st.markdown("#### Your e-books")
+        # Every e-book says what it holds and when it was started, so a
+        # shelf of them can be told apart without opening each one.
         for batch in books:
             page_count = len(store.pages(batch["id"]))
             page_word = "page" if page_count == 1 else "pages"
-            if st.button(
-                f"📖 Open {batch['name']} · {page_count} {page_word}",
-                key=f"open_book_{batch['id']}",
-                width="stretch",
-            ):
-                store.select_batch(batch["id"])
-                _open_batch(batch["id"])
+            with st.container(border=True):
+                st.markdown(f"**{batch['name']}**")
+                st.caption(
+                    batch_admin.describe(
+                        store, batch, noun="e-book", page_count=page_count
+                    )
+                )
+                st.caption(
+                    f"{page_count} {page_word} · started "
+                    f"{batch_admin.format_created(batch)}"
+                )
+                if st.button(
+                    f"📖 Open {batch['name']}",
+                    key=f"open_book_{batch['id']}",
+                    width="stretch",
+                ):
+                    store.select_batch_for_product(PRODUCT_EBOOK, batch["id"])
+                    _open_batch(batch["id"])
+    else:
+        st.info(
+            "You have no e-books yet. Start one below, then add the "
+            "photographs of the book you want as a soft copy."
+        )
     if st.button(
         "＋ Start a new e-book",
         key="start_new_book",
         type="primary",
         width="stretch",
     ):
-        number = len(books) + 1
-        name = "E-Book" if number == 1 else f"E-Book {number}"
-        batch = store.create_batch(name, kind=BOOK_BATCH_KIND)
+        batch = store.create_batch(
+            new_book_name(len(books)),
+            kind=BOOK_BATCH_KIND,
+            description=new_book_description(),
+        )
         _open_batch(batch["id"])
 
 
@@ -155,7 +301,6 @@ def _read_inline(
         store,
         pages,
         default_reading_settings(),
-        reading_mode="accurate_ai",
         progress=update,
         workers=4,
     )
@@ -191,7 +336,7 @@ def _render_background_panel(
             with st.expander("Reading progress log"):
                 st.code("\n".join(status["log_tail"]), language=None)
         if st.button("Stop reading", key="book_stop_background_read"):
-            stop_background_read(store.root)
+            stop_background_read(store.root, channel=BACKGROUND_CHANNEL)
             st.rerun()
         if st.button("Refresh progress", key="book_refresh_progress"):
             st.rerun()
@@ -207,7 +352,7 @@ def _render_background_panel(
                 "retry them."
             )
         if st.button("Dismiss", key="book_dismiss_background_read"):
-            dismiss_background_read(store.root)
+            dismiss_background_read(store.root, channel=BACKGROUND_CHANNEL)
             st.rerun()
 
 
@@ -222,11 +367,11 @@ def _start_reading(store: ProjectStore, batch_id: str) -> None:
         start_background_read(
             store.root,
             batch_id=batch_id,
-            mode="accurate",
             scope="not-accurate",
-            send_to_ai=True,
+            channel=BACKGROUND_CHANNEL,
         )
         st.rerun()
+        return
     _read_inline(store, pages)
 
 
@@ -568,22 +713,27 @@ def render(store: ProjectStore) -> None:
     st.markdown("### 1 · Add the photographs")
     diagnostics = vlm_diagnostics(high_accuracy=True)
     nonce = int(st.session_state.get("complete_book_upload_nonce", 0))
+    # No format filter and no list of formats: whatever the person has is
+    # what they upload, and mdcs/intake.py works out what is inside it.
     uploads = st.file_uploader(
         "Choose the photographs of the book",
         accept_multiple_files=True,
         key=f"complete_book_uploads_{nonce}",
         help=(
-            "Any image file works — JPG, PNG, HEIC, TIFF, and more. Add "
-            "the whole book at once; the order does not matter, the "
+            "Add the whole book at once. The order does not matter — the "
             "analysis arranges the pages by what they say."
         ),
     )
     if diagnostics["ready"]:
         consent = st.checkbox(
-            "Send the page photographs to the configured AI reader "
-            f"({diagnostics['provider']} · {diagnostics['model']}) for a "
-            "full-accuracy reading.",
+            "I authorize accurate reading of this e-book's page "
+            "photographs.",
             key="complete_book_ai_consent",
+            help=(
+                "Reading starts only after you press the button below. "
+                "The photographs stay in this e-book batch and the saved "
+                "result remains yours to review."
+            ),
         )
     else:
         consent = False
@@ -591,9 +741,52 @@ def render(store: ProjectStore) -> None:
             f"{diagnostics['message']} The photographs can still be "
             "added now and read once the AI reader is set up."
         )
+    stored_pages = store.pages(batch_id)
+    stored_unread = pages_needing_reading(
+        store, batch_id=batch_id, scope="not-accurate"
+    )
+    # One chosen file is not one page: a PDF or a multi-page scan can hold
+    # the whole book. Only headers are read, so this stays cheap even for
+    # several hundred files.
+    chosen_pages = (
+        sum(count_pages(upload.name, upload.getvalue()) for upload in uploads)
+        if uploads
+        else 0
+    )
+    suggested_pages = (
+        chosen_pages + len(stored_unread)
+        if uploads
+        # With nothing chosen and nothing stored yet there is no page count
+        # to work from, so the field opens on a round number the reader
+        # replaces with their own. It is a starting point, not a limit.
+        else len(stored_unread) or len(stored_pages) or 500
+    )
+    _render_reading_estimate(
+        store,
+        diagnostics,
+        batch_id=batch_id,
+        suggested_pages=suggested_pages,
+    )
+    reader_status_before_add = background_read_status(
+        store.root, channel=BACKGROUND_CHANNEL
+    )
+    reader_busy = bool(
+        reader_status_before_add and reader_status_before_add.get("running")
+    )
+    reader_busy_elsewhere = bool(
+        reader_busy
+        and reader_status_before_add.get("batch_id") != batch_id
+    )
+    if reader_busy_elsewhere:
+        st.warning(
+            "Another e-book is being read in the background. You can add "
+            "these photographs now; their reading can start after that "
+            "e-book finishes."
+        )
+    page_word = "page" if chosen_pages == 1 else "pages"
     add_clicked = st.button(
         (
-            f"Add {len(uploads)} photograph(s) and read the book"
+            f"Add {chosen_pages:,} {page_word} and read the book"
             if uploads
             else "Add photographs and read the book"
         ),
@@ -622,23 +815,40 @@ def render(store: ProjectStore) -> None:
         progress.empty()
         st.session_state["complete_book_upload_nonce"] = nonce + 1
         st.session_state.pop("complete_book_files", None)
+        # One headline, then the detail. A book is hundreds of pages, so a
+        # per-file line for each one would bury the number that matters.
+        if added:
+            page_word = "page" if added == 1 else "pages"
+            st.success(f"{added:,} {page_word} added to this e-book.")
         if skipped:
-            st.info(f"{skipped} duplicate photograph(s) were skipped.")
-        for error in errors:
-            st.error(f"{error['name']}: {error['error']}")
-        if consent and diagnostics["ready"]:
+            st.info(
+                f"{skipped:,} page(s) were already in this e-book and were "
+                "not added again."
+            )
+        if errors:
+            trouble = "file" if len(errors) == 1 else "files"
+            st.warning(
+                f"{len(errors)} {trouble} held no pages and were left out. "
+                "Everything else was added."
+            )
+            with st.expander(f"Which {trouble}"):
+                for error in errors:
+                    st.markdown(f"**{error['name']}** — {error['error']}")
+        if consent and diagnostics["ready"] and not reader_busy:
             # Big books hand off to a detached background run (which
             # reruns immediately); small ones read right here so their
             # results stay visible.
             _start_reading(store, batch_id)
         elif added:
-            st.success(
-                f"{added} photograph(s) were added. Reading will start "
-                "once the AI reader is set up and consented to."
+            st.info(
+                "Reading has not started yet — use the reading control "
+                "when the reader is available and authorized."
             )
             st.rerun()
 
-    background_status = background_read_status(store.root)
+    background_status = background_read_status(
+        store.root, channel=BACKGROUND_CHANNEL
+    )
     if background_status is not None and background_status.get(
         "batch_id"
     ) == batch_id:
@@ -658,6 +868,11 @@ def render(store: ProjectStore) -> None:
         and background_status.get("running")
         and background_status.get("batch_id") == batch_id
     )
+    another_book_running = bool(
+        background_status
+        and background_status.get("running")
+        and background_status.get("batch_id") != batch_id
+    )
     st.markdown("### 2 · Reading")
     read_count = len(pages) - len(unread)
     st.caption(
@@ -668,7 +883,10 @@ def render(store: ProjectStore) -> None:
             f"Read the remaining {len(unread)} page(s) accurately",
             key="complete_book_read_remaining",
             width="stretch",
-            disabled=not (diagnostics["ready"] and consent),
+            disabled=(
+                not (diagnostics["ready"] and consent)
+                or another_book_running
+            ),
             help=(
                 "Runs the full-accuracy AI reading for every page that "
                 "does not have one yet. Tick the consent box above first."

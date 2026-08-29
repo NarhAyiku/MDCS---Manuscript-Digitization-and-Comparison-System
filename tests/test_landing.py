@@ -30,7 +30,7 @@ class LandingTests(unittest.TestCase):
     def test_landing_shows_first_and_hides_the_workspace(self) -> None:
         app = AppTest.from_file("app.py", default_timeout=30).run()
         self.assertEqual(list(app.exception), [])
-        self.assertEqual(app.title[0].value, "What we do")
+        self.assertEqual(app.title[0].value, "Choose your path")
         # The workspace sidebar (batch selector, navigation radio) must not
         # exist before the visitor enters.
         self.assertEqual(len(app.sidebar.radio), 0)
@@ -39,7 +39,7 @@ class LandingTests(unittest.TestCase):
     def test_stepper_reaches_every_landing_page(self) -> None:
         app = AppTest.from_file("app.py", default_timeout=30).run()
         for index, title in enumerate(
-            ("What we do", "How it works", "Try it")
+            ("Choose your path", "See the process", "Try the review")
         ):
             app.button(key=f"landing_step_{index}").click()
             app.run()
@@ -50,13 +50,13 @@ class LandingTests(unittest.TestCase):
         app = AppTest.from_file("app.py", default_timeout=30).run()
         app.button(key="landing_next").click()
         app.run()
-        self.assertEqual(app.title[0].value, "How it works")
+        self.assertEqual(app.title[0].value, "See the process")
         app.button(key="landing_next").click()
         app.run()
-        self.assertEqual(app.title[0].value, "Try it")
+        self.assertEqual(app.title[0].value, "Try the review")
         app.button(key="landing_back").click()
         app.run()
-        self.assertEqual(app.title[0].value, "How it works")
+        self.assertEqual(app.title[0].value, "See the process")
 
     def test_enter_button_opens_the_workspace(self) -> None:
         app = AppTest.from_file("app.py", default_timeout=30).run()
@@ -77,9 +77,11 @@ class LandingTests(unittest.TestCase):
         self.assertEqual(list(app.exception), [])
         self.assertEqual(app.title[0].value, "Import & Review")
 
-    def test_corner_button_opens_the_ebook_studio(self) -> None:
+    def test_process_panel_opens_the_ebook_studio(self) -> None:
         app = AppTest.from_file("app.py", default_timeout=30).run()
-        app.button(key="landing_ebook_entry").click()
+        app.button(key="landing_step_1").click()
+        app.run()
+        app.button(key="landing_how_ebook").click()
         app.run()
         self.assertEqual(list(app.exception), [])
         self.assertEqual(app.title[0].value, "E-Book Studio")
@@ -100,6 +102,44 @@ class LandingTests(unittest.TestCase):
         app.run()
         self.assertEqual(list(app.exception), [])
         self.assertEqual(app.title[0].value, "Overview")
+
+    def test_opening_copy_explains_the_two_paths_without_false_privacy_copy(
+        self,
+    ) -> None:
+        app = AppTest.from_file("app.py", default_timeout=30).run()
+        visible_copy = "\n".join(
+            [element.value for element in app.markdown]
+            + [button.label for button in app.button]
+        )
+        self.assertIn("Manuscript Workspace", visible_copy)
+        self.assertIn("E-Book Studio", visible_copy)
+        self.assertIn("Verified edition", visible_copy)
+        self.assertIn("Word or PDF", visible_copy)
+        self.assertIn(
+            "only the selected photographs are sent", visible_copy
+        )
+        self.assertNotIn("Nothing leaves this computer", visible_copy)
+        self.assertNotIn("No account is needed today", visible_copy)
+        self.assertEqual(
+            len(
+                [
+                    button
+                    for button in app.button
+                    if button.key == "landing_door_manuscript"
+                ]
+            ),
+            1,
+        )
+        self.assertEqual(
+            len(
+                [
+                    button
+                    for button in app.button
+                    if button.key == "landing_door_ebook"
+                ]
+            ),
+            1,
+        )
 
     def test_landing_images_ship_with_the_repository(self) -> None:
         from mdcs.landing import _asset_uri

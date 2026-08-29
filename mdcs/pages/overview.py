@@ -7,7 +7,7 @@ import os
 import streamlit as st
 
 from mdcs.background_reading import background_read_status
-from mdcs.core import ProjectStore, runtime_diagnostics
+from mdcs.core import ProjectStore
 from mdcs.ui import page_header, quality_display, status_label
 from mdcs.vlm import vlm_diagnostics
 
@@ -114,7 +114,6 @@ def render(store: ProjectStore) -> None:
             st.caption(message)
 
     st.markdown("### System readiness")
-    diagnostics = runtime_diagnostics()
     online = vlm_diagnostics()
     export_ready = (
         importlib.util.find_spec("reportlab") is not None
@@ -124,16 +123,16 @@ def render(store: ProjectStore) -> None:
     readiness_columns = st.columns(4)
     readiness = (
         (
-            "Image reading",
-            diagnostics["ready"],
-            "Ready to read page images",
-            "The image-reading tools need setup",
+            "Page reading",
+            online["ready"],
+            f"Pages are read by {online['provider']}",
+            "Add an API key for an AI vision service to read pages",
         ),
         (
-            "Page reconstruction",
-            online["ready"],
-            "Advanced book-layout reading is ready",
-            "Local reading works; add an API key for advanced reconstruction",
+            "Backup service",
+            bool(online.get("fallback_providers")),
+            "A failed page is retried on another service",
+            "Only one AI service is configured; a failure has no backup",
         ),
         (
             "Local saving",

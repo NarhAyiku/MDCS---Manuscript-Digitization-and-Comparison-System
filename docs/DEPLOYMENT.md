@@ -26,21 +26,48 @@ fixes it. MDCS needs a host that runs a persistent container.
 Render runs a persistent process, supports WebSockets in full, allows a
 100-minute request timeout, and can mount a disk that survives deploys.
 
-1. Push this repository to GitHub.
-2. In Render, choose **New > Blueprint** and select the repo. Render reads
-   [`render.yaml`](../render.yaml) and configures the service, the health
-   check, and a 10 GB disk mounted at `/data`.
-3. When prompted, paste `OPENAI_API_KEY` and/or `ANTHROPIC_API_KEY`. These are
-   marked `sync: false`, so they are entered in the dashboard and never stored
-   in the repository.
-4. Deploy. The first build installs Tesseract and the Python dependencies from
-   the [`Dockerfile`](../Dockerfile); later deploys reuse the cached layers.
+1. Push this repository to GitHub, and note which branch you want deployed.
+   The Blueprint asks for one; it does not have to be `main`.
+2. Create the Supabase project **first** and have its URL and `anon` key to
+   hand. `MDCS_REQUIRE_AUTH=1` is set in the blueprint, which means a
+   missing or broken sign-in configuration closes the door rather than
+   leaving a public URL open to whoever finds it. Deploying without those
+   two values gives a service that starts and then refuses everyone,
+   including you. See [Sign-in with Supabase](#sign-in-with-supabase).
+3. In Render, choose **New > Blueprint** and select the repo and branch.
+   Render reads [`render.yaml`](../render.yaml) and configures the service,
+   the health check, and a 10 GB disk mounted at `/data`.
+4. When prompted, paste `OPENAI_API_KEY` — without a key pages can be
+   imported but never read — plus `SUPABASE_URL` and `SUPABASE_ANON_KEY`.
+   `ANTHROPIC_API_KEY` and `GEMINI_API_KEY` are optional and only add
+   failover. All are marked `sync: false`, so they are entered in the
+   dashboard and never stored in the repository.
+5. Deploy. The first build installs the Python dependencies from the
+   [`Dockerfile`](../Dockerfile) and is the container's first real proof;
+   later deploys reuse the cached layers.
+6. Open the service URL, create your account, and check the E-Book Studio
+   at `/?app=ebook` before uploading a whole book.
+
+### Before the first real book
+
+- **Put credit on the account before starting a run, not during one.** A
+  400-page book is roughly $15 at the pinned model. A run that meets an
+  empty balance stops early and leaves the remaining pages unread — that is
+  correct behaviour, but it is still a stalled book, and it has happened
+  here before (see EL-052 in `ERROR_LEARNING.md`).
+- **Check the estimate the studio shows above the start button.** It is
+  measured from this project's own history and is the number to fund
+  against; keep at least the top of its range available.
+- **Adding a whole book as one PDF is the cheapest upload.** Streamlit holds
+  every uploaded file in server memory until the import finishes, so several
+  hundred photographs at once is the memory-heaviest way to submit a book.
+  A PDF or a multi-page scan is expanded into pages on the server.
 
 ### What changes on Linux
 
-- **Apple Vision OCR is macOS-only.** `mdcs/book_reading.py` checks the
-  platform and falls back to Tesseract on Linux. Local book reading still
-  works; the accuracy is lower than on a Mac.
+- **Nothing about reading.** Pages are read by an AI vision service, so the
+  server and a laptop run the identical code path and produce the same text.
+  No OCR engine is installed in the image.
 - **The disk is 10 GB by default.** A local store of tens of gigabytes needs
   `sizeGB` raised in `render.yaml` before it fills.
 - **A mounted disk pins the service to one instance.** That is correct for
@@ -49,8 +76,25 @@ Render runs a persistent process, supports WebSockets in full, allows a
 
 ### Cost
 
-The `starter` plan is about $7/month plus roughly $0.25/GB/month for the disk.
-Scaling up is a `plan:` change in `render.yaml`.
+Two separate bills, and it is worth keeping them apart.
+
+**Hosting**, charged by Render whether or not anything is read: the
+`standard` plan the blueprint uses is about $25/month, plus roughly
+$0.25/GB/month for the disk — about $2.50 for the 10 GB it mounts. The plan
+is `standard` rather than `starter` for memory, not speed: Streamlit holds
+uploaded files in server memory, so a large photograph upload would be
+killed on starter's 512 MB. If books are always added as a single PDF,
+`plan: starter` is viable and drops hosting to about $7/month.
+
+**Reading**, charged by the AI provider per page: about 3.7 cents a page at
+the pinned `gpt-5.6-terra`, so roughly $15 for a 400-page book. The studio
+estimates each run before it starts.
+
+`MDCS_HIGH_ACCURACY_VLM_MODEL=gpt-5.6-terra` in the blueprint is what keeps
+the second number where it is. Page reading asks for the high-accuracy
+model, whose built-in default is `gpt-5.6-sol` at about four times the
+price. Do not remove that variable to "improve quality" without reading
+EL-052 first: on this material the difference was punctuation-level.
 
 ## Sign-in with Supabase
 

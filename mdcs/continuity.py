@@ -174,24 +174,188 @@ def page_flow(document: LayoutDocument) -> tuple[list[_FlowItem], list[str]]:
     return flow, footnotes
 
 
-def first_flow_paragraph(document: LayoutDocument) -> str | None:
-    """The page's first body paragraph, when nothing precedes it.
+#: Block kinds that carry running prose, and can therefore have a sentence
+#: interrupted by a page break. A heading is deliberately excluded: it
+#: legitimately interrupts the flow without a sheet being missing. Quoted
+#: and set-off passages are included, because in a statute book or a
+#: catalogue they carry most of the text and run across pages exactly as
+#: body paragraphs do.
+_PROSE_KINDS = frozenset({"body_paragraph", "special_passage"})
 
-    Used to test whether the page opens mid-paragraph: a heading or special
-    passage in front means the page does not continue the previous one.
+
+def first_flow_paragraph(document: LayoutDocument) -> str | None:
+    """The prose the page opens with, when nothing precedes it.
+
+    Returns None when the page opens on a heading: the page then starts
+    something new rather than continuing the sheet before it.
     """
     flow, _ = page_flow(document)
-    if flow and flow[0].kind == "body_paragraph":
+    if flow and flow[0].kind in _PROSE_KINDS:
         return flow[0].text
     return None
 
 
 def last_flow_paragraph(document: LayoutDocument) -> str | None:
-    """The page's last body paragraph, when nothing follows it."""
+    """The prose the page ends with, when nothing follows it."""
     flow, _ = page_flow(document)
-    if flow and flow[-1].kind == "body_paragraph":
+    if flow and flow[-1].kind in _PROSE_KINDS:
         return flow[-1].text
     return None
+
+
+#: Words that cannot end an English sentence. When a sheet's last word is
+#: one of these the sentence is unfinished no matter what the next sheet
+#: starts with — which matters because a continuation often resumes on a
+#: proper noun ("...Order in" / "Council 1949..."), and a capital letter
+#: would otherwise be read as the start of something new.
+#:
+#: English-only by design, and used only to *add* confidence: a book in Twi,
+#: Ga, or Ewe simply never matches here and falls through to the general
+#: lowercase test below, which is language-neutral.
+_DANGLING_WORDS = frozenset(
+    """
+    a an the and or nor but so yet for of in on at to by with from into onto
+    upon over under within without through during before after between among
+    against about across behind beside besides beyond near since until while
+    whereas whether that which who whom whose than as if is are was were be
+    been being has have had do does did shall will would should could may
+    might must not no其
+    """.split()
+) - {"其"}
+
+#: A labelled field opening a paragraph — "Sources:", "Later History:".
+#: Reference works and catalogues are written in these, and such a field
+#: routinely ends without terminal punctuation, which would otherwise read
+#: as an interrupted sentence at every page break.
+_FIELD_LABEL_PATTERN = re.compile(r"^[A-Z][\w .'’-]{0,28}:\s")
+
+#: How one page meets the next.
+JOIN_CONTINUES = "continues"
+JOIN_CLEAN = "clean"
+JOIN_BROKEN = "broken"
+JOIN_UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class PageBreak:
+    """What the text itself says about two sheets being consecutive.
+
+    A printed page number is one witness to page order, and on a
+    photographed book it is often the *weakest* one: it can be cut off by
+    the edge of the frame, obscured by a thumb, or misread as another digit.
+    The sentence running across the foot of one sheet and the head of the
+    next is a second, independent witness, and it is the one a person uses
+    without thinking.
+
+    - ``continues``: the first sheet stops mid-sentence and the second picks
+      that sentence up. The two sheets are almost certainly consecutive.
+    - ``clean``: the first sheet finishes its sentence. An ordinary page
+      break — it neither confirms nor denies that a sheet is missing.
+    - ``broken``: the first sheet stops mid-sentence and the second does not
+      continue it. Something is interrupted: most often a missing
+      photograph, sometimes only a line that happens to carry no closing
+      punctuation.
+    - ``unknown``: one of the sheets has no readable body text to compare —
+      a cover, a blank leaf, a page that opens on a heading, or a page that
+      has not been read yet.
+    """
+
+    kind: str
+    detail: str
+
+    @property
+    def confirms_order(self) -> bool:
+        return self.kind == JOIN_CONTINUES
+
+    @property
+    def suggests_missing_page(self) -> bool:
+        return self.kind == JOIN_BROKEN
+
+
+def ends_dangling(text: str) -> bool:
+    """Whether the text ends on a word that cannot finish a sentence."""
+    words = re.findall(r"[\w'’-]+", text.lower())
+    return bool(words) and words[-1] in _DANGLING_WORDS
+
+
+def opens_labelled_field(text: str) -> bool:
+    """Whether the text opens with a labelled field such as ``Sources:``."""
+    return bool(_FIELD_LABEL_PATTERN.match(text.lstrip()))
+
+
+def classify_page_break(
+    previous: LayoutDocument | None,
+    following: LayoutDocument | None,
+) -> PageBreak:
+    """Read the join between two sheets from their text alone.
+
+    Deliberately says ``unknown`` rather than guessing. A page that ends on
+    a heading, or opens on one, is excluded because a heading legitimately
+    interrupts a sentence's flow and would otherwise read as a break.
+    """
+    if previous is None or following is None:
+        return PageBreak(JOIN_UNKNOWN, "One of these sheets has not been read.")
+    return classify_break_text(
+        last_flow_paragraph(previous), first_flow_paragraph(following)
+    )
+
+
+def classify_break_text(tail: str | None, head: str | None) -> PageBreak:
+    """Classify a page break from the two paragraphs that meet at it.
+
+    Separated from :func:`classify_page_break` so a caller that already
+    holds the text — the book assembler does — need not reload and re-parse
+    every layout document to ask this question.
+    """
+    if tail is None:
+        return PageBreak(
+            JOIN_UNKNOWN,
+            "The first sheet does not end in a paragraph, so its text "
+            "cannot be followed across the break.",
+        )
+    if head is None:
+        return PageBreak(
+            JOIN_UNKNOWN,
+            "The second sheet does not open with a paragraph, so its text "
+            "cannot be followed back across the break.",
+        )
+
+    if not ends_unfinished(tail):
+        return PageBreak(
+            JOIN_CLEAN,
+            "The first sheet finishes its sentence, so the break says "
+            "nothing either way.",
+        )
+    if ends_dangling(tail):
+        # "...Trusteeship Order in" cannot be the end of anything. Whatever
+        # the next sheet opens with — including a proper noun — it is the
+        # rest of this sentence.
+        return PageBreak(
+            JOIN_CONTINUES,
+            "The first sheet ends on a word that cannot finish a sentence, "
+            "so the second sheet carries it on.",
+        )
+    if opens_labelled_field(head):
+        # The next sheet starts a new labelled entry, so the previous one
+        # was finished even though it carried no full stop. Reading this as
+        # an interrupted sentence would flag a missing page at nearly every
+        # break in a catalogue or a reference work.
+        return PageBreak(
+            JOIN_CLEAN,
+            "The second sheet opens a new labelled section, so the first "
+            "one had ended even without a full stop.",
+        )
+    if continues_previous(tail, head):
+        return PageBreak(
+            JOIN_CONTINUES,
+            "A sentence runs from the foot of the first sheet onto the "
+            "second, so they follow each other.",
+        )
+    return PageBreak(
+        JOIN_BROKEN,
+        "The first sheet stops mid-sentence and the second does not carry "
+        "it on.",
+    )
 
 
 _PAGE_NUMBER_PATTERN = re.compile(r"\d+")

@@ -319,7 +319,7 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(
             sheet_doc.blocks[0].text, "Nsɛm a wɔatwerɛ no italic mu."
         )
-        self.assertEqual(documents[0].provider, "local_book_ocr")
+        self.assertEqual(documents[0].provider, "book_reading")
 
     def test_report_html_contains_placements_and_text(self) -> None:
         book = _book(_BOOK_TEXTS)

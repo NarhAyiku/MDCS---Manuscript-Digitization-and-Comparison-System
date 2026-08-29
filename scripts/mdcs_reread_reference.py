@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Re-read a batch's scanned reference document with the accurate AI reader.
+"""Re-read a batch's scanned reference document with the AI vision reader.
 
-When an outside reference document (the published book) is imported, any page
-whose AI reading fails falls back to a rough local draft. This script retries
+When an outside reference document (the published book) is imported, a page
+the AI reader cannot finish is left without AI text. This script retries
 those pages from the page images already stored in ``reference_source/``,
-without needing the original PDF again. Each page's text is also saved next
-to its image (``page_NNN.txt``) so per-page review documents can be built.
+without needing the original PDF again. It also picks up pages left over
+from the retired offline reader. Each page's text is saved next to its image
+(``page_NNN.txt``) so per-page review documents can be built.
 
-Accurate mode sends page photographs to the configured AI service, so the run
-refuses to start without the explicit --send-to-ai flag.
+The run sends page photographs to the configured AI service, so it refuses
+to start without the explicit --send-to-ai flag.
 
 Usage:
 
-    # Retry only the pages that fell back to the rough local reader.
+    # Retry only the pages without an AI reading.
     .venv/bin/python scripts/mdcs_reread_reference.py --send-to-ai
 
     # Re-read every reference page from scratch.
@@ -22,7 +23,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -39,8 +39,8 @@ from mdcs.vlm import VLMError, process_manuscript_vlm, vlm_diagnostics  # noqa: 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Retry the accurate AI reading for a batch's scanned reference "
-            "document using the stored page images."
+            "Retry the AI reading for a batch's scanned reference document "
+            "using the stored page images."
         ),
     )
     parser.add_argument(
@@ -58,8 +58,9 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=("fallback", "all"),
         default="fallback",
         help=(
-            "fallback = only pages whose last reading was the rough local "
-            "reader (default); all = re-read every page."
+            "fallback = only pages without an AI reading, including any "
+            "left by the retired offline reader (default); all = re-read "
+            "every page."
         ),
     )
     parser.add_argument(

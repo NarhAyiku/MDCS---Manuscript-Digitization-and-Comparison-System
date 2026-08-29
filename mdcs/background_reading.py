@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -25,14 +26,25 @@ APP_ROOT = Path(__file__).resolve().parent.parent
 READER_SCRIPT = APP_ROOT / "scripts" / "mdcs_read_all.py"
 STATE_FILENAME = "background_read.json"
 LOG_FILENAME = "background_read.log"
+_CHANNEL_PATTERN = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 
 
-def _state_path(project_root: Path) -> Path:
-    return Path(project_root) / STATE_FILENAME
+def _channel_filename(filename: str, channel: str | None) -> str:
+    """Give an independent reader channel its own state or log file."""
+    if channel is None:
+        return filename
+    if _CHANNEL_PATTERN.fullmatch(channel) is None:
+        raise ValueError(f"Invalid background-reading channel: {channel}")
+    path = Path(filename)
+    return f"{path.stem}_{channel}{path.suffix}"
 
 
-def _log_path(project_root: Path) -> Path:
-    return Path(project_root) / LOG_FILENAME
+def _state_path(project_root: Path, channel: str | None = None) -> Path:
+    return Path(project_root) / _channel_filename(STATE_FILENAME, channel)
+
+
+def _log_path(project_root: Path, channel: str | None = None) -> Path:
+    return Path(project_root) / _channel_filename(LOG_FILENAME, channel)
 
 
 def _pid_running(pid: int) -> bool:
@@ -61,19 +73,15 @@ def start_background_read(
     project_root: Path,
     *,
     batch_id: str,
-    mode: str,
     scope: str | None = None,
-    language: str = "eng",
-    send_to_ai: bool = False,
+    language: str = "auto",
     workers: int = 6,
+    channel: str | None = None,
 ) -> dict[str, Any]:
-    """Start a detached reading run for every unread page of a batch.
+    """Start a detached AI reading run for the unread pages of a batch.
 
-    Raises RuntimeError if a run is already active for this project, and
-    ValueError for an accurate run without the explicit transfer consent.
+    Raises RuntimeError if a run is already active for this project.
     """
-    if mode not in {"accurate", "rough"}:
-        raise ValueError(f"Unknown reading mode: {mode}")
     if scope is not None and scope not in {
         "unread",
         "not-accurate",
@@ -81,12 +89,7 @@ def start_background_read(
         "all",
     }:
         raise ValueError(f"Unknown reading scope: {scope}")
-    if mode == "accurate" and not send_to_ai:
-        raise ValueError(
-            "An accurate reading sends page photographs to the configured AI "
-            "service; the caller must pass the user's explicit consent."
-        )
-    existing = background_read_status(project_root)
+    existing = background_read_status(project_root, channel=channel)
     if existing is not None and existing["running"]:
         raise RuntimeError(
             "A background reading run is already active for this project."
@@ -100,13 +103,11 @@ def start_background_read(
         str(project_root),
         "--batch",
         batch_id,
-        "--mode",
-        mode,
-        # Accurate runs also upgrade rough-only drafts (EL-023/EL-024: the
-        # rough Tesseract text corrupts Ghanaian wording); saved AI readings
-        # are always left alone. Rough runs never touch pages with a reading.
+        # A run also upgrades drafts left by the retired offline reader
+        # (EL-023/EL-024: that text corrupts Ghanaian wording); saved AI
+        # readings are always left alone.
         "--scope",
-        scope or ("not-accurate" if mode == "accurate" else "unread"),
+        scope or "not-accurate",
         "--language",
         language,
         # Several pages in flight at once: the run is dominated by AI
@@ -114,11 +115,12 @@ def start_background_read(
         # many hours to roughly hours/workers without changing results.
         "--workers",
         str(max(1, min(int(workers), 16))),
+        # The reading button the user pressed is the explicit consent the
+        # command-line reader refuses to start without.
+        "--send-to-ai",
     ]
-    if mode == "accurate":
-        command.append("--send-to-ai")
 
-    log_path = _log_path(project_root)
+    log_path = _log_path(project_root, channel)
     with open(log_path, "w", encoding="utf-8") as log_file:
         process = subprocess.Popen(
             command,
@@ -131,19 +133,21 @@ def start_background_read(
     state = {
         "pid": process.pid,
         "batch_id": batch_id,
-        "mode": mode,
         "log": str(log_path),
         "started_at": datetime.now(timezone.utc).isoformat(),
+        "channel": channel,
     }
-    _state_path(project_root).write_text(
+    _state_path(project_root, channel).write_text(
         json.dumps(state, indent=2), encoding="utf-8"
     )
     return state
 
 
-def background_read_status(project_root: Path) -> dict[str, Any] | None:
+def background_read_status(
+    project_root: Path, *, channel: str | None = None
+) -> dict[str, Any] | None:
     """Return the recorded run plus liveness, or None when nothing was started."""
-    state_path = _state_path(project_root)
+    state_path = _state_path(project_root, channel)
     if not state_path.exists():
         return None
     try:
@@ -165,15 +169,17 @@ def _read_log_tail(log_path: Path, lines: int = 8) -> list[str]:
     return [line for line in content.splitlines() if line.strip()][-lines:]
 
 
-def stop_background_read(project_root: Path) -> bool:
+def stop_background_read(
+    project_root: Path, *, channel: str | None = None
+) -> bool:
     """Ask a running background read to stop; finished pages stay saved."""
-    status = background_read_status(project_root)
+    status = background_read_status(project_root, channel=channel)
     if status is None or not status["running"]:
         return False
     pid = int(status["pid"])
     try:
         # The reader was started as its own session leader, so signal the
-        # whole group in case Tesseract or another child is mid-page.
+        # whole group in case a child process is mid-page.
         os.killpg(pid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError, OSError):
         try:
@@ -183,9 +189,11 @@ def stop_background_read(project_root: Path) -> bool:
     return True
 
 
-def dismiss_background_read(project_root: Path) -> None:
+def dismiss_background_read(
+    project_root: Path, *, channel: str | None = None
+) -> None:
     """Forget a finished run so the progress panel disappears."""
-    status = background_read_status(project_root)
+    status = background_read_status(project_root, channel=channel)
     if status is not None and status["running"]:
         raise RuntimeError("The background reading run is still active.")
-    _state_path(project_root).unlink(missing_ok=True)
+    _state_path(project_root, channel).unlink(missing_ok=True)
