@@ -1,9 +1,48 @@
-.DS_Store
+# --- Secrets: never commit these -------------------------------------------
+# Real credentials live only on your machine and in the host's env-var UI.
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+*.pem
+*.key
+*.p12
+credentials.json
+service-account*.json
+
+# --- Manuscript data --------------------------------------------------------
+# Page photographs, transcriptions, and exports are the user's own material.
+# They are large and often private, so the project store stays off GitHub.
+manuscript_project/
+*.log
+background_read.json
+
+# --- Design source material -------------------------------------------------
+# Raw generation output kept locally; only the derived branding and landing
+# assets under assets/branding and assets/landing are committed.
+assets/images/
+
+# --- Python -----------------------------------------------------------------
 .venv/
 venv/
+env/
 __pycache__/
 *.py[cod]
+*.egg-info/
 .pytest_cache/
-manuscript_project/
-.env
-.streamlit/secrets.toml
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+
+# --- Editors and OS ---------------------------------------------------------
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# --- Loose design files at the repo root ------------------------------------
+# Duplicates of assets/images kept on the author's machine.
+/Gemini_Generated_Image_*.png
+/image for logo.png
+/gold_color_palette*.png
