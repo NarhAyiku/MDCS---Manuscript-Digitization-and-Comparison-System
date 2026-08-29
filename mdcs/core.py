@@ -41,7 +41,13 @@ from .review import text_fingerprint
 MANIFEST_VERSION = 1
 DEFAULT_BATCH_ID = "batch-0001"
 BATCH_ID_PATTERN = re.compile(r"^batch-(\d{4,})$")
-MAX_IMAGE_BYTES = 50 * 1024 * 1024
+# Keep this in step with `maxUploadSize` in `.streamlit/config.toml`. The
+# browser dropzone advertises the Streamlit server limit, so a smaller value
+# here would promise an upload size that is then rejected. `MAX_IMAGE_PIXELS`
+# remains the real memory guard: dimensions are read from the image header
+# before any full decode, so an oversized picture is refused cheaply.
+MAX_UPLOAD_MEGABYTES = 400
+MAX_IMAGE_BYTES = MAX_UPLOAD_MEGABYTES * 1024 * 1024
 MAX_IMAGE_PIXELS = 120_000_000
 SUPPORTED_IMAGE_FORMATS = {
     "JPEG": ".jpg",
@@ -50,11 +56,24 @@ SUPPORTED_IMAGE_FORMATS = {
     "BMP": ".bmp",
     "WEBP": ".webp",
 }
+# iPhone photographs arrive as HEIC, and cameras or scanners can produce
+# GIF, AVIF, JPEG 2000, and other containers that browsers, Tesseract, and
+# the export pipeline cannot use. Any single-frame image Pillow can decode
+# is accepted at the door; formats outside SUPPORTED_IMAGE_FORMATS are
+# re-saved as JPEG before anything downstream sees them.
 WORD_PATTERN = re.compile(r"\w+(?:['’\-]\w+)*|[^\w\s]", re.UNICODE)
 
 
 class ProjectDataError(RuntimeError):
     """Raised when persisted project data is invalid or cannot be used."""
+
+
+class ScannedReferenceError(ValueError):
+    """Raised when a reference upload holds pictures instead of text.
+
+    The Compare & Review page catches this separately from other upload
+    problems so it can offer the AI reader instead of a dead end.
+    """
 
 
 @dataclass(frozen=True)
@@ -247,17 +266,30 @@ def _atomic_write_text(path: Path, text: str) -> None:
     _atomic_write_bytes(path, text.encode("utf-8"))
 
 
+def _enable_heif_support() -> bool:
+    """Teach Pillow to open HEIC/HEIF files when pillow-heif is installed."""
+    try:
+        from pillow_heif import register_heif_opener
+    except ImportError:
+        return False
+    register_heif_opener()
+    return True
+
+
 def _validate_image(data: bytes) -> tuple[str, int, int]:
     if not data:
         raise ValueError("The file is empty.")
     if len(data) > MAX_IMAGE_BYTES:
-        raise ValueError("The image is larger than the 50 MB MVP limit.")
+        raise ValueError(
+            f"The image is larger than the {MAX_UPLOAD_MEGABYTES} MB limit."
+        )
 
     try:
         from PIL import Image
     except ImportError as exc:  # pragma: no cover - caught by the UI preflight
         raise RuntimeError("Pillow is required to validate images.") from exc
 
+    heif_ready = _enable_heif_support()
     try:
         with Image.open(io.BytesIO(data)) as image:
             image_format = (image.format or "").upper()
@@ -265,15 +297,45 @@ def _validate_image(data: bytes) -> tuple[str, int, int]:
             frames = int(getattr(image, "n_frames", 1))
             image.verify()
     except Exception as exc:
+        if not heif_ready and data[4:12] in (
+            b"ftypheic",
+            b"ftypheix",
+            b"ftypheif",
+            b"ftyphevc",
+            b"ftypmif1",
+            b"ftypmsf1",
+        ):
+            raise ValueError(
+                "This looks like an iPhone HEIC photograph, but HEIC support "
+                "is not installed. Run: pip install pillow-heif"
+            ) from exc
         raise ValueError("The file is not a readable image.") from exc
 
-    if image_format not in SUPPORTED_IMAGE_FORMATS:
-        raise ValueError(f"Unsupported image format: {image_format or 'unknown'}.")
+    if not image_format:
+        raise ValueError("Unsupported image format: unknown.")
     if frames != 1:
         raise ValueError("Multi-page image files are not supported in this MVP.")
     if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
         raise ValueError("The image dimensions are invalid or exceed 120 megapixels.")
     return image_format, width, height
+
+
+def _reencode_to_jpeg(data: bytes) -> tuple[bytes, int, int]:
+    """Re-encode a photograph (HEIC, GIF, AVIF, …) as a full-quality JPEG.
+
+    The camera's EXIF rotation is applied here, so the stored pixels are
+    upright and every later reader (browser, OCR, AI reading, export) sees
+    the same orientation without needing its own EXIF handling.
+    """
+    from PIL import Image, ImageOps
+
+    with Image.open(io.BytesIO(data)) as image:
+        upright = ImageOps.exif_transpose(image)
+        if upright.mode not in ("RGB", "L"):
+            upright = upright.convert("RGB")
+        output = io.BytesIO()
+        upright.save(output, format="JPEG", quality=95, optimize=True)
+        return output.getvalue(), upright.width, upright.height
 
 
 class ProjectStore:
@@ -293,6 +355,9 @@ class ProjectStore:
         self.exports_dir = self.root / "exports"
         self.evaluation_dir = self.root / "evaluation"
         self.ground_truth_dir = self.evaluation_dir / "ground_truth"
+        # Created only when a batch is deleted so an untouched project does
+        # not carry an empty recovery folder.
+        self.deleted_batches_dir = self.root / "deleted_batches"
         self.manifest_path = self.root / "project.json"
 
         for directory in (
@@ -436,7 +501,9 @@ class ProjectStore:
             if batch["id"] == active_batch_id
         )
 
-    def create_batch(self, name: str | None = None) -> dict[str, Any]:
+    def create_batch(
+        self, name: str | None = None, *, kind: str | None = None
+    ) -> dict[str, Any]:
         manifest = self.load_manifest()
         batch_numbers = [
             int(match.group(1))
@@ -451,6 +518,8 @@ class ProjectStore:
             "name": clean_name,
             "created_at": utc_now(),
         }
+        if kind is not None:
+            batch["kind"] = kind
         manifest["batches"].append(batch)
         manifest["active_batch_id"] = batch_id
         self._save_manifest(manifest)
@@ -472,6 +541,147 @@ class ProjectStore:
             manifest["active_batch_id"] = batch_id
             self._save_manifest(manifest)
         return selected
+
+    def _relocate(self, source: Path, destination_root: Path) -> bool:
+        """Move one artifact under ``destination_root``, keeping its layout."""
+        if not source.exists():
+            return False
+        try:
+            relative = source.relative_to(self.root)
+        except ValueError:
+            relative = Path(source.name)
+        target = destination_root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            # Never overwrite an artifact already kept for recovery.
+            target = target.with_name(f"{target.name}.{uuid.uuid4().hex[:8]}")
+        shutil.move(str(source), str(target))
+        return True
+
+    def _page_artifacts(self, page: dict[str, Any]) -> list[Path]:
+        """Every stored file that belongs to a single page."""
+        page_id = str(page["id"])
+        return [
+            self.raw_dir / str(page["image_file"]),
+            self.processed_path(page_id),
+            self.cleaned_image_path(page_id),
+            self.ocr_path(page_id),
+            self.ocr_metadata_path(page_id),
+            self.corrected_path(page_id),
+            self.history_dir / page_id,
+            self.layout_extracted_path(page_id),
+            self.layout_corrected_path(page_id),
+            self.layout_history_dir / "extracted" / page_id,
+            self.layout_history_dir / "corrected" / page_id,
+            self.ground_truth_path(page_id),
+        ]
+
+    def _batch_workspace_artifacts(self, batch_id: str) -> list[Path]:
+        """Batch-scoped files outside the shared per-page directories.
+
+        Batch 1 keeps its artifacts in the project root for backwards
+        compatibility, so its files are listed individually. The project root
+        itself must never be moved.
+        """
+        workspace = self.batch_workspace(batch_id)
+        if batch_id != DEFAULT_BATCH_ID:
+            return [workspace]
+        return [
+            workspace / "reference.txt",
+            workspace / "reviewed_manuscript.txt",
+            workspace / "reviewed_manuscript.json",
+            workspace / "exports" / "comparison.html",
+            workspace / "exports" / "comparison.json",
+            workspace / "exports" / "comparison_review.json",
+        ]
+
+    def delete_batch(self, batch_id: str) -> dict[str, Any]:
+        """Remove one batch from the workspace without erasing its work.
+
+        The batch record, its page records, and every stored photograph,
+        reading, correction, history entry, ground-truth transcription, and
+        comparison artifact are moved into a dated folder under
+        ``deleted_batches/``. A mistaken deletion therefore stays recoverable
+        from the project folder even though the app no longer shows the batch.
+
+        A project always keeps at least one batch.
+        """
+        manifest = self.load_manifest()
+        batches = list(manifest["batches"])
+        removed_batch = next(
+            (batch for batch in batches if batch["id"] == batch_id),
+            None,
+        )
+        if removed_batch is None:
+            raise KeyError(f"Unknown batch: {batch_id}")
+        if len(batches) == 1:
+            raise ProjectDataError(
+                "This is the only batch in the project, so it cannot be "
+                "deleted. Create another batch first, or remove its pages "
+                "one at a time."
+            )
+
+        removed_pages = [
+            page
+            for page in manifest["pages"]
+            if page["batch_id"] == batch_id
+        ]
+        remaining_batches = [
+            batch for batch in batches if batch["id"] != batch_id
+        ]
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        recovery_dir = self.deleted_batches_dir / f"{batch_id}-{timestamp}"
+        recovery_dir.mkdir(parents=True, exist_ok=True)
+
+        # Write the recovery record before the manifest changes so the batch
+        # name and page metadata can still be reconstructed if the file moves
+        # below are interrupted.
+        _atomic_write_text(
+            recovery_dir / "deleted_batch.json",
+            json.dumps(
+                {
+                    "deleted_at": utc_now(),
+                    "schema_version": MANIFEST_VERSION,
+                    "batch": removed_batch,
+                    "pages": removed_pages,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+        )
+
+        next_active_id = (
+            remaining_batches[0]["id"]
+            if manifest["active_batch_id"] == batch_id
+            else manifest["active_batch_id"]
+        )
+        manifest["batches"] = remaining_batches
+        manifest["pages"] = [
+            page
+            for page in manifest["pages"]
+            if page["batch_id"] != batch_id
+        ]
+        manifest["active_batch_id"] = next_active_id
+        # Save the manifest before moving files. An interrupted move can then
+        # only leave unreferenced files behind, never a readable manifest that
+        # points at a missing photograph.
+        self._save_manifest(manifest)
+
+        moved_artifact_count = 0
+        for page in removed_pages:
+            for path in self._page_artifacts(page):
+                moved_artifact_count += int(self._relocate(path, recovery_dir))
+        for path in self._batch_workspace_artifacts(batch_id):
+            moved_artifact_count += int(self._relocate(path, recovery_dir))
+
+        return {
+            "batch": removed_batch,
+            "page_count": len(removed_pages),
+            "active_batch_id": next_active_id,
+            "recovery_dir": recovery_dir,
+            "moved_artifact_count": moved_artifact_count,
+        }
 
     def all_pages(
         self,
@@ -579,6 +789,12 @@ class ProjectStore:
                 continue
             try:
                 image_format, width, height = _validate_image(data)
+                if image_format not in SUPPORTED_IMAGE_FORMATS:
+                    # The digest above stays that of the original upload, so
+                    # re-adding the same HEIC file is still caught as a
+                    # duplicate even though a JPEG is what gets stored.
+                    data, width, height = _reencode_to_jpeg(data)
+                    image_format = "JPEG"
                 extension = SUPPORTED_IMAGE_FORMATS[image_format]
                 if active_batch_id == DEFAULT_BATCH_ID:
                     page_id = f"page-{next_order:04d}-{digest[:8]}"
@@ -653,15 +869,72 @@ class ProjectStore:
         self._save_manifest(manifest)
         return True
 
-    def _active_batch_workspace(self) -> Path:
-        batch_id = self.active_batch_id()
+    def set_page_order(self, page_ids: Sequence[str]) -> None:
+        """Reorder the active batch's pages to match ``page_ids`` exactly.
+
+        The list must contain every non-archived page of the active batch
+        exactly once, so a stale proposal (a page added or removed since it
+        was computed) is rejected instead of silently scrambling the batch.
+        """
+        current_ids = [page["id"] for page in self.pages()]
+        if sorted(current_ids) != sorted(page_ids):
+            raise ValueError(
+                "The new order must contain exactly the pages of the "
+                "active batch."
+            )
+        order_by_id = {
+            page_id: position + 1
+            for position, page_id in enumerate(page_ids)
+        }
+        manifest = self.load_manifest()
+        for page in manifest["pages"]:
+            if page["id"] in order_by_id:
+                page["order"] = order_by_id[page["id"]]
+        self._save_manifest(manifest)
+
+    def batch_workspace(self, batch_id: str) -> Path:
+        """Return the directory holding one batch's non-page artifacts."""
         if batch_id == DEFAULT_BATCH_ID:
             return self.root
         return self.root / "batches" / batch_id
 
+    def _active_batch_workspace(self) -> Path:
+        return self.batch_workspace(self.active_batch_id())
+
     @property
     def reference_path(self) -> Path:
         return self._active_batch_workspace() / "reference.txt"
+
+    @property
+    def reference_source_dir(self) -> Path:
+        """Working folder for the active batch's scanned reference document."""
+        return self._active_batch_workspace() / "reference_source"
+
+    @property
+    def reference_uploads_dir(self) -> Path:
+        """Folder keeping the original uploaded book files on disk."""
+        return self._active_batch_workspace() / "reference_uploads"
+
+    @property
+    def reference_provenance_path(self) -> Path:
+        return self._active_batch_workspace() / "reference_source.json"
+
+    def save_reference_provenance(self, provenance: dict[str, Any]) -> None:
+        _atomic_write_text(
+            self.reference_provenance_path,
+            json.dumps(provenance, ensure_ascii=False, indent=2),
+        )
+
+    def load_reference_provenance(self) -> dict[str, Any] | None:
+        if not self.reference_provenance_path.exists():
+            return None
+        try:
+            loaded = json.loads(
+                self.reference_provenance_path.read_text(encoding="utf-8")
+            )
+        except (OSError, json.JSONDecodeError):
+            return None
+        return loaded if isinstance(loaded, dict) else None
 
     @property
     def reviewed_manuscript_path(self) -> Path:
@@ -691,11 +964,14 @@ class ProjectStore:
         record = self.get_page(page) if isinstance(page, str) else page
         return self.raw_dir / record["image_file"]
 
+    # Inspection images are stored as JPEG: a full-page photographic PNG is
+    # 15-20 MB, which at hundreds of pages exhausts the disk, while a JPEG
+    # of the same view is 1-2 MB and reads identically for OCR and review.
     def processed_path(self, page_id: str) -> Path:
-        return self.processed_dir / f"{page_id}.png"
+        return self.processed_dir / f"{page_id}.jpg"
 
     def cleaned_image_path(self, page_id: str) -> Path:
-        return self.cleaned_images_dir / f"{page_id}.png"
+        return self.cleaned_images_dir / f"{page_id}.jpg"
 
     def ocr_path(self, page_id: str) -> Path:
         return self.ocr_dir / f"{page_id}.txt"
@@ -1504,7 +1780,8 @@ def preprocess_image(
     rotation: int = 0,
     *,
     preview_destination: Path | None = None,
-) -> dict[str, int | float | str]:
+    auto_straighten: bool = True,
+) -> dict[str, int | float | str | dict[str, float]]:
     try:
         import cv2
         import numpy as np
@@ -1528,6 +1805,11 @@ def preprocess_image(
         oriented = ImageOps.exif_transpose(image).convert("RGB")
         if rotation:
             oriented = oriented.rotate(-rotation, expand=True, fillcolor="white")
+        straighten_applied = {"coarse_rotation": 0.0, "skew_correction": 0.0}
+        if auto_straighten:
+            from mdcs.straighten import straighten_page_image
+
+            oriented, straighten_applied = straighten_page_image(oriented)
         rgb = np.asarray(oriented)
 
     preview_scale = 1.0
@@ -1625,8 +1907,9 @@ def preprocess_image(
             cv2.COLOR_LAB2RGB,
         )
         preview_encoded, preview_buffer = cv2.imencode(
-            ".png",
+            ".jpg",
             cv2.cvtColor(natural_preview, cv2.COLOR_RGB2BGR),
+            [int(cv2.IMWRITE_JPEG_QUALITY), 87],
         )
         if not preview_encoded:
             raise RuntimeError("OpenCV could not encode the cleaned preview.")
@@ -1671,7 +1954,9 @@ def preprocess_image(
     else:
         processed = enhanced
 
-    encoded, buffer = cv2.imencode(".png", processed)
+    encoded, buffer = cv2.imencode(
+        ".jpg", processed, [int(cv2.IMWRITE_JPEG_QUALITY), 92]
+    )
     if not encoded:
         raise RuntimeError("OpenCV could not encode the processed image.")
     _atomic_write_bytes(destination, buffer.tobytes())
@@ -1681,6 +1966,7 @@ def preprocess_image(
         "scale": round(effective_scale, 4),
         "requested_scale": float(scale),
         "rotation": rotation,
+        "auto_straighten": straighten_applied,
         "width": int(width),
         "height": int(height),
         "preview_pipeline": (
@@ -1915,8 +2201,82 @@ body {{ color:#17211b; font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI
     )
 
 
+REFERENCE_IMAGE_SUFFIXES = {
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".tif",
+    ".tiff",
+    ".bmp",
+    ".webp",
+    ".heic",
+    ".heif",
+    ".avif",
+    ".gif",
+}
+_IMAGE_MAGIC_PREFIXES = (
+    b"\x89PNG\r\n\x1a\n",
+    b"\xff\xd8\xff",
+    b"II*\x00",
+    b"MM\x00*",
+    b"BM",
+    b"GIF87a",
+    b"GIF89a",
+)
+
+
+def _looks_like_image(filename: str, data: bytes) -> bool:
+    if Path(filename).suffix.lower() in REFERENCE_IMAGE_SUFFIXES:
+        return True
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return True
+    if data[4:8] == b"ftyp" and data[8:12] in (
+        b"heic", b"heix", b"heif", b"hevc", b"mif1", b"msf1",
+        b"avif", b"avis",
+    ):
+        return True
+    return data.startswith(_IMAGE_MAGIC_PREFIXES)
+
+
 def decode_reference_upload(filename: str, data: bytes) -> str:
-    """Decode a UTF text file or extract paragraphs from a Word document."""
+    """Decode a UTF text file or extract text from a Word document or PDF."""
+    if _looks_like_image(filename, data):
+        raise ScannedReferenceError(
+            "This file is a photo or image, so there is no text to load "
+            "directly. Select “Read the document with the AI reader” to "
+            "transcribe it first."
+        )
+    looks_like_pdf = data.lstrip()[:5].startswith(b"%PDF-")
+    if Path(filename).suffix.lower() == ".pdf" or looks_like_pdf:
+        try:
+            from pypdf import PdfReader
+
+            reader = PdfReader(io.BytesIO(data))
+            if reader.is_encrypted:
+                try:
+                    reader.decrypt("")
+                except Exception as exc:
+                    raise ValueError(
+                        "The PDF is password protected. Remove the password "
+                        "and upload it again."
+                    ) from exc
+            page_texts = [
+                (page.extract_text() or "").strip() for page in reader.pages
+            ]
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError("The PDF could not be read.") from exc
+        text = "\n\n".join(piece for piece in page_texts if piece).strip()
+        if not text:
+            raise ScannedReferenceError(
+                "No selectable text was found in the PDF. It is likely a "
+                "scanned document. Select “Read the document with the AI "
+                "reader” to transcribe its pages, or upload a text-based "
+                "copy."
+            )
+        return text
+
     looks_like_zip = data.startswith(b"PK\x03\x04")
     if Path(filename).suffix.lower() == ".docx" or looks_like_zip:
         try:

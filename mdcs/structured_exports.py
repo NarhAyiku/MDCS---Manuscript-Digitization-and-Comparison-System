@@ -473,6 +473,236 @@ def formatted_pdf_bytes(
     return output.getvalue()
 
 
+# A photographed manuscript page holds roughly this many text lines; used to
+# translate a normalized vertical gap between blocks into blank paragraphs.
+_LINES_PER_PAGE = 40
+# Cap the synthesized gap so approximated whitespace can never push a page's
+# own footnotes past the page break onto the next Word page.
+_MAX_GAP_LINES = 8
+
+
+def _box_edges(block: object) -> tuple[float, float] | None:
+    box = _block_value(block, "bounding_box")
+    if box is None:
+        return None
+    top = _block_value(box, "y")
+    height = _block_value(box, "height")
+    try:
+        top_value = float(top)
+        height_value = float(height)
+    except (TypeError, ValueError):
+        return None
+    return top_value, top_value + height_value
+
+
+def _gap_blank_lines(previous_block: object, block: object) -> int:
+    if previous_block is None:
+        return 0
+    previous_edges = _box_edges(previous_block)
+    edges = _box_edges(block)
+    if previous_edges is None or edges is None:
+        return 0
+    gap = edges[0] - previous_edges[1]
+    # One line of the gap is already produced by the ordinary paragraph
+    # transition, hence the -1.
+    return max(0, min(int(gap * _LINES_PER_PAGE) - 1, _MAX_GAP_LINES))
+
+
+def structured_word_bytes(
+    documents: Iterable[LayoutDocument],
+    title: str = "Digitized Manuscript",
+) -> bytes:
+    """Render structured pages to a docx that mirrors the photographed pages.
+
+    One manuscript image becomes one Word page, in system order, keeping the
+    running header, printed page number, body paragraphs, verse lines, and
+    the page's own footnotes at the bottom of that same page.
+    """
+    try:
+        import io
+
+        from docx import Document
+        from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK, WD_COLOR_INDEX
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+        from docx.shared import Inches, Pt, RGBColor
+    except ImportError as exc:  # pragma: no cover - handled by the export page
+        raise RuntimeError("Word export support is not installed.") from exc
+
+    brand = RGBColor(0x46, 0x48, 0x36)
+    ink = RGBColor(0x29, 0x2A, 0x23)
+    muted = RGBColor(0x6D, 0x6B, 0x60)
+
+    doc = Document()
+    doc.core_properties.title = title
+    section = doc.sections[0]
+    section.top_margin = Inches(0.8)
+    section.bottom_margin = Inches(0.8)
+    section.left_margin = Inches(0.85)
+    section.right_margin = Inches(0.85)
+
+    normal_style = doc.styles["Normal"]
+    normal_style.font.name = "Arial Unicode MS"
+    normal_style.font.size = Pt(11)
+    normal_style.font.color.rgb = ink
+
+    header_alignments = {
+        "center": WD_ALIGN_PARAGRAPH.CENTER,
+        "right": WD_ALIGN_PARAGRAPH.RIGHT,
+        "left": WD_ALIGN_PARAGRAPH.LEFT,
+    }
+
+    def page_break() -> None:
+        doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+
+    def blank_lines(count: int) -> None:
+        for _ in range(count):
+            doc.add_paragraph()
+
+    def add_footnote_rule() -> None:
+        paragraph = doc.add_paragraph()
+        # The rule spans only the left third of the text column, like the
+        # printed footnote separator on the page.
+        paragraph.paragraph_format.right_indent = Inches(4.6)
+        properties = paragraph._p.get_or_add_pPr()
+        borders = OxmlElement("w:pBdr")
+        bottom = OxmlElement("w:bottom")
+        bottom.set(qn("w:val"), "single")
+        bottom.set(qn("w:sz"), "6")
+        bottom.set(qn("w:space"), "1")
+        bottom.set(qn("w:color"), "464836")
+        borders.append(bottom)
+        properties.append(borders)
+
+    def add_plain_lines(text: str) -> None:
+        for line in text.splitlines():
+            if line.strip():
+                doc.add_paragraph(line)
+            else:
+                doc.add_paragraph()
+
+    def add_empty_notice(message: str) -> None:
+        paragraph = doc.add_paragraph()
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        run = paragraph.add_run(message)
+        run.italic = True
+        run.font.color.rgb = muted
+
+    pages = _as_documents(documents)
+    for page_index, document in enumerate(pages):
+        if page_index:
+            page_break()
+        blocks = _ordered_blocks(document)
+        flow_blocks = [
+            block for block in blocks if _block_kind(block) != "footnote"
+        ]
+        footnotes = [
+            block for block in blocks if _block_kind(block) == "footnote"
+        ]
+
+        if not flow_blocks and not footnotes:
+            plain_text = layout_to_plain_text(document).strip()
+            if plain_text:
+                add_plain_lines(plain_text)
+            else:
+                add_empty_notice("No reconstructed text is available.")
+            continue
+
+        previous_block: object = None
+        for block in flow_blocks:
+            blank_lines(_gap_blank_lines(previous_block, block))
+            previous_block = block
+            kind = _block_kind(block)
+            text = str(_block_value(block, "text", "") or "")
+            label = str(_block_value(block, "label", "") or "")
+            role = str(_block_value(block, "role", "") or "").strip().lower()
+            style = str(_block_value(block, "style", "") or "").strip().lower()
+
+            if kind == "page_header":
+                paragraph = doc.add_paragraph()
+                if role == "running_header":
+                    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                    run = paragraph.add_run(text)
+                    run.font.small_caps = True
+                    run.font.size = Pt(9)
+                    run.font.color.rgb = muted
+                else:
+                    if role in {"title", "chapter"}:
+                        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                    else:
+                        paragraph.alignment = header_alignments.get(
+                            style, WD_ALIGN_PARAGRAPH.LEFT
+                        )
+                    run = paragraph.add_run(text)
+                    run.bold = True
+                    run.font.size = (
+                        Pt(13.5) if role in {"title", "chapter"} else Pt(12)
+                    )
+                    run.font.color.rgb = brand
+            elif kind == "page_number":
+                paragraph = doc.add_paragraph()
+                paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                run = paragraph.add_run(text)
+                run.font.size = Pt(8.5)
+                run.font.color.rgb = muted
+            elif kind == "special_passage":
+                lines = text.split("\n")
+                for line_index, line in enumerate(lines):
+                    paragraph = doc.add_paragraph()
+                    paragraph.paragraph_format.left_indent = Inches(0.5)
+                    if line_index < len(lines) - 1:
+                        paragraph.paragraph_format.space_after = Pt(0)
+                    if line_index == 0 and label:
+                        label_run = paragraph.add_run(f"{label}  ")
+                        label_run.bold = True
+                    run = paragraph.add_run(line)
+                    run.italic = True
+            elif kind == "overlay_fragment":
+                paragraph = doc.add_paragraph()
+                lead = "Reconstructed fragment — review needed"
+                if label:
+                    lead += f" ({label})"
+                lead_run = paragraph.add_run(lead)
+                lead_run.bold = True
+                lead_run.font.highlight_color = WD_COLOR_INDEX.YELLOW
+                lead_run.add_break(WD_BREAK.LINE)
+                run = paragraph.add_run(text)
+                run.font.highlight_color = WD_COLOR_INDEX.YELLOW
+            else:
+                paragraph = doc.add_paragraph(text)
+                paragraph.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+                if style == "first-line-indent:yes":
+                    paragraph.paragraph_format.first_line_indent = Inches(0.25)
+
+        if footnotes:
+            if previous_block is not None:
+                blank_lines(_gap_blank_lines(previous_block, footnotes[0]))
+            add_footnote_rule()
+        for block in footnotes:
+            marker = str(_block_value(block, "label", "") or "")
+            text = str(_block_value(block, "text", "") or "")
+            paragraph = doc.add_paragraph()
+            paragraph.paragraph_format.left_indent = Pt(12)
+            paragraph.paragraph_format.first_line_indent = Pt(-12)
+            if marker:
+                marker_run = paragraph.add_run(marker)
+                marker_run.font.superscript = True
+                marker_run.font.size = Pt(9)
+                marker_run.font.color.rgb = muted
+                spacer_run = paragraph.add_run(" ")
+                spacer_run.font.size = Pt(9)
+            run = paragraph.add_run(text)
+            run.font.size = Pt(9)
+            run.font.color.rgb = muted
+
+    if not pages:
+        add_empty_notice("No reconstructed pages are available.")
+
+    output = io.BytesIO()
+    doc.save(output)
+    return output.getvalue()
+
+
 # Clear aliases for callers that prefer artifact-oriented naming.
 structured_html_bytes = formatted_html_bytes
 structured_markdown_bytes = clean_markdown_bytes
@@ -480,6 +710,7 @@ structured_pdf_bytes = formatted_pdf_bytes
 facsimile_html_bytes = formatted_html_bytes
 markdown_bytes = clean_markdown_bytes
 facsimile_pdf_bytes = formatted_pdf_bytes
+structured_docx_bytes = structured_word_bytes
 
 
 __all__ = [

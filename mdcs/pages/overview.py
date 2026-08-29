@@ -6,6 +6,7 @@ import os
 
 import streamlit as st
 
+from mdcs.background_reading import background_read_status
 from mdcs.core import ProjectStore, runtime_diagnostics
 from mdcs.ui import page_header, quality_display, status_label
 from mdcs.vlm import vlm_diagnostics
@@ -16,27 +17,51 @@ def render(store: ProjectStore) -> None:
         "Overview",
         "A simple view of your manuscript project and what to do next.",
     )
-    pages = store.pages()
-    processed = [
-        page for page in pages if page.get("status") in {"ocr_complete", "reviewed"}
-    ]
-    source_checked = [
-        page for page in pages if store.is_page_source_checked(page["id"])
-    ]
-    quality_values = [
-        float(page["ocr_confidence"])
-        for page in processed
-        if isinstance(page.get("ocr_confidence"), (int, float))
-    ]
-    average_quality = (
-        sum(quality_values) / len(quality_values) if quality_values else None
+    # While a detached reading run is writing pages, the metrics and the
+    # per-page table refresh themselves; a static render would freeze at
+    # whatever the counts were when the page was opened.
+    background = background_read_status(store.root)
+    refresh_every = (
+        "10s" if background and background.get("running") else None
     )
 
-    metrics = st.columns(4)
-    metrics[0].metric("Pages Imported", len(pages))
-    metrics[1].metric("Pages Processed", len(processed))
-    metrics[2].metric("Pages Source-Checked", len(source_checked))
-    metrics[3].metric("Average Text Quality", quality_display(average_quality))
+    @st.fragment(run_every=refresh_every)
+    def project_metrics() -> None:
+        pages = store.pages()
+        processed = [
+            page
+            for page in pages
+            if page.get("status") in {"ocr_complete", "reviewed"}
+        ]
+        source_checked = [
+            page for page in pages if store.is_page_source_checked(page["id"])
+        ]
+        quality_values = [
+            float(page["ocr_confidence"])
+            for page in processed
+            if isinstance(page.get("ocr_confidence"), (int, float))
+        ]
+        average_quality = (
+            sum(quality_values) / len(quality_values)
+            if quality_values
+            else None
+        )
+
+        metrics = st.columns(4)
+        metrics[0].metric("Pages Imported", len(pages))
+        metrics[1].metric("Pages Processed", len(processed))
+        metrics[2].metric("Pages Source-Checked", len(source_checked))
+        metrics[3].metric(
+            "Average Text Quality", quality_display(average_quality)
+        )
+        current = background_read_status(store.root)
+        if current and current.get("running"):
+            st.caption(
+                "A background reading run is active — these numbers "
+                "update automatically."
+            )
+
+    project_metrics()
 
     st.markdown("### Your workflow")
     step_columns = st.columns(4)
@@ -138,42 +163,47 @@ def render(store: ProjectStore) -> None:
             unsafe_allow_html=True,
         )
 
-    if not pages:
+    if not store.pages():
         st.info("Begin with 3–5 sample pages on the Import & Review page.")
         return
 
-    st.markdown("### Page progress")
-    rows = "".join(
-        "<tr>"
-        f"<td>{int(page['order'])}</td>"
-        f"<td>{html.escape(page['original_name'])}</td>"
-        f"<td>{html.escape(status_label(page))}</td>"
-        f"<td>{html.escape(quality_display(page.get('ocr_confidence')))}</td>"
-        "</tr>"
-        for page in pages
-    )
-    st.html(
-        f"""
-        <style>
-          .mdcs-progress-table {{
-            border-collapse:separate;border-spacing:0;width:100%;
-            border:1px solid var(--mdcs-border);border-radius:.8rem;
-            overflow:hidden;background:var(--mdcs-surface);
-          }}
-          .mdcs-progress-table th,.mdcs-progress-table td {{
-            padding:.7rem .8rem;text-align:left;
-            border-bottom:1px solid var(--mdcs-border);
-            color:var(--mdcs-text);
-          }}
-          .mdcs-progress-table th {{
-            color:var(--mdcs-muted);font-size:.82rem;font-weight:700;
-            background:var(--mdcs-surface-alt);
-          }}
-          .mdcs-progress-table tr:last-child td {{border-bottom:0;}}
-        </style>
-        <table class="mdcs-progress-table">
-          <thead><tr><th>Page</th><th>Image</th><th>Progress</th><th>Text quality</th></tr></thead>
-          <tbody>{rows}</tbody>
-        </table>
-        """
-    )
+    @st.fragment(run_every=refresh_every)
+    def page_progress_table() -> None:
+        pages = store.pages()
+        st.markdown("### Page progress")
+        rows = "".join(
+            "<tr>"
+            f"<td>{int(page['order'])}</td>"
+            f"<td>{html.escape(page['original_name'])}</td>"
+            f"<td>{html.escape(status_label(page))}</td>"
+            f"<td>{html.escape(quality_display(page.get('ocr_confidence')))}</td>"
+            "</tr>"
+            for page in pages
+        )
+        st.html(
+            f"""
+            <style>
+              .mdcs-progress-table {{
+                border-collapse:separate;border-spacing:0;width:100%;
+                border:1px solid var(--mdcs-border);border-radius:.8rem;
+                overflow:hidden;background:var(--mdcs-surface);
+              }}
+              .mdcs-progress-table th,.mdcs-progress-table td {{
+                padding:.7rem .8rem;text-align:left;
+                border-bottom:1px solid var(--mdcs-border);
+                color:var(--mdcs-text);
+              }}
+              .mdcs-progress-table th {{
+                color:var(--mdcs-muted);font-size:.82rem;font-weight:700;
+                background:var(--mdcs-surface-alt);
+              }}
+              .mdcs-progress-table tr:last-child td {{border-bottom:0;}}
+            </style>
+            <table class="mdcs-progress-table">
+              <thead><tr><th>Page</th><th>Image</th><th>Progress</th><th>Text quality</th></tr></thead>
+              <tbody>{rows}</tbody>
+            </table>
+            """
+        )
+
+    page_progress_table()

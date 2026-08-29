@@ -1,9 +1,49 @@
 from __future__ import annotations
 
+import base64
+from functools import lru_cache
+from pathlib import Path
+
 import streamlit as st
 
 
 BRAND = "#464836"
+_BRANDING = Path(__file__).resolve().parent.parent / "assets" / "branding"
+# The sidebar keeps the brand colour in both appearances, so the logotype mark
+# is drawn once as a CSS data URI. Streamlit sanitizes inline SVG out of
+# markdown, and a background image also keeps the mark out of the text layer
+# and out of copied page text.
+BRAND_MARK = (
+    "data:image/svg+xml,"
+    "%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'"
+    " fill='none' stroke='{stroke}' stroke-width='1.7'"
+    " stroke-linecap='round' stroke-linejoin='round'%3E"
+    "%3Cpath d='M12 6.6C10 5.2 7.7 4.5 5.4 4.5H4v13.1h1.4c2.3 0 4.6.7 6.6 2.1'/%3E"
+    "%3Cpath d='M12 6.6c2-1.4 4.3-2.1 6.6-2.1H20v13.1h-1.4c-2.3 0-4.6.7-6.6 2.1'/%3E"
+    "%3Cpath d='M12 6.6v13.1'/%3E"
+    "%3C/svg%3E"
+)
+# A wide serif reads as a scholarly imprint and needs no bundled font file.
+BRAND_SERIF = (
+    "'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', "
+    "Georgia, 'Times New Roman', serif"
+)
+
+
+@lru_cache(maxsize=1)
+def brand_logo_uri() -> str | None:
+    """The seal-and-scroll logo ships in assets/branding as the master SVG.
+
+    It is embedded as a data URI for the same reason the landing images are:
+    Streamlit only serves files it knows about. When the asset is missing the
+    caller falls back to the legacy book mark, so a partial checkout still
+    renders a branded sidebar.
+    """
+    try:
+        payload = (_BRANDING / "mdcs_logo.svg").read_bytes()
+    except OSError:
+        return None
+    return "data:image/svg+xml;base64," + base64.b64encode(payload).decode()
 
 
 def apply_theme(dark_mode: bool) -> None:
@@ -19,7 +59,19 @@ def apply_theme(dark_mode: bool) -> None:
             "success": "#86B896",
             "warning": "#D5B16D",
             "danger": "#DF8B84",
+            "info": "#8FB6D9",
             "shadow": "rgba(0,0,0,.22)",
+            "scheme": "dark",
+            # Alert surfaces are tinted from the status colours so the body
+            # text can stay --mdcs-text in both appearances.
+            "success_tint": "rgba(134,184,150,.14)",
+            "warning_tint": "rgba(213,177,109,.14)",
+            "danger_tint": "rgba(223,139,132,.14)",
+            "info_tint": "rgba(143,182,217,.13)",
+            "success_edge": "rgba(134,184,150,.45)",
+            "warning_edge": "rgba(213,177,109,.45)",
+            "danger_edge": "rgba(223,139,132,.45)",
+            "info_edge": "rgba(143,182,217,.42)",
         }
     else:
         colors = {
@@ -27,14 +79,33 @@ def apply_theme(dark_mode: bool) -> None:
             "surface": "#FFFFFF",
             "surface_alt": "#ECEDE7",
             "text": "#20221E",
-            "muted": "#696D64",
+            # 4.5:1 on every light surface, including the tinted alt panels.
+            "muted": "#5F6359",
             "border": "#D8DAD2",
             "input": "#FFFFFF",
             "success": "#2E6A45",
             "warning": "#916A24",
             "danger": "#9B3D36",
+            "info": "#2F5D80",
             "shadow": "rgba(34,37,31,.08)",
+            "scheme": "light",
+            "success_tint": "rgba(46,106,69,.09)",
+            "warning_tint": "rgba(145,106,36,.10)",
+            "danger_tint": "rgba(155,61,54,.09)",
+            "info_tint": "rgba(47,93,128,.08)",
+            "success_edge": "rgba(46,106,69,.38)",
+            "warning_edge": "rgba(145,106,36,.40)",
+            "danger_edge": "rgba(155,61,54,.38)",
+            "info_edge": "rgba(47,93,128,.36)",
         }
+
+    logo = brand_logo_uri()
+    brand_mark = logo or BRAND_MARK.format(stroke=BRAND.replace("#", "%23"))
+    # The seal logo carries its own dark tile, so it fills the mark span
+    # edge to edge; the legacy book glyph still needs its cream backing.
+    mark_background = "transparent" if logo else "#F7F7F2"
+    mark_size = "100% 100%" if logo else "1.45rem 1.45rem"
+    brand_serif = BRAND_SERIF
 
     st.markdown(
         f"""
@@ -51,14 +122,86 @@ def apply_theme(dark_mode: bool) -> None:
           --mdcs-success: {colors["success"]};
           --mdcs-warning: {colors["warning"]};
           --mdcs-danger: {colors["danger"]};
+          --mdcs-info: {colors["info"]};
           --mdcs-shadow: {colors["shadow"]};
+          /* Native scrollbars, form widgets, and popups follow the in-app
+             appearance toggle instead of the operating-system preference. */
+          color-scheme: {colors["scheme"]};
         }}
 
         html, body, [data-testid="stAppViewContainer"], .stApp {{
           background: var(--mdcs-page);
           color: var(--mdcs-text);
         }}
-        [data-testid="stHeader"] {{ background: transparent; }}
+        /* Streamlit's own chrome (header buttons, the arrow that reopens a
+           collapsed sidebar, menus) is themed by Streamlit from the browser
+           preference, not by this toggle. Restate its colours from the MDCS
+           tokens so switching appearance can never strand a light icon on a
+           light page or a dark icon on a dark page. */
+        /* The header is invisible and lets clicks pass straight through, so
+           scrolled content underneath it stays visible and interactive. Its
+           own controls (toolbar, sidebar arrow) still receive the pointer. */
+        [data-testid="stHeader"] {{
+          background: transparent;
+          backdrop-filter: none;
+          -webkit-backdrop-filter: none;
+          pointer-events: none;
+        }}
+        [data-testid="stHeader"] * {{
+          pointer-events: auto;
+        }}
+        [data-testid="stHeader"] button,
+        [data-testid="stHeader"] button *,
+        [data-testid="stMainMenu"] button,
+        [data-testid="stMainMenu"] button *,
+        [data-testid="stExpandSidebarButton"],
+        [data-testid="stExpandSidebarButton"] * {{
+          color: var(--mdcs-text) !important;
+          fill: var(--mdcs-text) !important;
+        }}
+        [data-testid="stHeader"] button,
+        [data-testid="stExpandSidebarButton"] {{
+          border-radius: .5rem;
+        }}
+        [data-testid="stHeader"] button:hover,
+        [data-testid="stExpandSidebarButton"]:hover {{
+          background: var(--mdcs-surface-alt) !important;
+        }}
+        /* The development status widget ("File change. Rerun") and its
+           material icon also keep Streamlit's browser-preference colours. */
+        [data-testid="stHeader"] [data-testid="stStatusWidget"],
+        [data-testid="stHeader"] [data-testid="stStatusWidget"] label,
+        [data-testid="stHeader"] [data-testid="stStatusWidget"] * {{
+          color: var(--mdcs-muted) !important;
+          fill: var(--mdcs-muted) !important;
+        }}
+        [data-testid="stHeader"] [data-testid="stIconMaterial"] {{
+          color: var(--mdcs-muted) !important;
+        }}
+        /* The top-right toolbar (status widget and the ⋮ menu) stays invisible
+           until the pointer reaches it, so the workspace keeps a clear view.
+           focus-within keeps it visible while the menu is open or focused. */
+        [data-testid="stToolbar"] {{
+          opacity: 0;
+          transition: opacity .18s ease;
+        }}
+        [data-testid="stToolbar"]:hover,
+        [data-testid="stToolbar"]:focus-within {{
+          opacity: 1;
+        }}
+        /* The collapse control inside the sidebar always sits on the brand
+           panel, which stays dark in both appearances. */
+        [data-testid="stSidebarCollapseButton"],
+        [data-testid="stSidebarCollapseButton"] * {{
+          color: #F7F7F2 !important;
+          fill: #F7F7F2 !important;
+        }}
+        [data-testid="stSidebarCollapseButton"] button {{
+          border-radius: .5rem;
+        }}
+        [data-testid="stSidebarCollapseButton"] button:hover {{
+          background: rgba(255,255,255,.14) !important;
+        }}
         [data-testid="stMainBlockContainer"] {{
           max-width: 1760px;
           padding-top: 2.4rem;
@@ -88,19 +231,49 @@ def apply_theme(dark_mode: bool) -> None:
           background: rgba(255,255,255,.18);
           font-weight: 700;
         }}
-        .mdcs-logo {{
-          border: 1px solid rgba(255,255,255,.25);
-          border-radius: .8rem;
-          padding: .85rem .9rem;
-          margin: .25rem 0 1.15rem;
+        /* Unselected navigation dots were nearly invisible on the brand
+           panel. BaseWeb draws the radio ring as a background-filled circle
+           (outer div = ring, inner div = hole), so lift the unchecked ring;
+           the checked dot already renders bright. */
+        [data-testid="stSidebar"] [data-testid="stRadio"] div[role="radiogroup"]
+        label:not(:has(input:checked)) > div > div > div:first-child {{
+          background: rgba(255,255,255,.5) !important;
         }}
-        .mdcs-logo strong {{
-          display:block; font-size:1.35rem; letter-spacing:.06em;
-          color:#F7F7F2 !important;
+        /* Sidebar logotype: mark, wordmark, and descriptor as one lockup. */
+        .mdcs-brand {{
+          display:flex; align-items:center; gap:.7rem;
+          padding:.15rem 0 1rem;
+          margin:.1rem 0 1rem;
+          border-bottom:1px solid rgba(255,255,255,.16);
         }}
-        .mdcs-logo span {{
-          opacity:.78; font-size:.8rem; line-height:1.3;
-          color:#F7F7F2 !important;
+        .mdcs-brand__mark {{
+          flex:0 0 auto;
+          display:block;
+          width:2.3rem; height:2.3rem;
+          border-radius:.65rem;
+          background-color:{mark_background};
+          background-image:url("{brand_mark}");
+          background-repeat:no-repeat;
+          background-position:center;
+          background-size:{mark_size};
+          box-shadow:0 2px 8px rgba(0,0,0,.18);
+        }}
+        .mdcs-brand__type {{ min-width:0; }}
+        .mdcs-brand__type strong {{
+          display:block;
+          font-family:{brand_serif};
+          font-size:1.62rem; line-height:1;
+          font-weight:600; letter-spacing:.13em;
+          color:#F9F9F4 !important;
+        }}
+        .mdcs-brand__type em {{
+          display:block;
+          margin-top:.3rem;
+          font-style:normal;
+          font-size:.62rem; font-weight:700;
+          letter-spacing:.11em; text-transform:uppercase;
+          line-height:1.42;
+          color:rgba(247,247,242,.72) !important;
         }}
 
         h1, h2, h3, p, label, li, [data-testid="stMarkdownContainer"] {{
@@ -201,6 +374,40 @@ def apply_theme(dark_mode: bool) -> None:
         [data-baseweb="menu"],
         [role="listbox"] {{
           background:var(--mdcs-surface) !important;
+          color:var(--mdcs-text) !important;
+        }}
+        /* The selectbox options open in a react-aria popover portalled to the
+           page body, so Streamlit styles it from the browser theme, not the
+           in-app appearance toggle. Restate the card colours here or the open
+           dropdown keeps a stock white outline over the dark workspace. */
+        .react-aria-Popover,
+        [data-testid="stSelectboxVirtualDropdown"] {{
+          background:var(--mdcs-surface) !important;
+          color:var(--mdcs-text) !important;
+          border:1px solid var(--mdcs-border) !important;
+          border-radius:.6rem;
+          box-shadow:0 14px 34px var(--mdcs-shadow) !important;
+          overflow:hidden;
+        }}
+        [data-testid="stSelectboxVirtualDropdown"] [role="option"] {{
+          background:var(--mdcs-surface) !important;
+          color:var(--mdcs-text) !important;
+        }}
+        /* Option labels are markdown <p> elements, and the sidebar's
+           white-text rule targets <p> directly, beating the option colour
+           above (set only by inheritance). Restate the token on the
+           descendants or light mode shows white-on-white options. */
+        [data-testid="stSelectboxVirtualDropdown"] [role="option"] *,
+        .react-aria-Popover [role="option"] * {{
+          color:var(--mdcs-text) !important;
+        }}
+        [data-testid="stSelectboxVirtualDropdown"] [role="option"]:hover,
+        [data-testid="stSelectboxVirtualDropdown"] [role="option"][data-hovered],
+        [data-testid="stSelectboxVirtualDropdown"] [role="option"][data-focused],
+        [data-testid="stSelectboxVirtualDropdown"] [role="option"][data-focus-visible],
+        [data-testid="stSelectboxVirtualDropdown"] [role="option"][data-selected],
+        [data-testid="stSelectboxVirtualDropdown"] [role="option"][aria-selected="true"] {{
+          background:var(--mdcs-surface-alt) !important;
           color:var(--mdcs-text) !important;
         }}
         textarea, input {{
@@ -380,7 +587,42 @@ def apply_theme(dark_mode: bool) -> None:
           color:var(--mdcs-text) !important;
           fill:var(--mdcs-text) !important;
         }}
+        /* Streamlit paints alert backgrounds from its own theme, while the
+           body text above takes the MDCS text colour. When the two systems
+           disagree (OS-dark browser, light appearance here, or the reverse)
+           that pairing measured as low as 2.6:1. Restate both halves from
+           the same tokens: tinted status surface, ordinary page text. */
         [data-testid="stAlert"] {{ border-radius:.7rem; }}
+        [data-testid="stAlertContainer"] {{
+          border-radius:.7rem;
+          border:1px solid var(--mdcs-border);
+          background:var(--mdcs-surface-alt);
+        }}
+        [data-testid="stAlertContainer"] p,
+        [data-testid="stAlertContainer"] li,
+        [data-testid="stAlertContainer"] [data-testid="stMarkdownContainer"] {{
+          color: var(--mdcs-text) !important;
+        }}
+        [data-testid="stAlertContainer"]:has([data-testid="stAlertContentInfo"]) {{
+          background: {colors["info_tint"]};
+          border-color: {colors["info_edge"]};
+        }}
+        [data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]) {{
+          background: {colors["success_tint"]};
+          border-color: {colors["success_edge"]};
+        }}
+        [data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]) {{
+          background: {colors["warning_tint"]};
+          border-color: {colors["warning_edge"]};
+        }}
+        [data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"]) {{
+          background: {colors["danger_tint"]};
+          border-color: {colors["danger_edge"]};
+        }}
+        [data-testid="stAlertContentInfo"] svg {{ fill: var(--mdcs-info) !important; }}
+        [data-testid="stAlertContentSuccess"] svg {{ fill: var(--mdcs-success) !important; }}
+        [data-testid="stAlertContentWarning"] svg {{ fill: var(--mdcs-warning) !important; }}
+        [data-testid="stAlertContentError"] svg {{ fill: var(--mdcs-danger) !important; }}
         [data-testid="stButton"] button[kind="primary"],
         [data-testid="stDownloadButton"] button[kind="primary"] {{
           background:{BRAND};
@@ -419,6 +661,59 @@ def apply_theme(dark_mode: bool) -> None:
         [data-testid="stDownloadButton"] button:disabled * {{
           color:var(--mdcs-muted) !important;
         }}
+        /* Sidebar controls sit on the brand panel, so they use a translucent
+           outline instead of the light page surface. */
+        [data-testid="stSidebar"] [data-testid="stButton"] button:not(:disabled),
+        [data-testid="stSidebar"] [data-testid="stPopover"] button:not(:disabled) {{
+          background:rgba(255,255,255,.09) !important;
+          border:1px solid rgba(255,255,255,.30) !important;
+          color:#F7F7F2 !important;
+          font-weight:650;
+        }}
+        [data-testid="stSidebar"] [data-testid="stButton"] button:not(:disabled) *,
+        [data-testid="stSidebar"] [data-testid="stPopover"] button:not(:disabled) * {{
+          color:#F7F7F2 !important;
+          fill:#F7F7F2 !important;
+        }}
+        [data-testid="stSidebar"] [data-testid="stButton"] button:not(:disabled):hover,
+        [data-testid="stSidebar"] [data-testid="stPopover"] button:not(:disabled):hover {{
+          background:rgba(255,255,255,.19) !important;
+          border-color:rgba(255,255,255,.48) !important;
+        }}
+        [data-testid="stSidebar"] .st-key-delete_batch_trigger
+        button:not(:disabled) {{
+          background:transparent !important;
+          border-color:rgba(255,255,255,.24) !important;
+        }}
+        [data-testid="stSidebar"] .st-key-delete_batch_trigger
+        button:not(:disabled):hover {{
+          background:rgba(155,61,54,.42) !important;
+          border-color:rgba(255,214,210,.60) !important;
+        }}
+        /* A popover opened from a sidebar widget is portalled to the page
+           body, where it keeps the sidebar's brand background but the main
+           dark text colour. Restyle it as a normal page-surface card so the
+           confirmation stays readable. */
+        [data-testid="stPopoverBody"] {{
+          background:var(--mdcs-surface) !important;
+          border:1px solid var(--mdcs-border) !important;
+          border-radius:.85rem;
+          box-shadow:0 18px 44px var(--mdcs-shadow);
+          width:min(23rem, 92vw) !important;
+          max-width:min(23rem, 92vw) !important;
+        }}
+        /* The delete confirmation opens over the page, not the sidebar. */
+        .st-key-delete_batch_confirm button:not(:disabled) {{
+          background:var(--mdcs-danger) !important;
+          border-color:var(--mdcs-danger) !important;
+        }}
+        .st-key-delete_batch_confirm button:not(:disabled) * {{
+          color:#FFFFFF !important;
+        }}
+        .mdcs-danger-note {{
+          color:var(--mdcs-danger) !important;
+          font-size:.8rem; font-weight:700; margin:0 0 .35rem;
+        }}
         [data-testid="stDataFrame"], [data-testid="stTable"] {{
           border:1px solid var(--mdcs-border);
           border-radius:.8rem; overflow:hidden;
@@ -439,6 +734,43 @@ def apply_theme(dark_mode: bool) -> None:
         }}
         hr {{ border-color:var(--mdcs-border) !important; }}
         small, .stCaption {{ color:var(--mdcs-muted) !important; }}
+
+        /* The appearance switch sits on the always-dark brand panel; give
+           its track states enough presence to read at a glance. */
+        [data-testid="stSidebar"] [data-baseweb="checkbox"] > div:first-child {{
+          background: rgba(255,255,255,.30);
+        }}
+        [data-testid="stSidebar"] [data-baseweb="checkbox"]:has(input:checked)
+        > div:first-child {{
+          background: #A6AC80;
+        }}
+        [data-testid="stTooltipContent"],
+        [data-baseweb="tooltip"] {{
+          background: var(--mdcs-surface) !important;
+          color: var(--mdcs-text) !important;
+          border: 1px solid var(--mdcs-border);
+          box-shadow: 0 10px 28px var(--mdcs-shadow);
+        }}
+        [data-testid="stToast"] {{
+          background: var(--mdcs-surface) !important;
+          color: var(--mdcs-text) !important;
+          border: 1px solid var(--mdcs-border);
+        }}
+        html {{
+          scrollbar-color: var(--mdcs-border) transparent;
+        }}
+        @media (prefers-reduced-motion: no-preference) {{
+          .stApp,
+          [data-testid="stSidebar"],
+          [data-testid="stHeader"],
+          [data-testid="stMetric"],
+          [data-testid="stVerticalBlockBorderWrapper"],
+          [data-testid="stExpander"],
+          .mdcs-step, .mdcs-ready, .mdcs-empty {{
+            transition: background-color .18s ease, color .18s ease,
+                        border-color .18s ease;
+          }}
+        }}
         </style>
         """,
         unsafe_allow_html=True,

@@ -31,7 +31,9 @@ class StreamlitSmokeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.dotenv_patcher = patch.dict(
             os.environ,
-            {"MDCS_LOAD_DOTENV": "0"},
+            # These workspace tests start past the landing pages; the landing
+            # itself is exercised in tests/test_landing.py.
+            {"MDCS_LOAD_DOTENV": "0", "MDCS_SKIP_LANDING": "1"},
         )
         self.dotenv_patcher.start()
 
@@ -71,7 +73,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                         self.assertTrue(
                             any(
                                 warning.value.startswith(
-                                    "Accurate reading is not configured."
+                                    "Accurate reading is not configured"
                                 )
                                 for warning in app.warning
                             )
@@ -153,6 +155,109 @@ class StreamlitSmokeTests(unittest.TestCase):
                 self.assertEqual(
                     [page["id"] for page in store.pages()],
                     [original_page["id"]],
+                )
+
+    def test_batch_deletion_is_confirmed_and_blocked_for_a_single_batch(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as project_directory:
+            store = ProjectStore(project_directory)
+            kept_page = store.add_uploads([("kept.png", sample_png())])[
+                "added"
+            ][0]
+            store.create_batch()
+            doomed_page = store.add_uploads(
+                [("doomed.png", sample_png("black"))]
+            )["added"][0]
+            doomed_raw = store.raw_path(doomed_page["id"])
+
+            with patch.dict(
+                os.environ,
+                {"MDCS_PROJECT_DIR": project_directory},
+            ):
+                app = AppTest.from_file("app.py", default_timeout=30).run()
+                self.assertEqual(list(app.exception), [])
+
+                confirm = next(
+                    button
+                    for button in app.button
+                    if button.label == "Delete this batch"
+                )
+                # The confirmation checkbox must be ticked first.
+                confirm.click()
+                app.run()
+                self.assertEqual(list(app.exception), [])
+                self.assertEqual(len(store.batches()), 2)
+                self.assertTrue(doomed_raw.exists())
+
+                checkbox = next(
+                    box
+                    for box in app.checkbox
+                    if box.label == "I want to delete Batch 2"
+                )
+                checkbox.set_value(True)
+                app.run()
+                next(
+                    button
+                    for button in app.button
+                    if button.label == "Delete this batch"
+                ).click()
+                app.run()
+
+                self.assertEqual(list(app.exception), [])
+                self.assertEqual(
+                    [batch["id"] for batch in store.batches()],
+                    ["batch-0001"],
+                )
+                self.assertEqual(store.active_batch_id(), "batch-0001")
+                self.assertEqual(
+                    [page["id"] for page in store.pages()],
+                    [kept_page["id"]],
+                )
+                self.assertFalse(doomed_raw.exists())
+                self.assertTrue(
+                    any(
+                        "Batch 2 was deleted" in message.value
+                        for message in app.sidebar.success
+                    )
+                )
+                recovered = list(store.deleted_batches_dir.glob("batch-0002-*"))
+                self.assertEqual(len(recovered), 1)
+                self.assertTrue(
+                    (recovered[0] / "deleted_batch.json").exists()
+                )
+
+                # The last remaining batch survives a delete attempt. The
+                # sidebar control is disabled in the browser, so this asserts
+                # the store-level guard and its recoverable in-app error.
+                next(
+                    box
+                    for box in app.checkbox
+                    if box.label == "I want to delete Batch 1"
+                ).set_value(True)
+                app.run()
+                next(
+                    button
+                    for button in app.button
+                    if button.label == "Delete this batch"
+                ).click()
+                app.run()
+
+                self.assertEqual(list(app.exception), [])
+                self.assertEqual(
+                    [batch["id"] for batch in store.batches()],
+                    ["batch-0001"],
+                )
+                self.assertEqual(
+                    [page["id"] for page in store.pages()],
+                    [kept_page["id"]],
+                )
+                self.assertTrue(store.raw_path(kept_page["id"]).exists())
+                self.assertTrue(
+                    any(
+                        "only batch" in message.value
+                        for message in app.sidebar.error
+                    )
                 )
 
     def test_page_removal_is_confirmed_recoverable_and_restorable(self) -> None:
@@ -325,11 +430,71 @@ class StreamlitSmokeTests(unittest.TestCase):
                             warning.value.startswith("1")
                             and (
                                 "do not yet have text" in warning.value
-                                or "have no text" in warning.value
+                                or "have no reading yet" in warning.value
                             )
                             for warning in app.warning
                         )
                     )
+
+    def test_export_warns_when_printed_page_numbers_break_the_order(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as project_directory:
+            store = ProjectStore(project_directory)
+            pages = store.add_uploads(
+                [
+                    ("second.png", sample_png()),
+                    ("first.png", sample_png("gray")),
+                ]
+            )["added"]
+            for page, printed_number, words in zip(
+                pages, ("2", "1"), ("Later text.", "Earlier text.")
+            ):
+                store.save_ocr(
+                    page["id"],
+                    OCRResult(words, 90.0, 2, []),
+                    {"language": "eng"},
+                )
+                store.save_layout_extraction(
+                    LayoutDocument(
+                        page_id=page["id"],
+                        source_sha256=page["sha256"],
+                        extraction_id=f"reading-{printed_number}",
+                        provider="openai",
+                        model="gpt-test",
+                        created_at="2026-07-27T00:00:00+00:00",
+                        blocks=[
+                            LayoutBlock(
+                                id="page-number-0001",
+                                kind="page_number",
+                                order=0,
+                                text=printed_number,
+                            ),
+                            LayoutBlock(
+                                id="body-paragraph-0001",
+                                kind="body_paragraph",
+                                order=1,
+                                text=words,
+                            ),
+                        ],
+                    )
+                )
+
+            with patch.dict(
+                os.environ,
+                {"MDCS_PROJECT_DIR": project_directory},
+            ):
+                app = AppTest.from_file("app.py", default_timeout=30).run()
+                app.sidebar.radio[0].set_value("Export")
+                app.run()
+                self.assertEqual(list(app.exception), [])
+                self.assertTrue(
+                    any(
+                        "printed page numbers that break the current batch "
+                        "order" in warning.value
+                        for warning in app.warning
+                    )
+                )
 
     def test_invalid_layout_is_reported_without_a_redacted_app_crash(self) -> None:
         with tempfile.TemporaryDirectory() as project_directory:
@@ -476,7 +641,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                     return_value={"ready": True},
                 ),
                 patch(
-                    "mdcs.pages.import_review.run_tesseract_ocr",
+                    "mdcs.reading.run_tesseract_ocr",
                     return_value=OCRResult("Fresh extracted text", 92.0, 3, []),
                 ),
             ):
@@ -668,8 +833,9 @@ class StreamlitSmokeTests(unittest.TestCase):
                 app.run()
                 self.assertEqual(list(app.exception), [])
 
+                # The three source renderings share one dropdown.
                 source_view = next(
-                    radio for radio in app.radio if radio.label == "Source view"
+                    box for box in app.selectbox if box.label == "Image view"
                 )
                 self.assertEqual(
                     tuple(source_view.options),
@@ -679,6 +845,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                         "High contrast",
                     ),
                 )
+                self.assertEqual(source_view.value, "Original photo")
                 document_view = next(
                     radio for radio in app.radio if radio.label == "Document view"
                 )
@@ -734,16 +901,15 @@ class StreamlitSmokeTests(unittest.TestCase):
                     )
                 )
 
-                source_view = next(
-                    radio for radio in app.radio if radio.label == "Source view"
-                )
-                source_view.set_value("High contrast")
+                next(
+                    box for box in app.selectbox if box.label == "Image view"
+                ).set_value("High contrast")
                 app.run()
                 self.assertEqual(
                     next(
-                        radio
-                        for radio in app.radio
-                        if radio.label == "Source view"
+                        box
+                        for box in app.selectbox
+                        if box.label == "Image view"
                     ).value,
                     "High contrast",
                 )
@@ -807,16 +973,14 @@ class StreamlitSmokeTests(unittest.TestCase):
                 app.run()
 
                 self.assertEqual(list(app.exception), [])
-                self.assertIn(
-                    "Technical page notes (2)",
-                    {expander.label for expander in app.expander},
-                )
+                caption_values = [caption.value for caption in app.caption]
                 self.assertTrue(
                     any(
-                        caption.value == "1. A layout observation."
-                        for caption in app.caption
+                        "Technical page notes (2)" in value
+                        for value in caption_values
                     )
                 )
+                self.assertIn("1. A layout observation.", caption_values)
                 self.assertFalse(
                     any(
                         "A layout observation." in info.value
@@ -915,7 +1079,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                     "Close-up Ɔ reading",
                 )
 
-    def test_primary_ai_button_uses_verified_full_detail_reading(self) -> None:
+    def test_primary_ai_button_uses_full_detail_reading(self) -> None:
         with tempfile.TemporaryDirectory() as project_directory:
             store = ProjectStore(project_directory)
             page = store.add_uploads([("page-1.png", sample_png())])["added"][0]
@@ -958,11 +1122,11 @@ class StreamlitSmokeTests(unittest.TestCase):
                     },
                 ),
                 patch(
-                    "mdcs.pages.import_review.run_tesseract_ocr",
+                    "mdcs.reading.run_tesseract_ocr",
                     return_value=OCRResult("local baseline", 82.0, 2, []),
                 ),
                 patch(
-                    "mdcs.pages.import_review.process_manuscript_vlm",
+                    "mdcs.reading.process_manuscript_vlm",
                     return_value=online_result,
                 ) as online_call,
             ):
@@ -991,8 +1155,14 @@ class StreamlitSmokeTests(unittest.TestCase):
                 online_call.assert_called_once()
                 call = online_call.call_args.kwargs
                 self.assertTrue(call["high_accuracy"])
-                self.assertTrue(call["verify_crops"])
-                self.assertIsNone(call["max_long_edge"])
+                # Close-up crop verification is intentionally off: whole
+                # pages are auto-straightened and read in one piece.
+                self.assertFalse(call["verify_crops"])
+                # Payloads are capped so oversized photographs cannot fail
+                # whole batches with request errors (EL-046); the AI service
+                # normalizes to ~1 MP on its side anyway.
+                self.assertEqual(call["max_long_edge"], 2000)
+                self.assertEqual(call["timeout_seconds"], 300.0)
                 saved = store.load_layout_extraction(page["id"])
                 self.assertIsNotNone(saved)
                 self.assertEqual(saved.provider, "openai")
@@ -1027,11 +1197,11 @@ class StreamlitSmokeTests(unittest.TestCase):
                     },
                 ),
                 patch(
-                    "mdcs.pages.import_review.run_tesseract_ocr",
+                    "mdcs.reading.run_tesseract_ocr",
                     return_value=OCRResult("safe local words", 81.0, 3, []),
                 ),
                 patch(
-                    "mdcs.pages.import_review.process_manuscript_vlm",
+                    "mdcs.reading.process_manuscript_vlm",
                     side_effect=VLMRequestError("temporary online problem"),
                 ),
             ):
@@ -1086,11 +1256,11 @@ class StreamlitSmokeTests(unittest.TestCase):
                     },
                 ),
                 patch(
-                    "mdcs.pages.import_review.run_tesseract_ocr",
+                    "mdcs.reading.run_tesseract_ocr",
                     return_value=OCRResult("rough local words", 78.0, 3, []),
                 ),
                 patch(
-                    "mdcs.pages.import_review.process_manuscript_vlm",
+                    "mdcs.reading.process_manuscript_vlm",
                 ) as online_call,
             ):
                 app = AppTest.from_file("app.py", default_timeout=30).run()
@@ -1169,11 +1339,11 @@ class StreamlitSmokeTests(unittest.TestCase):
                     },
                 ),
                 patch(
-                    "mdcs.pages.import_review.run_tesseract_ocr",
+                    "mdcs.reading.run_tesseract_ocr",
                     return_value=OCRResult("new rough words", 70.0, 3, []),
                 ),
                 patch(
-                    "mdcs.pages.import_review.process_manuscript_vlm",
+                    "mdcs.reading.process_manuscript_vlm",
                     side_effect=VLMRequestError("temporary online problem"),
                 ),
             ):
@@ -1247,7 +1417,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                     },
                 ),
                 patch(
-                    "mdcs.pages.import_review.run_tesseract_ocr",
+                    "mdcs.reading.run_tesseract_ocr",
                     return_value=OCRResult("replacement rough words", 70.0, 3, []),
                 ) as local_reader,
             ):

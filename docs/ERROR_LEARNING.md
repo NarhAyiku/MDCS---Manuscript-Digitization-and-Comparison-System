@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-07-27 (Africa/Accra)**
+Last reviewed: **2026-07-29 (Africa/Accra)**
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -932,3 +932,242 @@ manuscript text. Do not delete resolved entries; append a dated resolution.
   another silent `continue`. The defect was found by running the real CLI
   end to end on a throwaway project, not by the unit tests written first;
   keep exercising new tooling against real stored data before trusting it.
+
+## EL-041 — Batch deletion behaved correctly in first real use; do not read concurrent owner activity as a defect
+
+- **Date:** 2026-07-29
+- **Status:** Resolved. No data loss, no defect found
+- **Area:** Batch deletion, verification practice
+- **Observation:** Minutes after the sidebar **Delete Batch** control was
+  added, nine batch deletions appeared in the real `manuscript_project/`
+  between 21:40 and 21:41 UTC, at a steady eight-to-eleven-second cadence.
+  The first reading of this evidence attributed the deletions to concurrent
+  headless-browser automation and treated the cadence as a possible runaway
+  rerun loop. The project owner then confirmed the deletions were their own:
+  they were exercising the new button in their browser, where the app had
+  already hot-reloaded. The regular cadence was a person clicking, which is
+  exactly what a repeated-automation signature also looks like.
+- **Evidence:** All nine `deleted_batches/*/deleted_batch.json` records
+  contained `pages: []`, and each recovery folder held only that metadata
+  file, so nothing needed to be moved. The two page-bearing batches were
+  untouched — Batch 5 kept its 12 pages, Batch 1 its single page — confirmed
+  by reading `project.json` directly. The single-batch guard, the
+  confirmation gate, and the reassignment of the active batch to the first
+  remaining batch all held across nine consecutive real deletions.
+- **Verification that the control is single-shot:** an AppTest reproduction
+  created six batches, clicked the confirmation once, then reran six more
+  times with no interaction — exactly one batch was deleted and no further
+  deletion occurred. A second reproduction showed stale
+  `confirm_delete_batch_<id>` session keys do not survive, because Streamlit
+  drops widget state for widgets not rendered in the previous run, so a
+  reused batch ID cannot inherit an earlier confirmation.
+- **Learning:** When a destructive feature ships and unexplained destructive
+  events appear in the same minutes, the owner using the feature is a more
+  likely explanation than a new defect — but it is indistinguishable from one
+  in the artifacts alone. Establish the blast radius from the persisted
+  records first (here: every record proved zero pages were involved), and ask
+  the owner before attributing cause or restoring anything. The recovery
+  record earned its place immediately: it is what made "no manuscript work
+  was lost" a checkable fact within a minute rather than a hope.
+- **Prevention / next check:** Still point `MDCS_PROJECT_DIR` at a disposable
+  project and use a separate port for any app instance driven by browser
+  automation — the dark-mode and popover-contrast checks for this change were
+  done that way, and the practice keeps owner activity and automated activity
+  from becoming impossible to tell apart. Two implementation guards should
+  stay: the delete confirmation is re-checked in Python rather than relying
+  only on a disabled control, and `delete_batch()` saves the manifest before
+  moving files so an interruption can only orphan files instead of leaving
+  the manifest pointing at a missing photograph.
+
+## EL-042 — The close-up verification pass fails intermittently and hid its cause
+
+- **Date:** 2026-07-29
+- **Status:** Mitigated for diagnosability; retry remains open
+- **Area:** Independent close-up verification reliability
+- **Observation:** In the first authorized whole-batch run, the whole-page
+  AI reading succeeded on all seven pages, but the independent close-up
+  check failed on two of them (batch orders 4 and 5) while succeeding on
+  the other five. One earlier-session page (order 3) carries the same
+  failure. The persisted error was the fixed string "The independent
+  close-up verification request failed." with the underlying exception
+  discarded, so the cause — timeout, rate limit, network — cannot be
+  distinguished after the fact.
+- **Evidence:** `layouts` metadata for orders 3, 4, and 5 records
+  `verification.crop_count: 0` and that error string, while orders 1, 2,
+  and 6–12 record 1–8 verified crops and no error. The reading engine
+  already handles the failure safely: the page keeps its whole-page
+  reading, gains a "marked for careful review" notice, and the batch
+  continues. `verify_document_crops_vlm` wraps every request exception
+  into one `VLMRequestError` message.
+- **Learning:** A per-page quality pass that can fail independently of the
+  main reading needs its own failure taxonomy and evidence. Storing a
+  generic message makes intermittent provider trouble look identical to a
+  systematic defect, and nothing distinguishes "retry would likely fix
+  this" from "this page cannot be verified."
+- **Prevention / next check:** The wrapped error now records the underlying
+  exception class name (for example `APITimeoutError`) in the persisted
+  verification error. The next failures will show whether a bounded retry
+  of just the verification request is justified; per-page re-reads should
+  not be used for this because they redo the whole extraction. The three
+  affected pages remain readable and flagged; re-running their close-up
+  check requires an explicit authorized reread today.
+
+## EL-043 — A partially read batch was invisible until a page was opened
+
+- **Date:** 2026-07-29
+- **Status:** Resolved for the current workflow
+- **Area:** Batch completeness and workflow visibility
+- **Observation:** Batch 5 sat for days with seven of twelve pages
+  uploaded but never read, and the user discovered it only by paging into
+  one of the unread pages. Nothing on Import & Review, Compare, or Export
+  said how many pages still had no reading, and completing the batch
+  required either pressing the top reading button (whose all-waiting-pages
+  scope was easy to miss) or clicking through pages one at a time in an
+  open browser session (EL-019). This directly blocked the project's end
+  goal of a complete one-book export.
+- **Evidence:** The manifest showed 5 read / 7 waiting while the user asked
+  why a page said "Waiting to be read." The reading loop lived inside the
+  Streamlit page module and could not be invoked outside a script run.
+- **Learning:** For a pipeline whose product is "every page, in one book,"
+  batch completeness is primary state, not per-page detail. It must be
+  visible where work happens and enforceable without a browser session
+  that dies with the tab.
+- **Prevention / next check:** Import & Review now shows "X of Y pages have
+  a reading" above the page selector, Export's missing-page warning names
+  the fix, and the loop moved to the UI-independent `mdcs/reading.py`
+  shared by the buttons and `scripts/mdcs_read_all.py` (explicit
+  `--send-to-ai` consent, per-page failure isolation, idempotent re-runs).
+  The authorized live run read all seven pages with zero failures;
+  `.venv/bin/python -m unittest discover -s tests -v` ran 152 tests and
+  passed. The durable background queue (Phase A) remains open for
+  hundreds-of-pages scale.
+
+## EL-044 — Two theme systems share the page but only one follows the toggle
+
+- **Date:** 2026-07-29
+- **Status:** Resolved for current Streamlit chrome; keep auditing after upgrades
+- **Area:** Appearance switching and contrast
+- **Observation:** The owner reported that switching between dark and light
+  appearance left elements unreadable, including the arrow that reopens a
+  collapsed sidebar vanishing in the light appearance. The in-app toggle
+  drives only the MDCS CSS variables, while Streamlit paints its own chrome
+  (header buttons, expand/collapse controls, status widget, alert and menu
+  surfaces) from the browser's colour-scheme preference. Whenever the two
+  disagree — OS-dark browser with light appearance selected, or the reverse
+  — Streamlit-coloured elements land on opposite-mode MDCS surfaces.
+- **Evidence:** A raw-CDP audit at 1600 × 1200 on a disposable project
+  measured an `st.info` alert at **2.57:1** (MDCS light text over
+  Streamlit's blue), the development status widget at **1.03:1**, and the
+  light-appearance muted tone at **4.49:1** on tinted panels — just under
+  the 4.5:1 requirement. The unselected sidebar radio rings were painted
+  dark-on-dark by BaseWeb (background-filled circles, not borders). After
+  restating chrome, alerts, toggle track, radio rings, tooltips, and toasts
+  from MDCS tokens, adding `color-scheme`, and deepening light muted to
+  `#5F6359`, the same audit reports zero text-contrast failures in both
+  appearances and the expand arrow at 15.9:1 / 14.8:1.
+- **Learning:** An application-level theme toggle must own every element the
+  framework paints from its own theme, or appearance switching will strand
+  readable-in-one-mode elements in the other. Framework internals can draw
+  controls with background fills where CSS borders are expected, and
+  material icons are text nodes — a text-contrast sweep catches both.
+  Screenshots alone had repeatedly missed these because the failing pairing
+  only appears when the browser preference and the in-app toggle disagree.
+- **Prevention / next check:** Re-run the two-appearance contrast audit
+  (contrast sweep plus collapse/expand exercise, alpha-composited
+  backgrounds) after any Streamlit upgrade or theme change; treat a
+  Streamlit version bump as suspect until the sweep reports zero failures.
+  The canonical command `.venv/bin/python -m unittest discover -s tests -v`
+  ran 154 tests and passed after these changes (two pre-existing errors were
+  the not-yet-installed `pypdf` requirement from concurrent work, resolved
+  by installing the declared dependency).
+
+## EL-045 — Two hashes of "the same image" silently rejected every converted upload's AI reading
+
+- **Date:** 2026-07-31
+- **Status:** Resolved; the 341-page batch is being re-read
+- **Area:** Upload identity, save-boundary validation, and batch reading
+- **Observation:** In the first full 341-page accurate run, only the 12
+  plain-JPG pages received AI readings. Every HEIC page failed at the save
+  boundary with "The structured text does not match this page image." and
+  fell back to a rough Tesseract draft, so by the next morning 137 pages
+  carried garbled rough text while the accurate run appeared to proceed
+  normally (the per-page failures were only printed at the end of the run,
+  and the log had been overwritten by a restart).
+- **Evidence:** `add_uploads()` records the sha256 of the *original*
+  upload bytes as the page's manifest identity so re-adding the same HEIC
+  is caught as a duplicate, but stores a re-encoded JPEG on disk.
+  `prepare_manuscript_image()` hashes the *stored file*, and
+  `save_layout_extraction()` requires `document.source_sha256 ==
+  page["sha256"]`. The digests match for pass-through formats and differ
+  for every converted one, so the guard rejected exactly the converted
+  pages. Manifest `last_error` fields on orders 13+ all held the same
+  message while orders 1–12 (JPGs) held `openai` readings.
+- **Learning:** When one artifact has two byte representations (uploaded
+  vs stored), every equality check must name which representation it
+  means. An integrity guard that compares hashes from two different
+  representations fails closed on the *valid* case, and because the
+  reading engine treats any save failure as "AI failed → keep rough
+  fallback," the corruption presented as bad AI output rather than as an
+  identity bug. Per-page failures that surface only in an end-of-run
+  summary are invisible in a detached run whose log gets truncated.
+- **Prevention / next check:** `read_pages()` now stamps successful AI
+  documents with the page's manifest identity before saving (the
+  stored-file hash remains in extraction metadata), and a regression test
+  reads a HEIC-imported page end to end. Failures should also be logged
+  per page as they happen, not only in the final summary, so a detached
+  run's log shows them; that remains open.
+
+## EL-046 — Uncapped 12-megapixel uploads failed whole batches that a capped image completes
+
+- **Date:** 2026-07-31
+- **Status:** Resolved for payload size; account funding is a separate open item
+- **Area:** Batch reading reliability and cost
+- **Observation:** Three batch-0006 accurate runs failed nearly every page
+  with `VLMRequestError` (108 recorded fallbacks) while twelve earlier
+  pages read fine. The batch path sent each raw photograph uncapped
+  (`max_long_edge=None`): a 3024 × 4032 page produced a 14.02 MB payload,
+  six of which were uploaded concurrently against a 180-second timeout.
+  A single serial diagnostic call with the same uncapped image succeeded
+  in a little over two minutes, proving the requests were valid and the
+  failure came from size × concurrency × timeout, not from the image or
+  the account.
+- **Evidence:** The AI service reports ~9.3k input tokens for the full
+  12-megapixel page — the same as for a downscaled copy — because it
+  normalizes images to roughly one megapixel server-side. The twelve
+  earlier successes had all been prepared at 750 × 1000. Local
+  measurement: uncapped 14.02 MB, 2000 px 3.90 MB, 1000 px 1.07 MB.
+  After capping the batch path at 2000 px with a 300-second timeout,
+  a six-page concurrent probe read pages that had failed all day; the
+  probe then hit a genuine `credit balance is too low` rejection, which
+  the batch-fatal guard correctly turned into an early stop with the
+  remaining pages left unread rather than filled with rough fallbacks.
+- **Learning:** Sending pixels the provider immediately throws away is not
+  fidelity — it is pure upload time and timeout risk that compounds under
+  concurrency. "Original detail" is only meaningful up to the service's
+  own input ceiling. A mass failure whose single-request reproduction
+  succeeds points at load-shape, not request-shape.
+- **Prevention / next check:** The batch reader now transmits at most a
+  2000-pixel long edge (about twice the service's ceiling) and allows 300
+  seconds per attempt; the interaction test pins both values. Close-up
+  crops still come from the full-resolution photograph. Re-measure CER on
+  ground-truth pages at 2000 px versus uncapped before ever claiming the
+  cap costs accuracy. The 341-page batch currently stands at 61 accurate
+  readings; the remaining 280 resume with one command once the Anthropic
+  account is funded, and pages that received garbage fallbacks during the
+  failed runs are re-selected automatically.
+
+## EL-042 resolution note (2026-07-31)
+
+The verify-only retry proposed in EL-042 is implemented as
+`mdcs/reverify.py` + `scripts/mdcs_reverify.py` and repaired all three
+flagged Batch 5 pages against their saved readings. One page needed two
+attempts: the first returned a `CropVerification` whose "readable" crop had
+empty text, which the strict local schema rejected — the recorded exception
+class made that diagnosable in seconds. The retries produced differentiated
+verdicts (confirmed, cropped-or-missing, disputed, and unclear close-ups),
+confirming the check does real work rather than rubber-stamping. The
+close-up pass also succeeded on all 341 batch-0006 pages read with the
+EL-046 payload cap, supporting the conclusion that the earlier verification
+failures were the same oversized-payload problem. EL-042 is now Resolved;
+keep the reverify script as the standard repair for any future
+close-up-check failure.

@@ -18,6 +18,9 @@ from pydantic import (
 
 SCHEMA_VERSION = "1"
 LOCAL_LAYOUT_VERSION = 1
+#: Providers whose saved readings count as accurate AI transcriptions, as
+#: opposed to rough local drafts or human-only edits.
+ACCURATE_AI_PROVIDERS = frozenset({"openai", "claude"})
 Unit = Annotated[float, Field(ge=0, le=1)]
 BlockKind = Literal[
     "page_header",

@@ -54,9 +54,13 @@ Repository evidence as of 2026-07-26 shows:
 | Batch review triage | Not implemented |
 | Human-ground-truth batch accuracy report | Not implemented |
 
-The present `_read_pages` function processes pages sequentially within the
-active Streamlit script run. The proposed architecture moves orchestration out
-of that UI function without discarding the tested page-processing components.
+Update 2026-07-29: the sequential per-page reading loop now lives in the
+UI-independent `mdcs.reading.read_pages()`, shared by the Import & Review
+buttons and the `scripts/mdcs_read_all.py` command line. A reading run
+therefore no longer requires a browser session, although it is still a
+synchronous foreground process, not the durable queue proposed here. The
+proposed architecture moves orchestration behind a job store without
+discarding the tested page-processing components.
 
 ## 3. Assessment of the supplied Gemini prototype
 

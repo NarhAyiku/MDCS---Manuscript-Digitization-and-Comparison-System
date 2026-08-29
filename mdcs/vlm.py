@@ -1,13 +1,16 @@
 """Vision-model extraction boundary for manuscript page reconstruction.
 
 The module deliberately contains no Streamlit UI or project persistence.  It
-prepares a natural PNG from a source photograph, makes a structured
-Responses API request, and can independently re-read local close-up crops.
-It validates every response state and returns serializable request metadata
-alongside the parsed layout.
+prepares a natural, automatically straightened PNG from a source photograph,
+makes a structured vision request, and validates every response state,
+returning serializable request metadata alongside the parsed layout.
 
-OpenAI is imported only when a client needs to be created.  Tests and callers
-may inject any object exposing ``client.responses.parse(...)``.
+Two AI services are supported: OpenAI (Responses API) and Claude (Anthropic
+Messages API).  The active provider is chosen with ``MDCS_VLM_PROVIDER`` or,
+when unset, by whichever API key is configured (OpenAI first).  Provider
+packages are imported only when a client needs to be created.  Tests and
+callers may inject any object exposing ``client.responses.parse(...)``
+(OpenAI) or ``client.messages.parse(...)`` (Claude).
 """
 
 from __future__ import annotations
@@ -34,8 +37,13 @@ if TYPE_CHECKING:
 
 DEFAULT_VLM_MODEL = "gpt-5.6-terra"
 HIGH_ACCURACY_VLM_MODEL = "gpt-5.6-sol"
-VLM_PROMPT_VERSION = "mdcs-layout-v5-occurrence-literal"
-VERIFICATION_PROMPT_VERSION = "mdcs-crop-verification-v4-occurrence-literal"
+DEFAULT_CLAUDE_VLM_MODEL = "claude-opus-5"
+# Claude reads images at up to 2576px on the long edge; sending more pixels
+# only inflates the request without adding legibility.
+CLAUDE_MAX_LONG_EDGE = 2576
+VLMProvider = Literal["openai", "claude"]
+VLM_PROMPT_VERSION = "mdcs-layout-v6-book-pages-hyphens"
+VERIFICATION_PROMPT_VERSION = "mdcs-crop-verification-v5-book-pages-hyphens"
 DEFAULT_MAX_OUTPUT_TOKENS = 16_000
 DEFAULT_VERIFICATION_OUTPUT_TOKENS = 8_000
 DEFAULT_TIMEOUT_SECONDS = 180.0
@@ -57,6 +65,13 @@ region on the page, with each region represented exactly once and in reading
 order. Before returning, scan the page from top to bottom and check the running
 header, title, every paragraph, list or quotation label, page number, footnote
 markers, footnote rule, and footnote text for omissions.
+
+The photograph may show a handwritten or typescript manuscript page or a
+photographed page of a printed book. When it shows two facing pages of an
+open book, transcribe the left page completely, then the right page.
+Transcribe only the page or pages the photograph presents: ignore a sliver
+of a neighboring page visible at the gutter or edge, fingers or clips
+holding the page open, and shadows or distortion from page curvature.
 
 Transcribe only text supported by visible evidence. Copy the printed glyphs
 and wording, even when they are unfamiliar, non-English, historical,
@@ -87,7 +102,8 @@ or terms internally consistent: the same referent may be printed with Ɔ in one
 place and plain O in a quotation, citation, or historical spelling elsewhere.
 Preserve that difference. Never run a document-wide spelling correction,
 dictionary replacement, or language-model normalization. Preserve a printed
-hyphen, space, or lack of space exactly; do not regularize compound words.
+hyphen, space, or lack of space within a line exactly; do not regularize
+compound words.
 
 Do not use surrounding meaning to repair a word or make a sentence sound more
 fluent. Before returning, compare every output token against the visible
@@ -113,17 +129,22 @@ coordinates from 0 to 1. Use empty arrays when a section is absent. Text
 fields contain plain text only, never HTML or Markdown.
 
 Within an ordinary prose paragraph, join visual line wraps caused only by the
-printed column width. Preserve real paragraph breaks, printed hyphens, list and
-verse line breaks, labels such as (i), (a), and (b), and superscript footnote
-markers. Put a printed label in the matching label or marker field where the
-schema provides one; do not duplicate it in the text.
+printed column width. When a line ends with a hyphen that merely splits a
+word across the wrap, join the two halves into one unhyphenated word; keep
+the hyphen only when it belongs to the word itself, as in a compound that is
+also hyphenated mid-line. Preserve real paragraph breaks, mid-line printed
+hyphens, list and verse line breaks, labels such as (i), (a), and (b), and
+superscript footnote markers. Put a printed label in the matching label or
+marker field where the schema provides one; do not duplicate it in the text.
 """
 
 EXTRACTION_TASK = (
-    "Copy the visible text and layout of this single manuscript page into the "
-    "supplied structure. Do not translate, Anglicize, normalize spelling, "
-    "repair grammar, or improve fluency. Keep uncertain or reconstructed "
-    "material clearly separate from the visible transcription."
+    "Copy the visible text and layout of this photographed page into the "
+    "supplied structure. If the photograph shows two facing pages of an open "
+    "book, copy the left page completely, then the right page. Do not "
+    "translate, Anglicize, normalize spelling, repair grammar, or improve "
+    "fluency. Keep uncertain or reconstructed material clearly separate from "
+    "the visible transcription."
 )
 
 VERIFICATION_INSTRUCTIONS = """\
@@ -161,13 +182,17 @@ or terms internally consistent: the same referent may be printed with Ɔ in one
 place and plain O in a quotation, citation, or historical spelling elsewhere.
 Preserve that difference. Never run a document-wide spelling correction,
 dictionary replacement, or language-model normalization. Preserve a printed
-hyphen, space, or lack of space exactly; do not regularize compound words.
+hyphen, space, or lack of space within a line exactly; do not regularize
+compound words.
 
 Within ordinary prose, join line wraps caused only by the printed column width.
-Preserve real paragraph breaks, printed hyphens, list and verse line breaks,
-and printed labels. Read every visible line of the requested block exactly
-once before returning it. Before returning, compare every output token against
-the visible glyphs and remove anything inferred rather than seen.
+When a line ends with a hyphen that merely splits a word across the wrap, join
+the two halves into one unhyphenated word; keep the hyphen only when it belongs
+to the word itself, as in a compound that is also hyphenated mid-line.
+Preserve real paragraph breaks, mid-line printed hyphens, list and verse line
+breaks, and printed labels. Read every visible line of the requested block
+exactly once before returning it. Before returning, compare every output token
+against the visible glyphs and remove anything inferred rather than seen.
 
 Use status readable only when the complete requested block is visibly
 supported. Use unclear when visible glyphs remain ambiguous. Use
@@ -246,7 +271,62 @@ class VLMImageError(VLMError):
 
 
 class VLMRequestError(VLMError):
-    """Raised when the provider request fails before a usable response."""
+    """Raised when the provider request fails before a usable response.
+
+    ``reason`` carries the sanitized provider explanation (for example a
+    quota-exhaustion notice) so callers can show the user why the page could
+    not be read. ``batch_fatal`` marks failures that will also break every
+    other page in the same run — exhausted credits or a rejected API key —
+    as opposed to one-off network or rate-limit hiccups.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: str | None = None,
+        batch_fatal: bool = False,
+    ) -> None:
+        self.reason = reason
+        self.batch_fatal = batch_fatal
+        super().__init__(f"{message} ({reason})" if reason else message)
+
+
+_BATCH_FATAL_REQUEST_MARKERS = (
+    "insufficient_quota",
+    "credit_balance_exhausted",
+    "no credits remaining",
+    "credit balance",
+    "invalid_api_key",
+    "authentication_error",
+    "billing",
+)
+
+
+def _request_failure_reason(exc: Exception) -> tuple[str, bool]:
+    """A short human-readable cause plus whether retrying is pointless.
+
+    Provider SDK error messages do not include the API key, and the text is
+    clipped defensively anyway. HTTP 401/402/403 and quota-exhaustion 429s
+    poison the whole batch; an ordinary 429 rate limit does not.
+    """
+    detail = (
+        _clean_secret(getattr(exc, "message", None))
+        or _clean_secret(str(exc))
+        # Some SDK exceptions stringify to "" (for example a bare
+        # connection error); repr always names the underlying cause so the
+        # recorded failure stays diagnosable.
+        or _clean_secret(repr(exc))
+    )
+    reason = exc.__class__.__name__
+    if detail:
+        reason = f"{reason}: {detail[:300]}"
+    status = getattr(exc, "status_code", None)
+    lowered = (detail or "").lower()
+    batch_fatal = status in {401, 402, 403} or any(
+        marker in lowered for marker in _BATCH_FATAL_REQUEST_MARKERS
+    )
+    return reason, batch_fatal
 
 
 class VLMResponseError(VLMError):
@@ -284,6 +364,12 @@ class PreparedImage:
     height: int
     byte_count: int
     mime_type: str = "image/png"
+    straighten_applied: dict[str, float] = field(default_factory=dict)
+
+    @property
+    def base64_data(self) -> str:
+        """The raw base64 payload without the ``data:`` URL prefix."""
+        return self.data_url.split(",", 1)[1]
 
 
 @dataclass(frozen=True)
@@ -331,11 +417,14 @@ class VLMProcessingResult:
     verification_summary: dict[str, int] = field(default_factory=dict)
     crop_sha256: tuple[str, ...] = ()
     verification_error: str | None = None
+    provider: str = "openai"
+    straighten_applied: dict[str, float] = field(default_factory=dict)
 
     def metadata(self) -> dict[str, Any]:
         """Return JSON-safe metadata without the image or document payload."""
         return {
-            "provider": "openai",
+            "provider": self.provider,
+            "straighten_applied": self.straighten_applied,
             "model_requested": self.model_requested,
             "model_returned": self.model_returned,
             "reasoning_effort": self.reasoning_effort,
@@ -454,6 +543,121 @@ def resolve_openai_api_key(
         return None
 
 
+def _claude_secret_from_mapping(secrets: Mapping[str, Any] | Any) -> str | None:
+    try:
+        direct = _clean_secret(secrets.get("ANTHROPIC_API_KEY"))
+    except (AttributeError, KeyError, TypeError):
+        direct = None
+    if direct:
+        return direct
+
+    try:
+        section = secrets.get("anthropic")
+        nested = _clean_secret(section.get("api_key")) if section else None
+    except (AttributeError, KeyError, TypeError):
+        nested = None
+    return nested
+
+
+def resolve_claude_api_key(
+    api_key: str | None = None,
+    *,
+    secrets: Mapping[str, Any] | Any | None = None,
+) -> str | None:
+    """Resolve a Claude (Anthropic) key without logging or persisting it.
+
+    Resolution order is an explicit argument, ``ANTHROPIC_API_KEY``, then a
+    supplied mapping or Streamlit secrets, mirroring the OpenAI resolver.
+    """
+    explicit = _clean_secret(api_key)
+    if explicit:
+        return explicit
+
+    environment = _clean_secret(os.environ.get("ANTHROPIC_API_KEY"))
+    if environment:
+        return environment
+
+    if secrets is not None:
+        return _claude_secret_from_mapping(secrets)
+
+    try:
+        import streamlit as st
+
+        return _claude_secret_from_mapping(st.secrets)
+    except Exception:
+        return None
+
+
+def select_vlm_provider(
+    provider: str | None = None,
+    *,
+    secrets: Mapping[str, Any] | Any | None = None,
+) -> VLMProvider:
+    """Choose the active AI service for accurate page readings.
+
+    An explicit argument or ``MDCS_VLM_PROVIDER`` wins; otherwise the
+    provider with a configured API key is used, preferring OpenAI when both
+    keys are present so an existing setup never changes silently.
+    """
+    explicit = _clean_secret(provider) or _clean_secret(
+        os.environ.get("MDCS_VLM_PROVIDER")
+    )
+    if explicit:
+        normalized = explicit.lower()
+        if normalized in {"openai", "claude"}:
+            return normalized  # type: ignore[return-value]
+        raise VLMConfigurationError(
+            "MDCS_VLM_PROVIDER must be 'openai' or 'claude', not "
+            f"{explicit!r}."
+        )
+    if resolve_openai_api_key(secrets=secrets):
+        return "openai"
+    if resolve_claude_api_key(secrets=secrets):
+        return "claude"
+    return "openai"
+
+
+def select_claude_vlm_model(model: str | None = None) -> str:
+    """Choose an explicit Claude model, a configured one, or the default."""
+    explicit = _clean_secret(model)
+    if explicit:
+        return explicit
+    configured = _clean_secret(os.environ.get("MDCS_CLAUDE_VLM_MODEL"))
+    return configured or DEFAULT_CLAUDE_VLM_MODEL
+
+
+def create_claude_client(
+    *,
+    api_key: str | None = None,
+    secrets: Mapping[str, Any] | Any | None = None,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    max_retries: int = 2,
+) -> Any:
+    """Create an Anthropic client only when an online call is requested."""
+    resolved_key = resolve_claude_api_key(api_key, secrets=secrets)
+    if not resolved_key:
+        raise VLMConfigurationError(
+            "A Claude (Anthropic) API key is required for online page "
+            "reconstruction with the claude provider."
+        )
+    try:
+        from anthropic import Anthropic
+    except ImportError as exc:
+        raise VLMConfigurationError(
+            "The anthropic package is required for Claude page reconstruction."
+        ) from exc
+
+    if timeout_seconds <= 0:
+        raise ValueError("timeout_seconds must be greater than zero.")
+    if max_retries < 0:
+        raise ValueError("max_retries cannot be negative.")
+    return Anthropic(
+        api_key=resolved_key,
+        timeout=float(timeout_seconds),
+        max_retries=int(max_retries),
+    )
+
+
 def select_vlm_model(
     model: str | None = None,
     *,
@@ -480,20 +684,39 @@ def vlm_diagnostics(
     high_accuracy: bool = False,
 ) -> dict[str, Any]:
     """Return non-sensitive online-service readiness information."""
-    package_installed = importlib.util.find_spec("openai") is not None
-    configured = resolve_openai_api_key(api_key, secrets=secrets) is not None
+    try:
+        provider = select_vlm_provider(secrets=secrets)
+    except VLMConfigurationError:
+        provider = "openai"
+    if provider == "claude":
+        package_installed = importlib.util.find_spec("anthropic") is not None
+        configured = resolve_claude_api_key(api_key, secrets=secrets) is not None
+        selected_model = select_claude_vlm_model(model)
+        missing_key_message = (
+            "Add a Claude (Anthropic) API key to use online page "
+            "reconstruction."
+        )
+    else:
+        package_installed = importlib.util.find_spec("openai") is not None
+        configured = resolve_openai_api_key(api_key, secrets=secrets) is not None
+        selected_model = select_vlm_model(model, high_accuracy=high_accuracy)
+        missing_key_message = (
+            "Add an OpenAI or Claude API key to use online page "
+            "reconstruction."
+        )
     ready = package_installed and configured
     if ready:
         message = "Online page reconstruction is ready."
     elif not package_installed:
         message = "The online page reconstruction package is not installed."
     else:
-        message = "Add an OpenAI API key to use online page reconstruction."
+        message = missing_key_message
     return {
         "ready": ready,
         "configured": configured,
         "package_installed": package_installed,
-        "model": select_vlm_model(model, high_accuracy=high_accuracy),
+        "provider": provider,
+        "model": selected_model,
         "high_accuracy": bool(high_accuracy),
         "message": message,
     }
@@ -543,12 +766,15 @@ def prepare_manuscript_image(
     *,
     rotation: int = 0,
     max_long_edge: int | None = None,
+    auto_straighten: bool = False,
 ) -> PreparedImage:
     """Create a naturally colored, orientation-corrected PNG data URL.
 
     Thresholding is intentionally excluded because it can remove punctuation
     and diacritics.  A caller may set ``max_long_edge`` as an explicit cost
-    control; by default the original pixel dimensions are preserved.
+    control; by default the original pixel dimensions are preserved.  With
+    ``auto_straighten`` a sideways or tilted photograph is rotated upright
+    before encoding, so the AI service reads level text.
     """
     path = Path(image_path)
     if not path.is_file():
@@ -584,6 +810,11 @@ def prepare_manuscript_image(
                     expand=True,
                     fillcolor="white",
                 )
+            straighten_applied: dict[str, float] = {}
+            if auto_straighten:
+                from mdcs.straighten import straighten_page_image
+
+                oriented, straighten_applied = straighten_page_image(oriented)
 
             if oriented.mode in {"RGBA", "LA"} or "transparency" in oriented.info:
                 foreground = oriented.convert("RGBA")
@@ -627,6 +858,7 @@ def prepare_manuscript_image(
         width=int(width),
         height=int(height),
         byte_count=len(png_bytes),
+        straighten_applied=straighten_applied,
     )
 
 
@@ -1248,8 +1480,11 @@ def verify_document_crops_vlm(
             text_format=CropVerification,
         )
     except Exception as exc:
+        reason, batch_fatal = _request_failure_reason(exc)
         raise VLMRequestError(
-            "The independent close-up verification request failed."
+            "The independent close-up verification request failed.",
+            reason=reason,
+            batch_fatal=batch_fatal,
         ) from exc
 
     status = getattr(response, "status", None)
@@ -1302,7 +1537,192 @@ def verify_document_crops_vlm(
     )
 
 
-def process_manuscript_vlm(
+def _process_manuscript_claude(
+    image_path: Path | str,
+    *,
+    page_id: str | None,
+    client: Any | None,
+    api_key: str | None,
+    secrets: Mapping[str, Any] | Any | None,
+    model: str | None,
+    image_detail: ImageDetail,
+    reasoning_effort: ReasoningEffort,
+    rotation: int,
+    max_long_edge: int | None,
+    max_output_tokens: int,
+    timeout_seconds: float,
+    auto_straighten: bool,
+) -> VLMProcessingResult:
+    """Extract one page with the Claude Messages API and structured output."""
+    requested_model = select_claude_vlm_model(model)
+    prepared = prepare_manuscript_image(
+        image_path,
+        rotation=rotation,
+        max_long_edge=max_long_edge or CLAUDE_MAX_LONG_EDGE,
+        auto_straighten=auto_straighten,
+    )
+    extraction_model, _document_model, extraction_to_document = _layout_api()
+    schema = extraction_model.model_json_schema()
+    prompt_sha256 = hashlib.sha256(
+        EXTRACTION_INSTRUCTIONS.encode("utf-8")
+    ).hexdigest()
+    schema_sha256 = _json_hash(schema)
+    request_fingerprint = _json_hash(
+        {
+            "provider": "claude",
+            "source_sha256": prepared.source_sha256,
+            "prepared_image_sha256": prepared.png_sha256,
+            "model": requested_model,
+            "prompt_version": VLM_PROMPT_VERSION,
+            "prompt_sha256": prompt_sha256,
+            "schema_sha256": schema_sha256,
+            "rotation": rotation,
+            "max_long_edge": max_long_edge,
+        }
+    )
+
+    active_client = (
+        client
+        if client is not None
+        else create_claude_client(
+            api_key=api_key,
+            secrets=secrets,
+            timeout_seconds=timeout_seconds,
+        )
+    )
+    # The full layout schema is too complex for Claude's compiled structured
+    # output grammar, so the schema travels in the prompt instead and the
+    # response is validated locally with the same pydantic model.
+    json_task = (
+        f"{EXTRACTION_TASK}\n\n"
+        "Return ONLY one JSON object that validates against the JSON Schema "
+        "below. Do not wrap it in markdown code fences and do not add any "
+        "prose before or after it.\n\nJSON Schema:\n"
+        + json.dumps(schema, ensure_ascii=False)
+    )
+
+    # The response is validated locally, and a free-form generation
+    # occasionally misses a cross-field constraint (a reading-order entry,
+    # a bounding box a hair beyond the page edge). One page must not be
+    # thrown away for that: retry with the validator's exact complaint so
+    # the model can correct itself, and only fail after the last attempt.
+    max_attempts = 3
+    validation_failure: str | None = None
+    parsed = None
+    for attempt in range(1, max_attempts + 1):
+        task_text = json_task
+        if validation_failure:
+            task_text = (
+                f"{json_task}\n\nA previous attempt at this task returned "
+                "JSON that was rejected by the local validator with the "
+                "error below. Return the corrected, complete JSON object.\n"
+                f"Validator error:\n{validation_failure}"
+            )
+        request_started = time.perf_counter()
+        try:
+            response = active_client.messages.create(
+                model=requested_model,
+                max_tokens=int(max_output_tokens),
+                system=EXTRACTION_INSTRUCTIONS,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": "image/png",
+                                    "data": prepared.base64_data,
+                                },
+                            },
+                            {"type": "text", "text": task_text},
+                        ],
+                    }
+                ],
+            )
+        except Exception as exc:
+            reason, batch_fatal = _request_failure_reason(exc)
+            raise VLMRequestError(
+                "The online page reconstruction request failed.",
+                reason=reason,
+                batch_fatal=batch_fatal,
+            ) from exc
+        latency_seconds = round(time.perf_counter() - request_started, 3)
+
+        stop_reason = getattr(response, "stop_reason", None)
+        if stop_reason == "refusal":
+            raise VLMRefusalError(
+                "The online service could not process this manuscript page."
+            )
+        if stop_reason == "max_tokens":
+            raise VLMIncompleteResponseError("max_output_tokens")
+
+        response_text = "".join(
+            getattr(block, "text", "")
+            for block in getattr(response, "content", None) or []
+            if getattr(block, "type", None) == "text"
+        ).strip()
+        if not response_text:
+            raise VLMParseError(
+                "The online service returned no structured manuscript layout."
+            )
+        if response_text.startswith("```"):
+            response_text = re.sub(
+                r"\A```[a-zA-Z]*\s*|\s*```\Z", "", response_text
+            ).strip()
+        try:
+            parsed = extraction_model.model_validate_json(response_text)
+            break
+        except Exception as exc:
+            validation_failure = str(exc)[:1500]
+            if attempt == max_attempts:
+                raise VLMParseError(
+                    "The structured manuscript layout did not pass "
+                    f"validation after {max_attempts} attempts "
+                    f"({validation_failure[:300]})."
+                ) from exc
+
+    returned_model = (
+        _clean_secret(getattr(response, "model", None)) or requested_model
+    )
+    try:
+        document = extraction_to_document(
+            parsed,
+            page_id=page_id or Path(image_path).stem,
+            source_sha256=prepared.source_sha256,
+            provider="claude",
+            model=returned_model,
+        )
+    except Exception as exc:
+        raise VLMParseError(
+            "The structured manuscript layout could not be reconstructed."
+        ) from exc
+
+    return VLMProcessingResult(
+        extraction=parsed,
+        document=document,
+        model_requested=requested_model,
+        model_returned=returned_model,
+        reasoning_effort=reasoning_effort,
+        image_detail=image_detail,
+        response_id=_clean_secret(getattr(response, "id", None)),
+        request_fingerprint=request_fingerprint,
+        prompt_version=VLM_PROMPT_VERSION,
+        prompt_sha256=prompt_sha256,
+        schema_sha256=schema_sha256,
+        source_sha256=prepared.source_sha256,
+        prepared_image_sha256=prepared.png_sha256,
+        prepared_width=prepared.width,
+        prepared_height=prepared.height,
+        usage=_usage_dict(response),
+        latency_seconds=latency_seconds,
+        provider="claude",
+        straighten_applied=prepared.straighten_applied,
+    )
+
+
+def _process_manuscript_openai(
     image_path: Path | str,
     *,
     page_id: str | None = None,
@@ -1319,41 +1739,21 @@ def process_manuscript_vlm(
     verify_crops: bool = False,
     max_verification_crops: int = DEFAULT_MAX_VERIFICATION_CROPS,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    auto_straighten: bool = True,
 ) -> VLMProcessingResult:
-    """Extract one photographed manuscript page into a structured document.
-
-    The function performs no fallback and no persistence.  Callers should
-    catch ``VLMError`` and retain their local OpenCV/Tesseract result.  Keeping
-    this boundary strict prevents an online failure from silently overwriting
-    human corrections.
-    """
-    if image_detail not in {"low", "high", "original", "auto"}:
-        raise ValueError("image_detail must be low, high, original, or auto.")
-    if reasoning_effort is not None and reasoning_effort not in {
-        "none",
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-    }:
-        raise ValueError("Unsupported reasoning effort.")
-    if max_output_tokens <= 0:
-        raise ValueError("max_output_tokens must be greater than zero.")
-    if max_verification_crops < 0:
-        raise ValueError("max_verification_crops cannot be negative.")
-
+    """Extract one page with the OpenAI Responses API."""
+    selected_effort: ReasoningEffort = reasoning_effort or (
+        "medium" if high_accuracy else "low"
+    )
     requested_model = select_vlm_model(
         model,
         high_accuracy=high_accuracy,
-    )
-    selected_effort: ReasoningEffort = reasoning_effort or (
-        "medium" if high_accuracy else "low"
     )
     prepared = prepare_manuscript_image(
         image_path,
         rotation=rotation,
         max_long_edge=max_long_edge,
+        auto_straighten=auto_straighten,
     )
     extraction_model, _document_model, extraction_to_document = _layout_api()
     schema = extraction_model.model_json_schema()
@@ -1413,8 +1813,11 @@ def process_manuscript_vlm(
             text_format=extraction_model,
         )
     except Exception as exc:
+        reason, batch_fatal = _request_failure_reason(exc)
         raise VLMRequestError(
-            "The online page reconstruction request failed."
+            "The online page reconstruction request failed.",
+            reason=reason,
+            batch_fatal=batch_fatal,
         ) from exc
     latency_seconds = round(time.perf_counter() - request_started, 3)
 
@@ -1521,12 +1924,143 @@ def process_manuscript_vlm(
             verification.crop_sha256 if verification else ()
         ),
         verification_error=verification_error,
+        provider="openai",
+        straighten_applied=prepared.straighten_applied,
     )
+
+
+def _provider_is_configured(
+    provider: VLMProvider,
+    *,
+    secrets: Mapping[str, Any] | Any | None = None,
+) -> bool:
+    if provider == "claude":
+        return (
+            importlib.util.find_spec("anthropic") is not None
+            and resolve_claude_api_key(secrets=secrets) is not None
+        )
+    return (
+        importlib.util.find_spec("openai") is not None
+        and resolve_openai_api_key(secrets=secrets) is not None
+    )
+
+
+def process_manuscript_vlm(
+    image_path: Path | str,
+    *,
+    page_id: str | None = None,
+    client: Any | None = None,
+    api_key: str | None = None,
+    secrets: Mapping[str, Any] | Any | None = None,
+    model: str | None = None,
+    high_accuracy: bool = False,
+    image_detail: ImageDetail = "original",
+    reasoning_effort: ReasoningEffort | None = None,
+    rotation: int = 0,
+    max_long_edge: int | None = None,
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
+    verify_crops: bool = False,
+    max_verification_crops: int = DEFAULT_MAX_VERIFICATION_CROPS,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    provider: str | None = None,
+    auto_straighten: bool = True,
+) -> VLMProcessingResult:
+    """Extract one photographed manuscript page into a structured document.
+
+    The active provider is chosen automatically; when both an OpenAI and a
+    Claude key are configured and the first service fails for a page, the
+    same page is retried once on the other service before the error is
+    surfaced. An explicitly forced ``provider`` or an injected ``client``
+    disables that automatic retry.
+
+    The function performs no persistence and never degrades to a rough
+    draft itself.  Callers should catch ``VLMError`` and retain their local
+    OpenCV/Tesseract result.  Keeping this boundary strict prevents an
+    online failure from silently overwriting human corrections.
+    """
+    if image_detail not in {"low", "high", "original", "auto"}:
+        raise ValueError("image_detail must be low, high, original, or auto.")
+    if reasoning_effort is not None and reasoning_effort not in {
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+    }:
+        raise ValueError("Unsupported reasoning effort.")
+    if max_output_tokens <= 0:
+        raise ValueError("max_output_tokens must be greater than zero.")
+    if max_verification_crops < 0:
+        raise ValueError("max_verification_crops cannot be negative.")
+
+    selected_effort: ReasoningEffort = reasoning_effort or (
+        "medium" if high_accuracy else "low"
+    )
+    selected_provider = select_vlm_provider(provider, secrets=secrets)
+
+    def run(active_provider: VLMProvider, use_client: Any | None) -> VLMProcessingResult:
+        if active_provider == "claude":
+            return _process_manuscript_claude(
+                image_path,
+                page_id=page_id,
+                client=use_client,
+                api_key=api_key if active_provider == selected_provider else None,
+                secrets=secrets,
+                model=model if active_provider == selected_provider else None,
+                image_detail=image_detail,
+                reasoning_effort=selected_effort,
+                rotation=rotation,
+                max_long_edge=max_long_edge,
+                max_output_tokens=max_output_tokens,
+                timeout_seconds=timeout_seconds,
+                auto_straighten=auto_straighten,
+            )
+        return _process_manuscript_openai(
+            image_path,
+            page_id=page_id,
+            client=use_client,
+            api_key=api_key if active_provider == selected_provider else None,
+            secrets=secrets,
+            model=model if active_provider == selected_provider else None,
+            high_accuracy=high_accuracy,
+            image_detail=image_detail,
+            reasoning_effort=selected_effort,
+            rotation=rotation,
+            max_long_edge=max_long_edge,
+            max_output_tokens=max_output_tokens,
+            verify_crops=verify_crops,
+            max_verification_crops=max_verification_crops,
+            timeout_seconds=timeout_seconds,
+            auto_straighten=auto_straighten,
+        )
+
+    fallback_provider: VLMProvider = (
+        "claude" if selected_provider == "openai" else "openai"
+    )
+    try:
+        return run(selected_provider, client)
+    except VLMImageError:
+        # The photograph itself is the problem; another service cannot help.
+        raise
+    except VLMError as first_error:
+        if (
+            provider is not None
+            or client is not None
+            or not _provider_is_configured(fallback_provider, secrets=secrets)
+        ):
+            raise
+        try:
+            return run(fallback_provider, None)
+        except VLMError:
+            raise first_error
 
 
 __all__ = [
     "DEFAULT_VLM_MODEL",
     "HIGH_ACCURACY_VLM_MODEL",
+    "DEFAULT_CLAUDE_VLM_MODEL",
+    "CLAUDE_MAX_LONG_EDGE",
     "VLM_PROMPT_VERSION",
     "VERIFICATION_PROMPT_VERSION",
     "EXTRACTION_INSTRUCTIONS",
@@ -1546,9 +2080,13 @@ __all__ = [
     "VLMRefusalError",
     "VLMParseError",
     "resolve_openai_api_key",
+    "resolve_claude_api_key",
     "select_vlm_model",
+    "select_claude_vlm_model",
+    "select_vlm_provider",
     "vlm_diagnostics",
     "create_openai_client",
+    "create_claude_client",
     "prepare_manuscript_image",
     "prepare_block_crops",
     "verify_document_crops_vlm",

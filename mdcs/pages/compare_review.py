@@ -5,11 +5,25 @@ import math
 
 import streamlit as st
 
+from mdcs.book_reading import (
+    book_read_progress,
+    book_read_status,
+    clear_book_files,
+    dismiss_book_read,
+    list_book_uploads,
+    save_book_uploads,
+    start_book_read,
+    stop_book_read,
+)
 from mdcs.core import (
     ProjectStore,
+    ScannedReferenceError,
     compare_texts,
     decode_reference_upload,
 )
+from mdcs.comparison_export import build_comparison_docx
+from mdcs.page_alignment import align_reference_to_pages
+from mdcs.reference_reading import scanned_document_page_count
 from mdcs.review import (
     ReviewSegment,
     apply_review_decisions,
@@ -20,43 +34,194 @@ from mdcs.review import (
 from mdcs.ui import empty_state, page_header
 
 
-def _highlighted_text(
+_SHEET_CSS = """
+<style>
+  .mdcs-sheet-heading {
+    font-size:.72rem;font-weight:800;letter-spacing:.08em;
+    text-transform:uppercase;color:var(--mdcs-muted);
+    margin:0 0 .45rem .15rem;
+  }
+  .mdcs-sheet {
+    background:#FCFAF3;color:#242019;
+    border:1px solid #DCD4C1;border-radius:.65rem;
+    box-shadow:0 2px 10px rgba(35,30,20,.12);
+    padding:1.25rem 1.45rem;
+    min-height:280px;max-height:640px;overflow-y:auto;
+    white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.85;
+    font-family:"Noto Serif","Charis SIL","Doulos SIL","DejaVu Serif",
+      "Arial Unicode MS",serif;
+    font-size:.95rem;
+  }
+  .mdcs-sheet mark.mdcs-pending {
+    background:#F3DC8B;color:#25231A;border-radius:.2rem;
+    padding:.06rem .14rem;box-decoration-break:clone;
+    -webkit-box-decoration-break:clone;
+  }
+  .mdcs-sheet del.mdcs-removed {
+    background:#F7E0DB;color:#8F2B1F;
+    text-decoration:line-through;text-decoration-color:#B0453A;
+    border-radius:.2rem;padding:.06rem .1rem;
+    box-decoration-break:clone;-webkit-box-decoration-break:clone;
+  }
+  .mdcs-sheet ins.mdcs-added {
+    background:#DDEDD5;color:#1F5423;
+    text-decoration:underline;text-decoration-color:#4F8C49;
+    text-underline-offset:.16em;
+    border-radius:.2rem;padding:.06rem .1rem;
+    box-decoration-break:clone;-webkit-box-decoration-break:clone;
+  }
+  .mdcs-sheet span.mdcs-kept {
+    text-decoration:underline dotted #7C93B5;
+    text-underline-offset:.2em;
+  }
+  .mdcs-sheet span.mdcs-settled {
+    background:#E8EDF4;border-radius:.2rem;padding:.06rem .1rem;
+    box-decoration-break:clone;-webkit-box-decoration-break:clone;
+  }
+  .mdcs-sheet .mdcs-gap {opacity:.8;font-size:.85em;}
+</style>
+"""
+
+
+def _content_key(segment: ReviewSegment) -> tuple[str, str, str]:
+    return (
+        segment.kind,
+        segment.reference_text.strip(),
+        segment.manuscript_text.strip(),
+    )
+
+
+def _segment_decision(
+    segment: ReviewSegment,
+    decisions: dict[str, str] | None,
+    decision_lookup: dict[tuple[str, str, str], str] | None,
+) -> str | None:
+    if decisions:
+        choice = decisions.get(segment.id)
+        if choice in {"reference", "manuscript"}:
+            return choice
+    if decision_lookup:
+        return decision_lookup.get(_content_key(segment))
+    return None
+
+
+def _manuscript_piece(segment: ReviewSegment, decision: str | None) -> str:
+    manuscript = html.escape(segment.manuscript_text)
+    reference = html.escape(segment.reference_text)
+    if not segment.needs_decision:
+        return manuscript
+    if decision == "reference":
+        parts: list[str] = []
+        if segment.manuscript_text:
+            parts.append(
+                '<del class="mdcs-removed" '
+                'title="Manuscript wording replaced with the book’s">'
+                f"{manuscript}</del>"
+            )
+        if segment.reference_text:
+            parts.append(
+                '<ins class="mdcs-added" '
+                'title="Wording brought in from the book">'
+                f"{reference}</ins>"
+            )
+        return "".join(parts)
+    if decision == "manuscript":
+        if not segment.manuscript_text:
+            return ""
+        return (
+            '<span class="mdcs-kept" '
+            'title="Manuscript wording kept after review">'
+            f"{manuscript}</span>"
+        )
+    if not segment.manuscript_text:
+        return (
+            '<mark class="mdcs-pending mdcs-gap" '
+            'title="The book has wording here that the manuscript does not">'
+            "⟨the book has extra wording here⟩</mark>"
+        )
+    return (
+        f'<mark class="mdcs-pending" title="Still to review">{manuscript}</mark>'
+    )
+
+
+def _reference_piece(segment: ReviewSegment, decision: str | None) -> str:
+    reference = html.escape(segment.reference_text)
+    if not segment.needs_decision:
+        return reference
+    if decision in {"reference", "manuscript"}:
+        if not segment.reference_text:
+            return ""
+        return (
+            '<span class="mdcs-settled" title="Already reviewed">'
+            f"{reference}</span>"
+        )
+    if not segment.reference_text:
+        return (
+            '<mark class="mdcs-pending mdcs-gap" '
+            'title="The manuscript has wording here that the book does not">'
+            "⟨no wording here in the book⟩</mark>"
+        )
+    return (
+        f'<mark class="mdcs-pending" title="Still to review">{reference}</mark>'
+    )
+
+
+def _sheet_html(
+    title: str,
     segments: list[ReviewSegment],
     side: str,
+    decisions: dict[str, str] | None = None,
+    decision_lookup: dict[tuple[str, str, str], str] | None = None,
 ) -> str:
     pieces: list[str] = []
     for segment in segments:
-        raw = (
-            segment.reference_text
-            if side == "reference"
-            else segment.manuscript_text
+        decision = _segment_decision(segment, decisions, decision_lookup)
+        pieces.append(
+            _manuscript_piece(segment, decision)
+            if side == "manuscript"
+            else _reference_piece(segment, decision)
         )
-        escaped = html.escape(raw or "No wording here")
-        if segment.needs_decision:
-            pieces.append(
-                f'<mark title="Different wording" aria-label="Different wording">'
-                f"{escaped}</mark>"
-            )
-        else:
-            pieces.append(escaped)
+    body = "".join(pieces)
+    if not body.strip():
+        body = html.escape("No wording here")
     return f"""
-    <style>
-      .mdcs-compare-text {{
-        white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.65;
-        min-height:260px; max-height:620px; overflow-y:auto;
-        color:var(--mdcs-text);
-        font-family:"Noto Serif","Charis SIL","Doulos SIL","DejaVu Serif",
-          "Arial Unicode MS",inherit;
-        font-size:.94rem;
-      }}
-      .mdcs-compare-text mark {{
-        background:#E5C877; color:#25231A; border-radius:.2rem;
-        padding:.08rem .15rem; box-decoration-break:clone;
-        -webkit-box-decoration-break:clone;
-      }}
-    </style>
-    <div class="mdcs-compare-text" translate="no">{''.join(pieces)}</div>
+    {_SHEET_CSS}
+    <div class="mdcs-sheet-heading">{html.escape(title)}</div>
+    <div class="mdcs-sheet" translate="no">{body}</div>
     """
+
+
+def _comparison_legend() -> None:
+    st.html(
+        """
+        <style>
+          .mdcs-legend {
+            display:flex;flex-wrap:wrap;gap:.5rem 1.2rem;
+            font-size:.8rem;color:var(--mdcs-muted);
+            margin:.1rem 0 .55rem;align-items:center;
+          }
+          .mdcs-legend > span {white-space:nowrap;}
+        </style>
+        <div class="mdcs-legend">
+          <span><mark style="background:#F3DC8B;color:#25231A;
+            border-radius:.2rem;padding:.03rem .3rem;">wording</mark>
+            still to review</span>
+          <span><del style="background:#F7E0DB;color:#8F2B1F;
+            border-radius:.2rem;padding:.03rem .3rem;">wording</del>
+            replaced with the book’s</span>
+          <span><ins style="background:#DDEDD5;color:#1F5423;
+            border-radius:.2rem;padding:.03rem .3rem;">wording</ins>
+            brought in from the book</span>
+          <span><span style="background:#FCFAF3;color:#242019;
+            border-radius:.2rem;padding:.03rem .3rem;
+            text-decoration:underline dotted #7C93B5;">wording</span>
+            kept as transcribed</span>
+          <span><span style="background:#E8EDF4;color:#242019;
+            border-radius:.2rem;padding:.03rem .3rem;">wording</span>
+            book side, already reviewed</span>
+        </div>
+        """
+    )
 
 
 def _wording_box(label: str, text: str) -> None:
@@ -78,6 +243,293 @@ def _wording_box(label: str, text: str) -> None:
         </div>
         """
     )
+
+
+@st.cache_data(show_spinner=False, max_entries=64)
+def _classify_reference_upload(filename: str, data: bytes) -> dict:
+    """Decide how an uploaded reference file should be loaded.
+
+    Returns ``{"kind": "text", "text": …}`` when the file already holds
+    text, ``{"kind": "scanned", "page_count": …}`` when it needs the AI
+    reader, and ``{"kind": "error", "message": …}`` otherwise.
+    """
+    try:
+        return {
+            "kind": "text",
+            "text": decode_reference_upload(filename, data),
+        }
+    except ScannedReferenceError:
+        try:
+            page_count = scanned_document_page_count(filename, data)
+        except ValueError as exc:
+            return {"kind": "error", "message": str(exc)}
+        return {"kind": "scanned", "page_count": page_count}
+    except ValueError as exc:
+        return {"kind": "error", "message": str(exc)}
+
+
+def _reading_minutes(page_count: int) -> str:
+    """A friendly on-device reading estimate (~1.5 s per page)."""
+    minutes = max(1, round(page_count * 1.5 / 60))
+    return f"about {minutes} minute{'s' if minutes != 1 else ''}"
+
+
+def _start_book_read(store: ProjectStore) -> None:
+    try:
+        start_book_read(store.root, batch_id=store.active_batch_id())
+    except RuntimeError as exc:
+        st.error(str(exc))
+        return
+    st.rerun()
+
+
+def _render_book_read_panel(store: ProjectStore, status: dict) -> None:
+    """Progress for the on-device book reading, straight from disk."""
+    progress = book_read_progress(store)
+    done = progress["done"] if progress else 0
+    total = progress["total"] if progress else 0
+    if status["running"]:
+        st.info(
+            f"MDCS is reading the book on this computer — no AI credits are "
+            f"used. {done} of {total} pages are done so far. Every finished "
+            "page is saved immediately, so you can refresh, close the "
+            "browser, or shut the computer down; the reading continues (or "
+            "resumes) where it stopped."
+        )
+        if total:
+            st.progress(done / total)
+        if status.get("log_tail"):
+            with st.expander("Reading progress log"):
+                st.code("\n".join(status["log_tail"]), language=None)
+        if st.button("Stop reading the book", key="stop_book_read"):
+            stop_book_read(store.root)
+            st.rerun()
+        return
+    if total and done >= total:
+        saved_text = store.load_reference()
+        if saved_text.strip() and not st.session_state.get(
+            "reference_text", ""
+        ).strip():
+            st.session_state["reference_text"] = saved_text
+        st.success(
+            f"The book has been read: all {total} pages now have text, "
+            "saved on this computer. The text is in the box below — select "
+            "“Compare texts” when you are ready."
+        )
+        if saved_text.strip() and st.session_state.get(
+            "reference_text", ""
+        ).strip() != saved_text.strip():
+            if st.button(
+                "Put the book text in the box below",
+                key="load_book_text_into_box",
+            ):
+                st.session_state["reference_text"] = saved_text
+                st.rerun()
+        provenance = store.load_reference_provenance() or {}
+        failures = provenance.get("failures") or []
+        if failures:
+            details = "; ".join(
+                f"page {entry.get('page_number')}: {entry.get('message')}"
+                for entry in failures
+                if isinstance(entry, dict)
+            )
+            st.warning(
+                f"{len(failures)} page(s) could not be read and are missing "
+                f"from the text. ({details})"
+            )
+        if st.button("Dismiss", key="dismiss_book_read"):
+            dismiss_book_read(store.root)
+            st.rerun()
+        return
+    st.warning(
+        f"The book reading stopped partway: {done} of {total} pages have "
+        "text. Everything done so far is saved — continue whenever you like."
+    )
+    if status.get("log_tail"):
+        with st.expander("Reading progress log"):
+            st.code("\n".join(status["log_tail"]), language=None)
+    resume_column, dismiss_column = st.columns([1.6, 1])
+    if resume_column.button(
+        "Continue reading the book", type="primary", key="resume_book_read"
+    ):
+        _start_book_read(store)
+    if dismiss_column.button("Dismiss", key="dismiss_partial_book_read"):
+        dismiss_book_read(store.root)
+        st.rerun()
+
+
+def _render_saved_book(store: ProjectStore) -> None:
+    """The book files already saved in MDCS, with resume controls."""
+    saved_uploads = list_book_uploads(store)
+    if not saved_uploads:
+        return
+    progress = book_read_progress(store)
+    file_word = "file" if len(saved_uploads) == 1 else "files"
+    summary = (
+        f"{len(saved_uploads)} book {file_word} saved in MDCS: "
+        f"{', '.join(path.name for path in saved_uploads)}."
+    )
+    if progress:
+        summary += (
+            f" {progress['done']} of {progress['total']} pages have "
+            "saved text."
+        )
+    st.caption(summary)
+    unread = (
+        progress["total"] - progress["done"] if progress else None
+    )
+    if unread == 0:
+        return
+    read_column, clear_column = st.columns([1.6, 1])
+    label = (
+        "Continue reading the saved book — free, on this computer"
+        if progress and progress["done"]
+        else "Read the saved book — free, on this computer"
+    )
+    if read_column.button(label, type="primary", key="read_saved_book"):
+        _start_book_read(store)
+    if clear_column.button("Remove the saved book", key="clear_saved_book"):
+        clear_book_files(store)
+        st.rerun()
+
+
+def _page_alignments(store: ProjectStore, reference_text: str, state_id: str):
+    """Per-page alignments, computed once per comparison and kept in session."""
+    cache = st.session_state.get("page_alignment_cache")
+    if cache and cache.get("state_id") == state_id:
+        return cache["alignments"], cache["pages_by_id"]
+    pages = [
+        page
+        for page in store.pages()
+        if store.effective_text(page["id"]).strip()
+    ]
+    texts = [store.effective_text(page["id"]) for page in pages]
+    alignments = align_reference_to_pages(pages, texts, reference_text)
+    pages_by_id = {page["id"]: page for page in pages}
+    st.session_state["page_alignment_cache"] = {
+        "state_id": state_id,
+        "alignments": alignments,
+        "pages_by_id": pages_by_id,
+    }
+    return alignments, pages_by_id
+
+
+def _page_image_path(store: ProjectStore, page: dict):
+    cleaned = store.cleaned_image_path(page["id"])
+    return cleaned if cleaned.exists() else store.raw_path(page)
+
+
+def _render_page_by_page(
+    store: ProjectStore,
+    reference_text: str,
+    state_id: str,
+    decision_lookup: dict[tuple[str, str, str], str],
+) -> None:
+    alignments, pages_by_id = _page_alignments(
+        store, reference_text, state_id
+    )
+    if not alignments:
+        st.info("There are no pages with text to show yet.")
+        return
+
+    selected = st.selectbox(
+        "Page",
+        list(range(len(alignments))),
+        format_func=lambda index: (
+            f"Page {alignments[index].page_order} · "
+            f"{alignments[index].page_name} · "
+            f"{alignments[index].similarity:.1f}% match"
+        ),
+    )
+    alignment = alignments[selected]
+    page = pages_by_id[alignment.page_id]
+    page_segments = build_review_segments(
+        alignment.reference_text, alignment.manuscript_text
+    )
+
+    image_column, text_column = st.columns([1, 1.6], gap="large")
+    with image_column:
+        with st.container(border=True):
+            st.markdown(
+                '<p class="mdcs-section-label">Manuscript Page</p>',
+                unsafe_allow_html=True,
+            )
+            image_path = _page_image_path(store, page)
+            if image_path.exists():
+                st.image(str(image_path), width="stretch")
+            else:
+                st.caption("The page image is not available.")
+    with text_column:
+        st.html(
+            _sheet_html(
+                "Manuscript Transcription — with your changes",
+                page_segments,
+                "manuscript",
+                decision_lookup=decision_lookup,
+            )
+        )
+        if alignment.reference_text:
+            st.html(
+                _sheet_html(
+                    "Imported Book Text (matching part)",
+                    page_segments,
+                    "reference",
+                    decision_lookup=decision_lookup,
+                )
+            )
+        else:
+            st.caption(
+                "No part of the outside document lines up with this page."
+            )
+
+    _render_word_export(store, reference_text, state_id)
+
+
+def _render_word_export(
+    store: ProjectStore, reference_text: str, state_id: str
+) -> None:
+    export_cache = st.session_state.get("comparison_docx")
+    have_current = bool(
+        export_cache and export_cache.get("state_id") == state_id
+    )
+    columns = st.columns([1.4, 2.6])
+    if columns[0].button(
+        "Prepare Word comparison",
+        help=(
+            "Builds a Word document with every page: the page image, the "
+            "manuscript transcription, and the matching outside text, with "
+            "differing wording highlighted."
+        ),
+        width="stretch",
+    ):
+        with st.spinner("Building the Word document…"):
+            alignments, pages_by_id = _page_alignments(
+                store, reference_text, state_id
+            )
+            image_paths = {
+                alignment.page_id: _page_image_path(
+                    store, pages_by_id[alignment.page_id]
+                )
+                for alignment in alignments
+            }
+            payload = build_comparison_docx(alignments, image_paths)
+            st.session_state["comparison_docx"] = {
+                "state_id": state_id,
+                "bytes": payload,
+            }
+            have_current = True
+            export_cache = st.session_state["comparison_docx"]
+    if have_current:
+        columns[1].download_button(
+            "Download page-by-page comparison (Word)",
+            data=export_cache["bytes"],
+            file_name="page_by_page_comparison.docx",
+            mime=(
+                "application/vnd.openxmlformats-officedocument."
+                "wordprocessingml.document"
+            ),
+            width="stretch",
+        )
 
 
 def _save_decisions(
@@ -142,22 +594,145 @@ def render(store: ProjectStore) -> None:
             f"{len(missing_pages)} imported page(s) do not yet have text and are not included."
         )
 
+    book_status = book_read_status(store.root)
+    if book_status is not None and book_status.get(
+        "batch_id"
+    ) != store.active_batch_id():
+        book_status = None
+    book_read_running = bool(book_status and book_status["running"])
+
     with st.container(border=True):
         st.markdown("#### Add the published book text")
-        uploaded_reference = st.file_uploader(
-            "Upload book text",
-            type=["txt", "md", "docx"],
-            help="You can upload a TXT, Markdown, or Word document, or paste the text below.",
+        if book_status is not None:
+            if book_read_running:
+
+                @st.fragment(run_every="5s")
+                def _live_book_read_panel() -> None:
+                    current = book_read_status(store.root)
+                    if current is None:
+                        return
+                    if not current["running"]:
+                        # The run just finished; refresh the whole page so
+                        # the text box below picks up the saved book text.
+                        st.rerun(scope="app")
+                    _render_book_read_panel(store, current)
+
+                _live_book_read_panel()
+            else:
+                _render_book_read_panel(store, book_status)
+        else:
+            _render_saved_book(store)
+        uploaded_references = st.file_uploader(
+            "Upload book files",
+            type=[
+                "txt", "md", "docx", "pdf",
+                "jpg", "jpeg", "png", "tif", "tiff", "bmp", "webp",
+                "heic", "heif", "avif", "gif",
+            ],
+            accept_multiple_files=True,
+            help=(
+                "You can upload one or several TXT, Markdown, Word, or PDF "
+                "documents or photos of the pages, or paste the text below. "
+                "Several files are combined in filename order. Scanned PDFs "
+                "and photos are read on this computer — free, no AI "
+                "credits — and saved into MDCS so a refresh never loses "
+                "them."
+            ),
         )
-        if uploaded_reference and st.button("Load uploaded book text"):
-            try:
-                st.session_state["reference_text"] = decode_reference_upload(
-                    uploaded_reference.name,
-                    uploaded_reference.getvalue(),
+        if uploaded_references:
+            ordered = sorted(
+                uploaded_references, key=lambda upload: upload.name.lower()
+            )
+            items = [
+                (
+                    upload,
+                    _classify_reference_upload(
+                        upload.name, upload.getvalue()
+                    ),
                 )
-                st.success(f"Loaded {uploaded_reference.name}.")
-            except ValueError as exc:
-                st.error(str(exc))
+                for upload in ordered
+            ]
+            unreadable = [
+                (upload.name, classification["message"])
+                for upload, classification in items
+                if classification["kind"] == "error"
+            ]
+            readable = [
+                (upload, classification)
+                for upload, classification in items
+                if classification["kind"] != "error"
+            ]
+            for name, message in unreadable:
+                st.error(f"{name}: {message}")
+            if readable:
+                scanned_page_count = sum(
+                    classification["page_count"]
+                    for _, classification in readable
+                    if classification["kind"] == "scanned"
+                )
+                text_file_count = sum(
+                    1
+                    for _, classification in readable
+                    if classification["kind"] == "text"
+                )
+                parts: list[str] = []
+                if text_file_count:
+                    file_word = "file" if text_file_count == 1 else "files"
+                    parts.append(
+                        f"{text_file_count} {file_word} with selectable text"
+                    )
+                if scanned_page_count:
+                    page_word = (
+                        "page" if scanned_page_count == 1 else "pages"
+                    )
+                    parts.append(
+                        f"{scanned_page_count} scanned {page_word} that MDCS "
+                        "will read on this computer — no internet or AI "
+                        f"credits, {_reading_minutes(scanned_page_count)}"
+                    )
+                file_word = "file" if len(readable) == 1 else "files"
+                st.info(
+                    f"{len(readable)} {file_word} ready, combined in "
+                    f"filename order: {' and '.join(parts)}."
+                )
+                if scanned_page_count:
+                    if st.button(
+                        "Save the book & start reading — free, on this "
+                        "computer",
+                        type="primary",
+                        disabled=book_read_running,
+                        help=(
+                            "The files are saved into MDCS first, so they "
+                            "are never lost to a refresh. Every page's text "
+                            "is saved the moment it is read."
+                        ),
+                    ):
+                        save_book_uploads(
+                            store,
+                            [
+                                (upload.name, upload.getvalue())
+                                for upload, _ in readable
+                            ],
+                        )
+                        _start_book_read(store)
+                elif st.button("Load the book text", type="primary"):
+                    save_book_uploads(
+                        store,
+                        [
+                            (upload.name, upload.getvalue())
+                            for upload, _ in readable
+                        ],
+                    )
+                    combined = "\n\n".join(
+                        classification["text"].strip()
+                        for _, classification in readable
+                        if classification["kind"] == "text"
+                    ).strip()
+                    st.session_state["reference_text"] = combined
+                    st.success(
+                        "The text is in the box below — check it, then "
+                        "select “Compare texts”."
+                    )
 
         if "reference_text" not in st.session_state:
             st.session_state["reference_text"] = store.load_reference()
@@ -235,24 +810,46 @@ def render(store: ProjectStore) -> None:
 
     st.markdown("### Side-by-side comparison")
     st.caption(
-        "Highlighted wording is different. The review cards below let you decide "
-        "what goes into the final copy."
+        "The imported book text sits on its own sheet, and the manuscript "
+        "transcription on another. Every change you accept shows up on the "
+        "transcription sheet, so you can always tell what came from where."
     )
-    manuscript_column, reference_column = st.columns(2, gap="large")
-    with manuscript_column:
-        with st.container(border=True):
-            st.markdown(
-                '<p class="mdcs-section-label">Manuscript Transcription</p>',
-                unsafe_allow_html=True,
+    _comparison_legend()
+    decision_lookup = {
+        _content_key(segment): decisions[segment.id]
+        for segment in changes
+        if segment.id in decisions
+    }
+    comparison_view = st.radio(
+        "Comparison view",
+        ["Page by page", "Whole document"],
+        horizontal=True,
+        label_visibility="collapsed",
+    )
+    if comparison_view == "Page by page":
+        _render_page_by_page(
+            store, reference_text, current_id, decision_lookup
+        )
+    else:
+        reference_column, manuscript_column = st.columns(2, gap="large")
+        with reference_column:
+            st.html(
+                _sheet_html(
+                    "Imported Book Text",
+                    segments,
+                    "reference",
+                    decisions=decisions,
+                )
             )
-            st.html(_highlighted_text(segments, "manuscript"))
-    with reference_column:
-        with st.container(border=True):
-            st.markdown(
-                '<p class="mdcs-section-label">Published Book</p>',
-                unsafe_allow_html=True,
+        with manuscript_column:
+            st.html(
+                _sheet_html(
+                    "Manuscript Transcription — with your changes",
+                    segments,
+                    "manuscript",
+                    decisions=decisions,
+                )
             )
-            st.html(_highlighted_text(segments, "reference"))
 
     st.markdown("### Review differences")
     st.caption(

@@ -1,6 +1,6 @@
 # MDCS Build Status and Context Handoff
 
-Last verified: **2026-07-27 (Africa/Accra)**
+Last verified: **2026-07-29 (Africa/Accra)**
 
 Current state: **pilot-capable local application; not production-ready**
 
@@ -36,13 +36,19 @@ accurate on the real manuscript.
 | Page import | Ordered JPEG, PNG, TIFF, BMP, and WebP import with duplicate-content protection | Covered by core tests |
 | Batch workspaces | The sidebar can create and select separate numbered batches. Each batch has its own page order, published reference, comparison decisions/report, reviewed manuscript, and export inputs. Existing manifests are treated as Batch 1 without moving files and gain the additive fields on their next manifest write | Migration, cross-batch duplicate-image handling, artifact isolation, switching, and empty-new-batch behavior are tested. This is batch separation inside one local project, not multi-project or multi-user management |
 | Recoverable page removal | A confirmed **Remove this page** action hides a mistaken upload from review, comparison, and export. A collapsed **Removed pages** section restores it; source images, OCR, layouts, corrections, and history are not erased | Core file-preservation and Streamlit remove/restore interactions are tested. Permanent artifact deletion is intentionally not exposed |
+| Recoverable batch deletion | A sidebar **Delete Batch** popover removes the selected batch after an explicit per-batch confirmation. `ProjectStore.delete_batch()` writes a `deleted_batch.json` record, then moves that batch's photographs, readings, corrections, text/layout history, ground truth, reference, comparison, and reviewed manuscript into `deleted_batches/<batch-id>-<timestamp>/`. Nothing is erased. The manifest is saved before any file moves, so an interrupted delete can only orphan files, never leave the manifest pointing at a missing photograph. The last remaining batch cannot be deleted, and deleting Batch 1 moves its root-level artifacts individually without touching the project root | Core tests cover file preservation, the recovery record, the Batch 1 root-safety case, the single-batch guard, and unknown IDs. A Streamlit test covers the confirmation gate, the success notice, and the recoverable error when the guard refuses. A live browser check confirmed one click deletes exactly one batch and that six later reruns delete nothing. The owner exercised the control on the real project on 2026-07-29, deleting nine empty batches in succession with no data loss, no crash, and correct reassignment of the active batch. The confirmation is re-checked in Python, so a disabled control alone never decides whether saved work leaves the workspace. Recovery is a manual file-system restore; no in-app undo exists |
 | Workflow navigation | The four Overview workflow cards contain full-width actions that open Import & Review, Compare & Review, or Export through the scheduled-navigation boundary | All four destinations are covered by Streamlit interaction tests and a live browser check |
+| Landing pages | `mdcs/landing.py` greets each new browser session with three swipeable pages — 1 · About Us, 2 · Get Started, 3 · Preview — before any workspace chrome renders. A numbered stepper, Back/Next, and Enter actions move between them; the workspace sidebar stays hidden until the visitor enters. Preview offers two self-contained try-it demos (fix a drafted line, decide a manuscript-vs-book difference) plus jump-in buttons that open Import & Review, Compare & Review, or Export directly through the scheduled-navigation boundary. There is deliberately no authentication or payment; the gate in `app.py` is the seam where sign-in and plans will slot in later. `MDCS_SKIP_LANDING=1` bypasses the landing for scripts and tests. The landing carries a hero over a softened 1825 Adinkra-cloth backdrop, framed public-domain page scans from Christaller's 1875 Twi grammar (`assets/landing/`, sources in its `ATTRIBUTION.md`), fade-up/hover animations gated behind `prefers-reduced-motion`, and an explicit "every language in the world — we started with three" message | Eight tests in `tests/test_landing.py` cover first-visit gating, stepper and Back/Next order, entering to Overview, Preview jump-in to Import & Review, the skip flag, and the presence of the landing image and logo assets. All were verified together with the whole suite (`.venv/bin/python -m unittest discover -s tests`, 307 tests, OK, 2026-08-08) plus a live Playwright browser check of all three pages, the hero logo, and the workspace sidebar. The landing shows once per browser session (session state), not once per person — there is no persistent "seen" record yet |
+| Brand identity | `assets/branding/` holds the new MDCS mark: a cream scroll-wave curl inside a stamped ring on the app's olive tile, redrawn as a vector (`mdcs_logo.svg`) from the circled spiral medallions of the public-domain 1825 Adinkra cloth (`medallion_source.jpg` keeps the provenance crop; rules in the folder's `README.md`). PNG exports at 1024/512/128/64/32 with transparent rounded corners are generated from the SVG for app icons and future store listings. The sidebar lockup, landing hero, and the browser-tab icon (`st.set_page_config`) all use it, each falling back to the legacy book glyph or 📜 emoji when the asset is absent | Asset presence and the data-URI helper are covered by `tests/test_landing.py`; rendering was verified in a live browser check of the sidebar, hero, and tab icon on 2026-08-08. The design intentionally replaces the earlier open-book glyph |
 | Local image processing | Rotation, grayscale enhancement, adaptive threshold, Otsu threshold, scaling, and a separate natural preview | Covered by image-processing tests |
 | Local text reading | Tesseract text, word confidence, coordinate-only word boxes, settings, and derived images are persisted | Works locally; confidence is not ground-truth accuracy |
 | Capture warning | Repeated, spatially independent OCR boxes touching one image edge trigger a text-free recapture warning | Crop-edge detection is tested; blur, glare, skew, and minimum text size are not yet assessed |
 | Structured layout | Provider-neutral headings, body paragraphs, special passages, footnotes, and overlay fragments | Pydantic validation and persistence tests pass. The save boundary now revalidates complete serialized documents before replacing a readable artifact, and a structured-data mismatch is shown as a recoverable in-app error instead of an uncaught redacted Streamlit crash |
 | Accurate AI reading | The primary explicit action uses the OpenAI Responses API, GPT-5.6 Sol, original-detail natural PNG, medium reasoning, `text.verbosity=high`, a strict structured schema, `store=False`, safe metadata, and an independent close-up pass. Prompt version `mdcs-layout-v5-occurrence-literal` treats the photograph as the sole authority, forbids Anglicization/translation/normalization, and requires every repeated term to be judged from its own printed glyphs | One explicitly authorized live page completed successfully. It proved the boundary and persistence path, but also exposed visible transcription errors and cannot be certified complete because the source photograph is cropped |
 | Rough local draft | OpenCV/Tesseract remains available as a separately labelled offline backup. Its percentage is labelled as a local-reader score rather than accuracy, and persistent warnings explain that substantial proofreading may be required | Tested as an explicit action that never calls the online reader |
+| Reading-action hierarchy | The two readers are no longer peer buttons. Both the upload panel and the per-page controls show exactly one primary action — whichever reader can actually produce text in the current configuration — and move the other into a collapsed **Other ways to read these pages** / **Other ways to read this page** section that states plainly what it does and when to reach for it. With a key configured, accurate AI reading is primary and the rough draft is the explained fallback; with no key, the rough draft becomes primary and the AI action sits disabled in the expander with a pointer to the README. The rough-draft overwrite confirmation moved into the same expander, so replacing a saved AI reading stays a deliberate two-step act | Covered by the existing Import & Review smoke test, which still finds both action labels and the not-configured warning. Verified in a browser on a throwaway project in dark mode. This is presentation only: no reading behaviour, consent boundary, or persistence path changed |
+| Source image views | The three renderings of the page photograph (Original photo, Natural cleaned, High contrast) are a single **Image view** dropdown rather than a row of three radio choices, with the per-view explanation kept as a caption and a combined tooltip | A Streamlit test asserts the dropdown's options, default, and that switching to High contrast persists. Document view (Edit text / Page preview) intentionally stays a two-option radio |
+| Whole-batch reading | The per-page reading loop now lives in the UI-independent `mdcs/reading.py`, shared by the Import & Review buttons and the new `scripts/mdcs_read_all.py`. The CLI selects `unread`, `not-accurate` (default: unread plus rough-only pages, leaving saved AI readings alone), or `all` pages, refuses accurate mode without the explicit `--send-to-ai` consent flag, isolates per-page failures, and reports remaining coverage. Import & Review shows “X of Y pages have a reading”, and Export directs unread pages back to reading. Re-running is idempotent: pages with an accurate reading are skipped by default | Nine dedicated tests cover scope selection, rough-draft persistence with ordered progress, preservation of a saved AI reading when a new accurate attempt fails, and the CLI list/consent-refusal/unknown-batch/rough paths. An authorized live run completed all seven waiting Batch 5 pages in one command. Reading remains a synchronous foreground process, not the durable Phase A job queue |
 | Independent verification | Accurate mode locally crops up to 12 located blocks, re-reads them without the first-pass wording, and marks exact normalized agreement, disputes, uncertainty, or missing source. It verifies passage/footnote labels separately, preserves verse line boundaries, and treats Ghanaian/phonetic look-alikes such as `Ɔ/O`, `ɛ/e`, and `ŋ/n` as differences. A different visible reading now remains available as a review-only proposal even when the section is cropped; it never replaces canonical text automatically | Live re-verification of nine blocks produced one confirmation and eight cropped/missing review proposals. Model agreement and proposals are review signals, not accuracy. A section omitted entirely by the first pass still cannot receive a block crop |
 | Human review | A two-pane Digitization Studio keeps a zoomable source photograph beside one continuous, structured document editor. It supports headers, printed page numbers, paragraphs, passages, footnotes, repaired-fragment choices, section-type changes, a broader Ghanaian/phonetic character palette, readable text-and-label proposals, draft reversion, first-extraction comparison, and a standard-controls accessibility editor in reading order. Browser spellcheck, autocorrect, autocapitalization, writing assistants, and translation are disabled in the primary editor | Saving edits and certifying source fidelity are now separate. Only the explicit “I checked every word and symbol against the photograph” action marks an unchanged page source-checked; later edits or rereading invalidate that fingerprint. Cropped pages cannot be certified complete |
 | Repair safety | Overlay repairs and alternate close-up readings remain separate from canonical text and exports until a reviewer explicitly accepts/uses and saves them. The clean facsimile also omits unaccepted reconstructed wording by default | Enforced by schema, editor behavior, persistence, facsimile, and export tests |
@@ -60,9 +66,13 @@ Use `.venv/`.
 
 ```text
 .venv/bin/python -m unittest discover -s tests -v
-Ran 139 tests in 4.234s
+Ran 152 tests in 6.787s
 OK
 ```
+
+Verified 2026-07-29. The 152-test run includes the three batch-deletion core
+tests and the batch-deletion Streamlit interaction test described in the
+capability map above.
 
 The passing run covered the app smoke tests, core storage, preprocessing,
 capture-edge warnings, layout models and history, review-only readable
@@ -98,6 +108,15 @@ reading, suppresses rough-reading warnings and diagnostic notes until a
 reading artifact exists, uses first-read action labels for unread pages, and
 keeps missing pages out of rough/source-check warning counts in Compare and
 Export.
+
+The run also includes **9** reading-pipeline tests added with the shared
+`mdcs/reading.py` engine and `scripts/mdcs_read_all.py`: batch scope
+selection for unread, rough-only, and all pages; rough-draft persistence
+with ordered progress callbacks; preservation of a saved AI reading when a
+new accurate attempt fails; and the CLI's list, consent-refusal,
+unknown-batch, and rough-mode paths. The Streamlit reading tests were
+repointed to patch `mdcs.reading.run_tesseract_ocr` and
+`mdcs.reading.process_manuscript_vlm` at their new home.
 
 The latest run adds **30** evaluation tests: word error rate over exact
 whitespace tokens, reading-order-aware block scoring, rejection of provider
@@ -297,6 +316,28 @@ an unconfirmed rough rebuild could replace a saved AI extraction; the AI
 artifact was restored from layout history and rough replacement now requires
 an explicit confirmation.
 
+On 2026-07-29, after the owner reported unreadable elements when switching
+appearance (including the reopen-sidebar arrow disappearing in the light
+appearance), a scripted **1600 × 1200** raw-CDP audit measured Import &
+Review in both appearances against a disposable project on a separate port.
+It computed WCAG contrast for every visible text node (with alpha-composited
+backgrounds), for the header controls, and for the collapsed-sidebar expand
+arrow, and it exercised collapse → expand and the appearance toggle live.
+The audit confirmed the failure class — Streamlit themes its own chrome and
+alert surfaces from the browser preference rather than the in-app toggle,
+and an info alert measured **2.57:1** — and after the fix it reports **zero**
+text-contrast failures in either appearance, the expand arrow at **15.9:1**
+dark and **14.8:1** light, and the warning alert at **12.1:1 / 13.1:1**.
+`apply_theme()` now restates the header buttons, expand/collapse controls,
+status widget, alert surfaces (tinted per severity with ordinary page text),
+sidebar toggle track, unselected sidebar radio rings, tooltips, and toasts
+from the MDCS tokens; sets `color-scheme` so native widgets follow the
+toggle; slightly deepens the light muted tone to `#5F6359` (≥ 4.5:1 on every
+light surface); and adds a translucent blurred header, themed scrollbars,
+and reduced-motion-respecting appearance transitions. The audit script is
+reusable at `scratchpad/theme_audit/audit.mjs` in the session workspace and
+its method is recorded in EL-044.
+
 ### Version control
 
 The project is now a Git repository on `main`, with a public GitHub remote at
@@ -308,23 +349,62 @@ caches, and the private `manuscript_project/` working data.
 
 ## Active pilot evidence
 
-As of the latest verification, the local project contains five batches and
-Batch 5 is active:
+As of 2026-07-31 (evening), the full-manuscript machine-reading campaign is
+**complete**. Batch-0006 (the owner's 341-page photograph set) and Batch 5
+(12 pages) both hold an accurate AI reading for every page:
 
-- **12** non-archived pages are present;
-- **5** pages have completed local preprocessing/OCR plus saved structured
-  OpenAI `gpt-5.6-sol` readings;
-- **7** pages are uploaded and waiting for their first reading;
-- the five local OCR artifacts contain **1,366** detected words in total and
-  confidence values from **19.67** to **91.55**; those are engine scores, not
-  transcription accuracy;
-- **0** active pages are source-checked;
-- the browser verification selected an unread page but did not process it or
-  change the 5-complete / 7-waiting state.
+- **batch-0006: 341 of 341** pages accurate (292 `openai:gpt-5.6-sol`, 49
+  `claude` from the interim provider period), with the independent close-up
+  check successful on **all 341**;
+- **batch-0005: 12 of 12** pages accurate (`openai`), close-up checks now
+  successful on all 12 after `scripts/mdcs_reverify.py` repaired the three
+  EL-042 pages without re-buying their extractions — the retries produced
+  real review signals (for example 3 disputed and 3 unclear close-ups on
+  one page) rather than blanket confirmations;
+- after the owner funded the OpenAI account and the provider fell back to
+  OpenAI-first (no `MDCS_VLM_PROVIDER` set), the capped-payload runs
+  completed 279 pages across two legs (~99 and 180 pages) with exactly
+  **one** page failure — a reading-order `ValidationError` — which a single
+  retry fixed. One mid-run silent process death (~37%, on battery) was
+  restarted with no loss because every page commits as it lands;
+- all rough fallbacks written by the EL-046 failed runs were replaced by
+  accurate readings via the `not-accurate` re-selection.
 
-The active batch is therefore partially processed and remains a draft. The
-five structured readings have not been measured against human ground truth,
-and the seven waiting pages have no transcription yet.
+Every page remains a **machine reading, not a verified transcription**:
+0 pages are source-checked, the ground-truth corpus still holds zero human
+transcriptions, and disputed/unclear close-up verdicts await reviewer
+decisions in the app. The next milestone is unchanged: human diplomatic
+transcriptions for the 10–20 page evaluation set, then CER/WER against
+them.
+
+### Earlier batch state (2026-07-29)
+
+As of 2026-07-29 the local project contained two batches — Batch 1 (one
+page) and Batch 5 (12 pages) — after the owner deleted nine empty batches
+with the new recoverable control (EL-041).
+
+Batch 5 is now fully read. After the user directed that every uploaded page
+be transcribed toward the one-book goal, the seven waiting pages were
+processed in one explicitly authorized
+`scripts/mdcs_read_all.py --send-to-ai` run:
+
+- **12 of 12** non-archived pages hold structured OpenAI `gpt-5.6-sol`
+  readings (5 from earlier sessions, 7 from this run);
+- the run completed with **zero failed pages**, **73,026** total tokens
+  across the seven pages (whole-page plus any close-up usage), and
+  whole-page latencies between **41.7 s** and **78.2 s**;
+- the independent close-up check succeeded on nine pages and was
+  unavailable on pages at order **3** (from an earlier session), **4**, and
+  **5**, which the workspace flags for careful review (EL-042);
+- the one-book exports build with **all 12 pages**: formatted HTML
+  (30,854 bytes) and book-style PDF (57,921 bytes), **3,074** words in the
+  compiled manuscript, **0** pages missing;
+- **0** pages are source-checked, so Export still labels downloads a draft
+  transcription.
+
+The batch is therefore machine-complete but editorially a draft: no reading
+has been measured against human ground truth, and the ground-truth corpus
+still holds zero human transcriptions.
 
 ### Earlier Batch 1 pilot evidence
 
