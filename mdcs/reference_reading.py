@@ -4,9 +4,11 @@ The Compare & Review page accepts outside documents — usually scanned PDFs
 or photos of the published or complete copy — whose pages are pictures
 rather than selectable text.  This module turns such a document into
 reference text by rendering each page to an image and reading it with the
-same accurate AI reader used for manuscript pages, falling back to local
-Tesseract OCR for a page only when the AI reading fails.  It never imports
-Streamlit; callers provide an optional progress callback.
+same AI vision reader used for manuscript pages.  A page the reader cannot
+finish is recorded as a failure rather than replaced with a guess, so one
+unreadable page never loses the rest of the document and never quietly
+contaminates the reference text.  It never imports Streamlit; callers
+provide an optional progress callback.
 """
 
 from __future__ import annotations
@@ -16,7 +18,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from mdcs.core import preprocess_image, run_tesseract_ocr
 from mdcs.layout import ACCURATE_AI_PROVIDERS, layout_to_plain_text
 from mdcs.vlm import VLMError, process_manuscript_vlm
 
@@ -43,7 +44,7 @@ def _describe_vlm_error(exc: VLMError) -> str:
 @dataclass
 class ReferencePageReading:
     page_number: int
-    provider: str  # an accurate AI provider or "local_tesseract"
+    provider: str  # one of mdcs.layout.ACCURATE_AI_PROVIDERS
     text: str
     warning: str | None = None
     source_name: str | None = None  # upload the page came from
@@ -160,7 +161,7 @@ def read_scanned_document(
     data: bytes,
     *,
     work_dir: Path,
-    language: str = "eng",
+    language: str = "auto",
     progress: ProgressCallback | None = None,
 ) -> ReferenceReadingResult:
     """Read one scanned outside document (PDF or single photo) into text."""
@@ -176,16 +177,17 @@ def read_scanned_documents(
     files: list[tuple[str, bytes]],
     *,
     work_dir: Path,
-    language: str = "eng",
+    language: str = "auto",
     progress: ProgressCallback | None = None,
 ) -> ReferenceReadingResult:
     """Read scanned outside documents (PDFs or photos) into one text.
 
     The files are read in the order given and their pages are numbered
     continuously, so several PDFs of the same book behave like one long
-    document.  Each page is first read with the accurate AI reader.  If that
-    fails the page falls back to local Tesseract OCR and carries a warning,
-    so one unreadable page never loses the rest of the document.
+    document.  Each page is read with the AI vision reader; a page it cannot
+    finish, after retries and after the other configured services have been
+    tried, is recorded in ``failures`` and left out of the text rather than
+    replaced with a guess.
     """
 
     def report(fraction: float, text: str | None = None) -> None:
@@ -214,7 +216,7 @@ def read_scanned_documents(
         report(
             (page_number - 1) / total,
             f"Reading page {page_number} of {total} "
-            f"({source_name}) with the accurate AI reader…",
+            f"({source_name}) with the AI vision reader…",
         )
         online_result = None
         ai_message = ""
@@ -225,6 +227,7 @@ def read_scanned_documents(
                     page_id=f"reference-{page_number}",
                     high_accuracy=True,
                     verify_crops=False,
+                    language_hint=language,
                 )
                 break
             except VLMError as exc:
@@ -247,39 +250,7 @@ def read_scanned_documents(
             )
             report(page_number / total)
             continue
-        report(
-            (page_number - 0.5) / total,
-            f"AI reading failed on page {page_number}; "
-            "trying the rough local reader…",
-        )
-        try:
-            processed_path = (
-                work_dir / f"page_{page_number:03d}_processed.png"
-            )
-            # PDF pages are already rendered at ~300 DPI; no further upscaling.
-            preprocess_image(image_path, processed_path, scale=1.0)
-            local_result = run_tesseract_ocr(
-                processed_path,
-                language=language,
-                page_segmentation_mode=3,
-            )
-            result.pages.append(
-                ReferencePageReading(
-                    page_number=page_number,
-                    provider="local_tesseract",
-                    text=local_result.text,
-                    warning=(
-                        "The accurate AI reading failed for this page; a rough "
-                        f"local reading was used instead. ({ai_message})"
-                    ),
-                    source_name=source_name,
-                )
-            )
-        except Exception as exc:
-            message = str(exc) or exc.__class__.__name__
-            result.failures.append(
-                (page_number, f"{ai_message}; local fallback: {message}")
-            )
+        result.failures.append((page_number, ai_message))
         report(page_number / total)
 
     result.text = "\n\n".join(

@@ -3,21 +3,19 @@ from __future__ import annotations
 import csv
 import hashlib
 import html
-import importlib.util
 import io
 import json
 import math
 import os
 import re
 import shutil
-import subprocess
 import unicodedata
 import uuid
 import zipfile
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 from xml.etree import ElementTree
 
 from .evaluation import (
@@ -29,6 +27,7 @@ from .evaluation import (
     format_report_markdown,
     local_reading,
 )
+from .intake import UnreadableUpload, expand_upload
 from .layout import (
     LayoutDocument,
     document_fingerprint,
@@ -41,6 +40,23 @@ from .review import text_fingerprint
 MANIFEST_VERSION = 1
 DEFAULT_BATCH_ID = "batch-0001"
 BATCH_ID_PATTERN = re.compile(r"^batch-(\d{4,})$")
+
+#: MDCS ships two separate products out of one codebase. A batch belongs to
+#: exactly one of them and is never listed, opened, or counted by the other.
+#: The split is by batch ``kind``: the book kind belongs to the E-Book Studio,
+#: every other kind (plain manuscript batches and their scattered-sheet
+#: helpers) belongs to the Manuscript Workspace.
+PRODUCT_MANUSCRIPT = "manuscript"
+PRODUCT_EBOOK = "ebook"
+PRODUCTS = (PRODUCT_MANUSCRIPT, PRODUCT_EBOOK)
+#: The batch kind the E-Book Studio owns. Declared here rather than imported
+#: from ``mdcs.complete_book`` so the storage layer never depends on a
+#: product module.
+EBOOK_BATCH_KIND = "complete_book"
+
+#: A batch description is a human sentence, not a filename, so it keeps its
+#: punctuation and may run to a couple of lines.
+MAX_BATCH_DESCRIPTION = 400
 # Keep this in step with `maxUploadSize` in `.streamlit/config.toml`. The
 # browser dropzone advertises the Streamlit server limit, so a smaller value
 # here would promise an upload size that is then rejected. `MAX_IMAGE_PIXELS`
@@ -249,6 +265,26 @@ def safe_display_name(name: str) -> str:
     return normalized[:180] or "untitled-image"
 
 
+def safe_batch_description(description: str) -> str:
+    """Return a batch description safe to display and persist.
+
+    Unlike a display name this is free prose: punctuation and blank space
+    inside the sentence are kept. Only control characters, runaway length,
+    and surrounding whitespace are removed.
+    """
+    normalized = unicodedata.normalize("NFKC", str(description))
+    normalized = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", normalized)
+    normalized = re.sub(r"[ \t]+", " ", normalized)
+    normalized = re.sub(r"\n{3,}", "\n\n", normalized)
+    return normalized.strip()[:MAX_BATCH_DESCRIPTION]
+
+
+def batch_product(batch: Mapping[str, Any]) -> str:
+    """Return which of the two MDCS products owns this batch."""
+    kind = batch.get("kind")
+    return PRODUCT_EBOOK if kind == EBOOK_BATCH_KIND else PRODUCT_MANUSCRIPT
+
+
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
@@ -384,6 +420,7 @@ class ProjectStore:
             "created_at": now,
             "updated_at": now,
             "active_batch_id": DEFAULT_BATCH_ID,
+            "active_batch_by_product": {PRODUCT_MANUSCRIPT: DEFAULT_BATCH_ID},
             "batches": [
                 {
                     "id": DEFAULT_BATCH_ID,
@@ -435,6 +472,19 @@ class ProjectStore:
                 batch["name"] = safe_display_name(name)[:80]
             if not isinstance(batch.get("created_at"), str):
                 batch["created_at"] = manifest.get("created_at", utc_now())
+            description = batch.get("description")
+            if description is None:
+                batch.pop("description", None)
+            elif not isinstance(description, str):
+                raise ProjectDataError(
+                    "The project manifest has an invalid batch description."
+                )
+            else:
+                cleaned = safe_batch_description(description)
+                if cleaned:
+                    batch["description"] = cleaned
+                else:
+                    batch.pop("description", None)
 
         legacy_batch_id = (
             DEFAULT_BATCH_ID
@@ -447,6 +497,24 @@ class ProjectStore:
                 "The project manifest selects an unknown active batch."
             )
         manifest["active_batch_id"] = active_batch_id
+
+        # Each product remembers its own open batch. Without this, opening an
+        # e-book would move the manuscript side's selection, and returning to
+        # the manuscript side would land on somebody else's work. Unknown IDs
+        # and pointers whose batch has changed product are dropped rather than
+        # rejected, so a hand-edited or older manifest still loads.
+        by_product = manifest.get("active_batch_by_product")
+        if not isinstance(by_product, dict):
+            by_product = {}
+        batch_by_id = {batch["id"]: batch for batch in batches}
+        manifest["active_batch_by_product"] = {
+            product: batch_id
+            for product, batch_id in by_product.items()
+            if product in PRODUCTS
+            and isinstance(batch_id, str)
+            and batch_id in batch_by_id
+            and batch_product(batch_by_id[batch_id]) == product
+        }
 
         for page in manifest["pages"]:
             if not isinstance(page, dict):
@@ -501,8 +569,80 @@ class ProjectStore:
             if batch["id"] == active_batch_id
         )
 
+    def batches_for_product(self, product: str) -> list[dict[str, Any]]:
+        """Every batch owned by one product, in creation order.
+
+        The two products never see each other's batches. Every list, count,
+        selector, and delete control is built from this method so a batch
+        cannot leak across the boundary by being forgotten in one place.
+        """
+        if product not in PRODUCTS:
+            raise ValueError(f"Unknown product: {product}")
+        return [
+            batch
+            for batch in self.batches()
+            if batch_product(batch) == product
+        ]
+
+    def active_batch_id_for_product(self, product: str) -> str | None:
+        """The batch this product last had open, or its first batch.
+
+        Returns ``None`` when the product owns no batches at all; the caller
+        decides whether to create one.
+        """
+        if product not in PRODUCTS:
+            raise ValueError(f"Unknown product: {product}")
+        manifest = self.load_manifest()
+        remembered = manifest.get("active_batch_by_product", {}).get(product)
+        if isinstance(remembered, str):
+            return remembered
+        owned = [
+            batch
+            for batch in manifest["batches"]
+            if batch_product(batch) == product
+        ]
+        return owned[0]["id"] if owned else None
+
+    def update_batch(
+        self,
+        batch_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> dict[str, Any]:
+        """Rename a batch or rewrite its description.
+
+        Passing ``None`` leaves that field alone; passing an empty
+        description clears it. The batch's product never changes here — a
+        manuscript batch cannot be edited into an e-book or the reverse.
+        """
+        manifest = self.load_manifest()
+        batch = next(
+            (item for item in manifest["batches"] if item["id"] == batch_id),
+            None,
+        )
+        if batch is None:
+            raise KeyError(f"Unknown batch: {batch_id}")
+        if name is not None:
+            clean_name = safe_display_name(name)[:80]
+            if not clean_name or clean_name == "untitled-image":
+                raise ProjectDataError("A batch needs a name.")
+            batch["name"] = clean_name
+        if description is not None:
+            cleaned = safe_batch_description(description)
+            if cleaned:
+                batch["description"] = cleaned
+            else:
+                batch.pop("description", None)
+        self._save_manifest(manifest)
+        return dict(batch)
+
     def create_batch(
-        self, name: str | None = None, *, kind: str | None = None
+        self,
+        name: str | None = None,
+        *,
+        kind: str | None = None,
+        description: str | None = None,
     ) -> dict[str, Any]:
         manifest = self.load_manifest()
         batch_numbers = [
@@ -520,8 +660,15 @@ class ProjectStore:
         }
         if kind is not None:
             batch["kind"] = kind
+        if description is not None:
+            cleaned = safe_batch_description(description)
+            if cleaned:
+                batch["description"] = cleaned
         manifest["batches"].append(batch)
         manifest["active_batch_id"] = batch_id
+        manifest.setdefault("active_batch_by_product", {})[
+            batch_product(batch)
+        ] = batch_id
         self._save_manifest(manifest)
         return batch
 
@@ -537,10 +684,43 @@ class ProjectStore:
         )
         if selected is None:
             raise KeyError(f"Unknown batch: {batch_id}")
-        if manifest["active_batch_id"] != batch_id:
+        product = batch_product(selected)
+        by_product = manifest.setdefault("active_batch_by_product", {})
+        if (
+            manifest["active_batch_id"] != batch_id
+            or by_product.get(product) != batch_id
+        ):
             manifest["active_batch_id"] = batch_id
+            # Only this product's pointer moves. The other product keeps the
+            # batch it had open.
+            by_product[product] = batch_id
             self._save_manifest(manifest)
         return selected
+
+    def select_batch_for_product(
+        self, product: str, batch_id: str
+    ) -> dict[str, Any]:
+        """Open a batch only when it belongs to the requesting product.
+
+        UI filtering keeps the two product lists separate, while this guard
+        protects the storage boundary as well. A stale widget value or a
+        hand-crafted request therefore cannot make one product open the
+        other's batch.
+        """
+        if product not in PRODUCTS:
+            raise ValueError(f"Unknown product: {product}")
+        selected = next(
+            (batch for batch in self.batches() if batch["id"] == batch_id),
+            None,
+        )
+        if selected is None:
+            raise KeyError(f"Unknown batch: {batch_id}")
+        if batch_product(selected) != product:
+            raise ProjectDataError(
+                "That batch belongs to a different MDCS product and cannot "
+                "be opened here."
+            )
+        return self.select_batch(batch_id)
 
     def _relocate(self, source: Path, destination_root: Path) -> bool:
         """Move one artifact under ``destination_root``, keeping its layout."""
@@ -595,7 +775,9 @@ class ProjectStore:
             workspace / "exports" / "comparison_review.json",
         ]
 
-    def delete_batch(self, batch_id: str) -> dict[str, Any]:
+    def delete_batch(
+        self, batch_id: str, *, product: str | None = None
+    ) -> dict[str, Any]:
         """Remove one batch from the workspace without erasing its work.
 
         The batch record, its page records, and every stored photograph,
@@ -614,6 +796,15 @@ class ProjectStore:
         )
         if removed_batch is None:
             raise KeyError(f"Unknown batch: {batch_id}")
+        removed_product = batch_product(removed_batch)
+        if product is not None:
+            if product not in PRODUCTS:
+                raise ValueError(f"Unknown product: {product}")
+            if removed_product != product:
+                raise ProjectDataError(
+                    "That batch belongs to a different MDCS product and "
+                    "cannot be deleted here."
+                )
         if len(batches) == 1:
             raise ProjectDataError(
                 "This is the only batch in the project, so it cannot be "
@@ -651,11 +842,18 @@ class ProjectStore:
             + "\n",
         )
 
-        next_active_id = (
-            remaining_batches[0]["id"]
-            if manifest["active_batch_id"] == batch_id
-            else manifest["active_batch_id"]
-        )
+        remaining_same_product = [
+            batch
+            for batch in remaining_batches
+            if batch_product(batch) == removed_product
+        ]
+        next_active_id = manifest["active_batch_id"]
+        if next_active_id == batch_id:
+            next_active_id = (
+                remaining_same_product[0]["id"]
+                if remaining_same_product
+                else remaining_batches[0]["id"]
+            )
         manifest["batches"] = remaining_batches
         manifest["pages"] = [
             page
@@ -663,6 +861,12 @@ class ProjectStore:
             if page["batch_id"] != batch_id
         ]
         manifest["active_batch_id"] = next_active_id
+        by_product = manifest.setdefault("active_batch_by_product", {})
+        if by_product.get(removed_product) == batch_id:
+            if remaining_same_product:
+                by_product[removed_product] = remaining_same_product[0]["id"]
+            else:
+                by_product.pop(removed_product, None)
         # Save the manifest before moving files. An interrupted move can then
         # only leave unreferenced files behind, never a readable manifest that
         # points at a missing photograph.
@@ -781,66 +985,102 @@ class ProjectStore:
         ) + 1
         result: dict[str, list[Any]] = {"added": [], "skipped": [], "errors": []}
 
-        for original_name, data in uploads:
-            display_name = safe_display_name(original_name)
-            digest = hashlib.sha256(data).hexdigest()
-            if digest in known_hashes:
-                result["skipped"].append(display_name)
-                continue
+        for original_name, upload_data in uploads:
+            upload_name = safe_display_name(original_name)
+            # One uploaded file can hold many pages: a PDF of a whole book,
+            # a sheet-feed scanner's multi-page TIFF. Expanding here means
+            # everything below this line still deals with one page at a
+            # time, and a single photograph passes through byte for byte so
+            # the duplicate check keeps behaving exactly as it did.
             try:
-                image_format, width, height = _validate_image(data)
-                if image_format not in SUPPORTED_IMAGE_FORMATS:
-                    # The digest above stays that of the original upload, so
-                    # re-adding the same HEIC file is still caught as a
-                    # duplicate even though a JPEG is what gets stored.
-                    data, width, height = _reencode_to_jpeg(data)
-                    image_format = "JPEG"
-                extension = SUPPORTED_IMAGE_FORMATS[image_format]
-                if active_batch_id == DEFAULT_BATCH_ID:
-                    page_id = f"page-{next_order:04d}-{digest[:8]}"
-                else:
-                    batch_number = int(
-                        BATCH_ID_PATTERN.fullmatch(active_batch_id).group(1)
+                # The size limit belongs to the uploaded file, and is checked
+                # before anything is decoded: an oversized file must be
+                # refused cheaply rather than after a full decode.
+                if not upload_data:
+                    raise ValueError("The file is empty.")
+                if len(upload_data) > MAX_IMAGE_BYTES:
+                    raise ValueError(
+                        "The file is larger than the "
+                        f"{MAX_UPLOAD_MEGABYTES} MB limit."
                     )
-                    page_id = (
-                        f"page-b{batch_number:04d}-"
-                        f"{next_order:04d}-{digest[:8]}"
-                    )
-                image_file = f"{page_id}{extension}"
-                _atomic_write_bytes(self.raw_dir / image_file, data)
-                now = utc_now()
-                page = {
-                    "id": page_id,
-                    "batch_id": active_batch_id,
-                    "order": next_order,
-                    "original_name": display_name,
-                    "image_file": image_file,
-                    "sha256": digest,
-                    "width": width,
-                    "height": height,
-                    "status": "uploaded",
-                    "ocr_confidence": None,
-                    "word_count": 0,
-                    "low_confidence_count": 0,
-                    "capture_quality_status": "not_assessed",
-                    "capture_warning_count": 0,
-                    "probable_clipped_edges": [],
-                    "reviewed": False,
-                    "source_checked": False,
-                    "source_checked_fingerprint": None,
-                    "correction_stale": False,
-                    "last_error": None,
-                    "created_at": now,
-                    "updated_at": now,
-                }
-                manifest["pages"].append(page)
-                known_hashes.add(digest)
-                result["added"].append(page)
-                next_order += 1
+                pages_in_file = expand_upload(upload_name, upload_data)
+            except UnreadableUpload as exc:
+                result["errors"].append(
+                    {"name": upload_name, "error": str(exc)}
+                )
+                continue
             except Exception as exc:
                 result["errors"].append(
-                    {"name": display_name, "error": str(exc)}
+                    {"name": upload_name, "error": str(exc)}
                 )
+                continue
+
+            for page_image in pages_in_file:
+                display_name = safe_display_name(page_image.name)
+                data = page_image.data
+                # Identity comes from the intake layer: a photograph is its
+                # own hash, while a page taken out of a multi-page file also
+                # carries its position, so two identical blank leaves are
+                # two pages rather than one.
+                digest = page_image.digest
+                if digest in known_hashes:
+                    result["skipped"].append(display_name)
+                    continue
+                try:
+                    image_format, width, height = _validate_image(data)
+                    if image_format not in SUPPORTED_IMAGE_FORMATS:
+                        # The digest above stays that of the page as it
+                        # arrived, so re-adding the same HEIC file is still
+                        # caught as a duplicate even though a JPEG is what
+                        # gets stored.
+                        data, width, height = _reencode_to_jpeg(data)
+                        image_format = "JPEG"
+                    extension = SUPPORTED_IMAGE_FORMATS[image_format]
+                    if active_batch_id == DEFAULT_BATCH_ID:
+                        page_id = f"page-{next_order:04d}-{digest[:8]}"
+                    else:
+                        batch_number = int(
+                            BATCH_ID_PATTERN.fullmatch(active_batch_id).group(1)
+                        )
+                        page_id = (
+                            f"page-b{batch_number:04d}-"
+                            f"{next_order:04d}-{digest[:8]}"
+                        )
+                    image_file = f"{page_id}{extension}"
+                    _atomic_write_bytes(self.raw_dir / image_file, data)
+                    now = utc_now()
+                    page = {
+                        "id": page_id,
+                        "batch_id": active_batch_id,
+                        "order": next_order,
+                        "original_name": display_name,
+                        "image_file": image_file,
+                        "sha256": digest,
+                        "width": width,
+                        "height": height,
+                        "status": "uploaded",
+                        "ocr_confidence": None,
+                        "word_count": 0,
+                        "low_confidence_count": 0,
+                        "capture_quality_status": "not_assessed",
+                        "capture_warning_count": 0,
+                        "probable_clipped_edges": [],
+                        "reviewed": False,
+                        "source_checked": False,
+                        "source_checked_fingerprint": None,
+                        "correction_stale": False,
+                        "last_error": None,
+                        "created_at": now,
+                        "updated_at": now,
+                    }
+                    manifest["pages"].append(page)
+                    known_hashes.add(digest)
+                    result["added"].append(page)
+                    next_order += 1
+                except Exception as exc:
+                    result["errors"].append(
+                        {"name": display_name, "error": str(exc)}
+                    )
 
         if result["added"]:
             self._save_manifest(manifest)
@@ -1974,124 +2214,6 @@ def preprocess_image(
         ),
         "preview_scale": round(preview_scale, 4),
     }
-
-
-def run_tesseract_ocr(
-    image_path: Path,
-    language: str = "eng",
-    page_segmentation_mode: int = 6,
-    low_confidence_threshold: float = 70,
-    timeout_seconds: int = 120,
-) -> OCRResult:
-    try:
-        import pytesseract
-        from pytesseract import Output
-    except ImportError as exc:
-        raise RuntimeError("pytesseract is not installed.") from exc
-
-    configuration = f"--oem 3 --psm {int(page_segmentation_mode)}"
-    data = pytesseract.image_to_data(
-        str(image_path),
-        lang=language,
-        config=configuration,
-        output_type=Output.DICT,
-        timeout=timeout_seconds,
-    )
-
-    lines: list[str] = []
-    current_words: list[str] = []
-    current_line: tuple[int, int, int, int] | None = None
-    confidences: list[float] = []
-    low_confidence_words: list[dict[str, Any]] = []
-    word_boxes: list[dict[str, Any]] = []
-
-    for index, raw_word in enumerate(data.get("text", [])):
-        word = str(raw_word).strip()
-        if not word:
-            continue
-        line_key = (
-            int(data["page_num"][index]),
-            int(data["block_num"][index]),
-            int(data["par_num"][index]),
-            int(data["line_num"][index]),
-        )
-        if current_line is not None and line_key != current_line:
-            lines.append(" ".join(current_words))
-            current_words = []
-        current_line = line_key
-        current_words.append(word)
-        try:
-            confidence = float(data["conf"][index])
-        except (TypeError, ValueError):
-            confidence = -1
-        word_box = {
-            "left": int(data["left"][index]),
-            "top": int(data["top"][index]),
-            "width": int(data["width"][index]),
-            "height": int(data["height"][index]),
-        }
-        word_boxes.append(word_box)
-        if confidence >= 0:
-            confidences.append(confidence)
-            if confidence < low_confidence_threshold:
-                low_confidence_words.append(
-                    {
-                        "text": word,
-                        "confidence": round(confidence, 2),
-                        **word_box,
-                    }
-                )
-    if current_words:
-        lines.append(" ".join(current_words))
-
-    average = (
-        round(sum(confidences) / len(confidences), 2) if confidences else None
-    )
-    return OCRResult(
-        text="\n".join(lines).strip(),
-        confidence=average,
-        word_count=len(confidences),
-        low_confidence_words=low_confidence_words,
-        word_boxes=word_boxes,
-    )
-
-
-def runtime_diagnostics() -> dict[str, Any]:
-    packages = {
-        package: importlib.util.find_spec(module) is not None
-        for package, module in {
-            "Streamlit": "streamlit",
-            "Pillow": "PIL",
-            "OpenCV": "cv2",
-            "NumPy": "numpy",
-            "pytesseract": "pytesseract",
-        }.items()
-    }
-    tesseract_path = shutil.which("tesseract")
-    return {
-        "packages": packages,
-        "tesseract": bool(tesseract_path),
-        "tesseract_path": tesseract_path,
-        "ready": all(packages.values()) and bool(tesseract_path),
-    }
-
-
-def tesseract_languages() -> list[str]:
-    executable = shutil.which("tesseract")
-    if not executable:
-        return []
-    try:
-        completed = subprocess.run(
-            [executable, "--list-langs"],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return []
-    lines = [line.strip() for line in completed.stdout.splitlines()]
-    return [line for line in lines if line and "List of available" not in line]
 
 
 def _comparison_tokens(

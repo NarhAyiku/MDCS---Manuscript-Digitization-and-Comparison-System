@@ -65,22 +65,17 @@ class StreamlitSmokeTests(unittest.TestCase):
                     self.assertEqual(app.title[0].value, title)
                     if section == "Import & Review":
                         button_labels = {button.label for button in app.button}
-                        self.assertIn("Read Accurately with AI", button_labels)
-                        self.assertIn(
+                        self.assertIn("Read Pages with AI", button_labels)
+                        # The retired offline reader must not be offered.
+                        self.assertNotIn(
                             "Create Rough Local Draft",
                             button_labels,
                         )
                         self.assertTrue(
                             any(
                                 warning.value.startswith(
-                                    "Accurate reading is not configured"
+                                    "Page reading is unavailable"
                                 )
-                                for warning in app.warning
-                            )
-                        )
-                        self.assertFalse(
-                            any(
-                                "OpenAI" in warning.value
                                 for warning in app.warning
                             )
                         )
@@ -178,13 +173,10 @@ class StreamlitSmokeTests(unittest.TestCase):
                 app = AppTest.from_file("app.py", default_timeout=30).run()
                 self.assertEqual(list(app.exception), [])
 
-                confirm = next(
-                    button
-                    for button in app.button
-                    if button.label == "Delete this batch"
-                )
-                # The confirmation checkbox must be ticked first.
-                confirm.click()
+                # The confirmation checkbox must be ticked first. The commit
+                # button names the batch and its page count, so it is
+                # addressed by key rather than by label.
+                app.button(key="delete_batch_confirm_batch-0002").click()
                 app.run()
                 self.assertEqual(list(app.exception), [])
                 self.assertEqual(len(store.batches()), 2)
@@ -197,11 +189,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 )
                 checkbox.set_value(True)
                 app.run()
-                next(
-                    button
-                    for button in app.button
-                    if button.label == "Delete this batch"
-                ).click()
+                app.button(key="delete_batch_confirm_batch-0002").click()
                 app.run()
 
                 self.assertEqual(list(app.exception), [])
@@ -236,11 +224,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                     if box.label == "I want to delete Batch 1"
                 ).set_value(True)
                 app.run()
-                next(
-                    button
-                    for button in app.button
-                    if button.label == "Delete this batch"
-                ).click()
+                app.button(key="delete_batch_confirm_batch-0001").click()
                 app.run()
 
                 self.assertEqual(list(app.exception), [])
@@ -332,7 +316,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 self.assertEqual(store.archived_pages(), [])
                 self.assertTrue(raw_path.exists())
 
-    def test_unread_upload_is_not_presented_as_a_rough_local_draft(self) -> None:
+    def test_unread_upload_is_not_presented_as_a_finished_reading(self) -> None:
         with tempfile.TemporaryDirectory() as project_directory:
             store = ProjectStore(project_directory)
             store.add_uploads([("waiting.png", sample_png())])
@@ -359,7 +343,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 )
                 self.assertFalse(
                     any(
-                        "still based on a rough local reading" in error.value
+                        "retired offline reader" in error.value
                         for error in app.error
                     )
                 )
@@ -370,8 +354,8 @@ class StreamlitSmokeTests(unittest.TestCase):
                     )
                 )
                 button_labels = {button.label for button in app.button}
-                self.assertIn("Read Accurately with AI", button_labels)
-                self.assertIn("Create Rough Local Draft", button_labels)
+                self.assertIn("Read Pages with AI", button_labels)
+                self.assertNotIn("Create Rough Local Draft", button_labels)
 
     def test_unread_pages_are_missing_not_rough_in_compare_and_export(
         self,
@@ -631,18 +615,44 @@ class StreamlitSmokeTests(unittest.TestCase):
             )
             store.save_correction(page["id"], "Saved human correction")
 
+            fresh = LayoutDocument(
+                page_id=page["id"],
+                source_sha256=page["sha256"],
+                extraction_id="fresh-ai-result",
+                provider="openai",
+                model="gpt-test",
+                created_at="2026-07-26T00:00:00+00:00",
+                blocks=[
+                    LayoutBlock(
+                        id="body-paragraph-0001",
+                        kind="body_paragraph",
+                        order=0,
+                        text="Fresh extracted text",
+                    )
+                ],
+            )
             with (
                 patch.dict(
                     os.environ,
                     {"MDCS_PROJECT_DIR": project_directory},
                 ),
                 patch(
-                    "mdcs.pages.import_review.runtime_diagnostics",
-                    return_value={"ready": True},
+                    "mdcs.pages.import_review.vlm_diagnostics",
+                    return_value={
+                        "ready": True,
+                        "message": "Ready",
+                        "model": "gpt-test",
+                        "provider": "openai",
+                        "fallback_providers": [],
+                    },
                 ),
                 patch(
-                    "mdcs.reading.run_tesseract_ocr",
-                    return_value=OCRResult("Fresh extracted text", 92.0, 3, []),
+                    "mdcs.reading.process_manuscript_vlm",
+                    return_value=SimpleNamespace(
+                        document=fresh,
+                        metadata=lambda: {"provider": "openai"},
+                        verification_error=None,
+                    ),
                 ),
             ):
                 app = AppTest.from_file("app.py", default_timeout=30).run()
@@ -652,13 +662,13 @@ class StreamlitSmokeTests(unittest.TestCase):
                 self.assertEqual(list(app.exception), [])
                 button_labels = {button.label for button in app.button}
                 self.assertIn("Save Corrections", button_labels)
-                self.assertIn("Rebuild Rough Draft", button_labels)
+                self.assertIn("Re-read with AI", button_labels)
                 app.text_area[0].set_value("Unsaved temporary edit")
 
                 reprocess = next(
                     button
                     for button in app.button
-                    if button.label == "Rebuild Rough Draft"
+                    if button.label == "Re-read with AI"
                 )
                 reprocess.click()
                 app.run()
@@ -870,9 +880,9 @@ class StreamlitSmokeTests(unittest.TestCase):
                 button_labels = {button.label for button in app.button}
                 self.assertTrue(set(("Ɔ", "ɔ", "Ɛ", "ɛ", "Ŋ", "ŋ")) <= button_labels)
                 self.assertIn("Compare with First Extraction", button_labels)
-                self.assertEqual(len(app.text_area), 3)
+                self.assertEqual(len(app.main.text_area), 3)
                 self.assertEqual(
-                    [area.value for area in app.text_area],
+                    [area.value for area in app.main.text_area],
                     [
                         "AKAN HISTORY",
                         "Ɔman no ho asɛm.",
@@ -1102,6 +1112,7 @@ class StreamlitSmokeTests(unittest.TestCase):
             online_result = SimpleNamespace(
                 document=online_document,
                 metadata=lambda: {"provider": "openai"},
+                verification_error=None,
             )
 
             with (
@@ -1110,20 +1121,14 @@ class StreamlitSmokeTests(unittest.TestCase):
                     {"MDCS_PROJECT_DIR": project_directory},
                 ),
                 patch(
-                    "mdcs.pages.import_review.runtime_diagnostics",
-                    return_value={"ready": True},
-                ),
-                patch(
                     "mdcs.pages.import_review.vlm_diagnostics",
                     return_value={
                         "ready": True,
                         "message": "Ready",
                         "model": "gpt-test",
+                        "provider": "openai",
+                        "fallback_providers": [],
                     },
-                ),
-                patch(
-                    "mdcs.reading.run_tesseract_ocr",
-                    return_value=OCRResult("local baseline", 82.0, 2, []),
                 ),
                 patch(
                     "mdcs.reading.process_manuscript_vlm",
@@ -1136,17 +1141,14 @@ class StreamlitSmokeTests(unittest.TestCase):
                 captions = [caption.value for caption in app.caption]
                 self.assertTrue(
                     any(
-                        "sent to the configured AI service" in caption
+                        "Your pages are sent to OpenAI" in caption
                         for caption in captions
                     )
-                )
-                self.assertFalse(
-                    any("OpenAI" in caption for caption in captions)
                 )
                 accurate_read = next(
                     button
                     for button in app.button
-                    if button.label == "Read Accurately with AI"
+                    if button.label == "Read Pages with AI"
                 )
                 accurate_read.click()
                 app.run()
@@ -1175,7 +1177,9 @@ class StreamlitSmokeTests(unittest.TestCase):
                     "Ɛ online reconstruction",
                 )
 
-    def test_online_failure_keeps_successful_local_page_reading(self) -> None:
+    def test_online_failure_leaves_the_page_unread_without_a_draft(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as project_directory:
             store = ProjectStore(project_directory)
             page = store.add_uploads([("page-1.png", sample_png())])["added"][0]
@@ -1185,21 +1189,16 @@ class StreamlitSmokeTests(unittest.TestCase):
                     {"MDCS_PROJECT_DIR": project_directory},
                 ),
                 patch(
-                    "mdcs.pages.import_review.runtime_diagnostics",
-                    return_value={"ready": True},
-                ),
-                patch(
                     "mdcs.pages.import_review.vlm_diagnostics",
                     return_value={
                         "ready": True,
                         "message": "Ready",
                         "model": "gpt-test",
+                        "provider": "openai",
+                        "fallback_providers": [],
                     },
                 ),
-                patch(
-                    "mdcs.reading.run_tesseract_ocr",
-                    return_value=OCRResult("safe local words", 81.0, 3, []),
-                ),
+                patch("mdcs.reading.time.sleep"),
                 patch(
                     "mdcs.reading.process_manuscript_vlm",
                     side_effect=VLMRequestError("temporary online problem"),
@@ -1211,86 +1210,27 @@ class StreamlitSmokeTests(unittest.TestCase):
                 next(
                     button
                     for button in app.button
-                    if button.label == "Read Accurately with AI"
+                    if button.label == "Read Pages with AI"
                 ).click()
                 app.run()
 
                 self.assertEqual(list(app.exception), [])
-                self.assertEqual(store.get_page(page["id"])["status"], "ocr_complete")
-                saved = store.load_layout_extraction(page["id"])
-                self.assertIsNotNone(saved)
-                self.assertEqual(saved.provider, "local_tesseract")
                 self.assertEqual(
-                    store.effective_text(page["id"]),
-                    "safe local words",
+                    store.get_page(page["id"])["status"], "failed"
+                )
+                self.assertIsNone(store.load_layout_extraction(page["id"]))
+                self.assertFalse(
+                    store.layout_status(page["id"])["has_reading"]
                 )
                 self.assertTrue(
                     any(
-                        "accurate AI reading failed" in error.value
+                        "The AI reading failed" in error.value
                         for error in app.error
                     )
                 )
-                metadata = store.layout_extraction_metadata(page["id"])
-                self.assertEqual(metadata["requested_mode"], "accurate_ai")
-                self.assertTrue(metadata["fallback_used"])
-
-    def test_rough_local_button_never_calls_online_reader(self) -> None:
-        with tempfile.TemporaryDirectory() as project_directory:
-            store = ProjectStore(project_directory)
-            page = store.add_uploads([("page-1.png", sample_png())])["added"][0]
-            with (
-                patch.dict(
-                    os.environ,
-                    {"MDCS_PROJECT_DIR": project_directory},
-                ),
-                patch(
-                    "mdcs.pages.import_review.runtime_diagnostics",
-                    return_value={"ready": True},
-                ),
-                patch(
-                    "mdcs.pages.import_review.vlm_diagnostics",
-                    return_value={
-                        "ready": True,
-                        "message": "Ready",
-                        "model": "gpt-test",
-                    },
-                ),
-                patch(
-                    "mdcs.reading.run_tesseract_ocr",
-                    return_value=OCRResult("rough local words", 78.0, 3, []),
-                ),
-                patch(
-                    "mdcs.reading.process_manuscript_vlm",
-                ) as online_call,
-            ):
-                app = AppTest.from_file("app.py", default_timeout=30).run()
-                app.sidebar.radio[0].set_value("Import & Review")
-                app.run()
-                next(
-                    button
-                    for button in app.button
-                    if button.label == "Create Rough Local Draft"
-                ).click()
-                app.run()
-
-                self.assertEqual(list(app.exception), [])
-                online_call.assert_not_called()
-                saved = store.load_layout_extraction(page["id"])
-                self.assertIsNotNone(saved)
-                self.assertEqual(saved.provider, "local_tesseract")
-                metadata = store.layout_extraction_metadata(page["id"])
-                self.assertEqual(metadata["requested_mode"], "rough_local")
-                self.assertFalse(metadata["fallback_used"])
                 self.assertTrue(
                     any(
-                        "offline backups" in warning.value
-                        for warning in app.warning
-                    )
-                )
-                self.assertTrue(
-                    any(
-                        "still based on a rough local reading" in error.value
-                        for error in app.error
+                        "left unread" in error.value for error in app.error
                     )
                 )
 
@@ -1327,21 +1267,16 @@ class StreamlitSmokeTests(unittest.TestCase):
                     {"MDCS_PROJECT_DIR": project_directory},
                 ),
                 patch(
-                    "mdcs.pages.import_review.runtime_diagnostics",
-                    return_value={"ready": True},
-                ),
-                patch(
                     "mdcs.pages.import_review.vlm_diagnostics",
                     return_value={
                         "ready": True,
                         "message": "Ready",
                         "model": "gpt-test",
+                        "provider": "openai",
+                        "fallback_providers": [],
                     },
                 ),
-                patch(
-                    "mdcs.reading.run_tesseract_ocr",
-                    return_value=OCRResult("new rough words", 70.0, 3, []),
-                ),
+                patch("mdcs.reading.time.sleep"),
                 patch(
                     "mdcs.reading.process_manuscript_vlm",
                     side_effect=VLMRequestError("temporary online problem"),
@@ -1353,7 +1288,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 next(
                     button
                     for button in app.button
-                    if button.label == "Re-read Accurately with AI"
+                    if button.label == "Re-read with AI"
                 ).click()
                 app.run()
 
@@ -1371,95 +1306,6 @@ class StreamlitSmokeTests(unittest.TestCase):
                         for error in app.error
                     )
                 )
-
-    def test_rough_rebuild_requires_confirmation_before_replacing_ai(self) -> None:
-        with tempfile.TemporaryDirectory() as project_directory:
-            store = ProjectStore(project_directory)
-            page = store.add_uploads([("page-1.png", sample_png())])["added"][0]
-            store.save_ocr(
-                page["id"],
-                OCRResult("local backup", 80.0, 2, []),
-                {"language": "eng"},
-            )
-            previous = LayoutDocument(
-                page_id=page["id"],
-                source_sha256=page["sha256"],
-                extraction_id="protected-ai-result",
-                provider="openai",
-                model="gpt-test",
-                created_at="2026-07-26T00:00:00+00:00",
-                blocks=[
-                    LayoutBlock(
-                        id="body-paragraph-0001",
-                        kind="body_paragraph",
-                        order=0,
-                        text="Protected Ɔ reading",
-                    )
-                ],
-            )
-            store.save_layout_extraction(previous, {"provider": "openai"})
-
-            with (
-                patch.dict(
-                    os.environ,
-                    {"MDCS_PROJECT_DIR": project_directory},
-                ),
-                patch(
-                    "mdcs.pages.import_review.runtime_diagnostics",
-                    return_value={"ready": True},
-                ),
-                patch(
-                    "mdcs.pages.import_review.vlm_diagnostics",
-                    return_value={
-                        "ready": True,
-                        "message": "Ready",
-                        "model": "gpt-test",
-                    },
-                ),
-                patch(
-                    "mdcs.reading.run_tesseract_ocr",
-                    return_value=OCRResult("replacement rough words", 70.0, 3, []),
-                ) as local_reader,
-            ):
-                app = AppTest.from_file("app.py", default_timeout=30).run()
-                app.sidebar.radio[0].set_value("Import & Review")
-                app.run()
-
-                rebuild = next(
-                    button
-                    for button in app.button
-                    if button.label == "Rebuild Rough Draft"
-                )
-                self.assertTrue(rebuild.disabled)
-                local_reader.assert_not_called()
-                saved = store.load_layout_extraction(page["id"])
-                self.assertIsNotNone(saved)
-                self.assertEqual(saved.extraction_id, "protected-ai-result")
-
-                confirmation = next(
-                    checkbox
-                    for checkbox in app.checkbox
-                    if checkbox.label.startswith(
-                        "Allow a rough local draft"
-                    )
-                )
-                confirmation.set_value(True)
-                app.run()
-                rebuild = next(
-                    button
-                    for button in app.button
-                    if button.label == "Rebuild Rough Draft"
-                )
-                self.assertFalse(rebuild.disabled)
-                rebuild.click()
-                app.run()
-
-                self.assertEqual(list(app.exception), [])
-                local_reader.assert_called_once()
-                saved = store.load_layout_extraction(page["id"])
-                self.assertIsNotNone(saved)
-                self.assertEqual(saved.provider, "local_tesseract")
-
 
 if __name__ == "__main__":
     unittest.main()

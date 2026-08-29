@@ -5,12 +5,15 @@ prepares a natural, automatically straightened PNG from a source photograph,
 makes a structured vision request, and validates every response state,
 returning serializable request metadata alongside the parsed layout.
 
-Two AI services are supported: OpenAI (Responses API) and Claude (Anthropic
-Messages API).  The active provider is chosen with ``MDCS_VLM_PROVIDER`` or,
-when unset, by whichever API key is configured (OpenAI first).  Provider
-packages are imported only when a client needs to be created.  Tests and
-callers may inject any object exposing ``client.responses.parse(...)``
-(OpenAI) or ``client.messages.parse(...)`` (Claude).
+Three AI services are supported: OpenAI (Responses API), Claude (Anthropic
+Messages API), and Gemini (Google GenAI).  The active provider is chosen with
+``MDCS_VLM_PROVIDER`` or, when unset, by whichever API key is configured
+(OpenAI first).  When a page fails on the active service it is retried on the
+remaining configured services, in the order given by
+``MDCS_VLM_FALLBACK_PROVIDERS``.  Provider packages are imported only when a
+client needs to be created.  Tests and callers may inject any object exposing
+``client.responses.parse(...)`` (OpenAI), ``client.messages.create(...)``
+(Claude), or ``client.models.generate_content(...)`` (Gemini).
 """
 
 from __future__ import annotations
@@ -38,10 +41,16 @@ if TYPE_CHECKING:
 DEFAULT_VLM_MODEL = "gpt-5.6-terra"
 HIGH_ACCURACY_VLM_MODEL = "gpt-5.6-sol"
 DEFAULT_CLAUDE_VLM_MODEL = "claude-opus-5"
+DEFAULT_GEMINI_VLM_MODEL = "gemini-3.7-flash"
 # Claude reads images at up to 2576px on the long edge; sending more pixels
 # only inflates the request without adding legibility.
 CLAUDE_MAX_LONG_EDGE = 2576
-VLMProvider = Literal["openai", "claude"]
+# Gemini tiles images into 768px patches; ~3000px on the long edge is the
+# point past which extra pixels stop changing what the model can resolve.
+GEMINI_MAX_LONG_EDGE = 3072
+VLMProvider = Literal["openai", "claude", "gemini"]
+#: Every supported service, in the order a page is retried across them.
+VLM_PROVIDERS: tuple[VLMProvider, ...] = ("openai", "claude", "gemini")
 VLM_PROMPT_VERSION = "mdcs-layout-v6-book-pages-hyphens"
 VERIFICATION_PROMPT_VERSION = "mdcs-crop-verification-v5-book-pages-hyphens"
 DEFAULT_MAX_OUTPUT_TOKENS = 16_000
@@ -146,6 +155,72 @@ EXTRACTION_TASK = (
     "fluency. Keep uncertain or reconstructed material clearly separate from "
     "the visible transcription."
 )
+
+#: Languages a page can be declared to be in, as UI value -> prompt wording.
+#: The wording is inserted verbatim into the task text, so it names the
+#: orthography rather than a Tesseract-style language code. ``auto`` sends no
+#: hint at all and lets the model read whatever is printed.
+PAGE_LANGUAGES: dict[str, str] = {
+    "auto": "",
+    "akan_twi": "Akan — Asante Twi or Akuapem Twi",
+    "akan_fante": "Akan — Fante",
+    "ewe": "Ewe (Eʋegbe)",
+    "ga": "Ga",
+    "dangme": "Dangme (Adangme)",
+    "dagbani": "Dagbani",
+    "dagaare": "Dagaare",
+    "gurene": "Gurene (Frafra)",
+    "kasem": "Kasem",
+    "nzema": "Nzema",
+    "gonja": "Gonja",
+    "kusaal": "Kusaal",
+    "likpakpaanl": "Likpakpaanl (Konkomba)",
+    "sisaala": "Sisaala",
+    "english": "English",
+}
+
+#: Shown next to the selector so a reviewer can see the language was applied.
+PAGE_LANGUAGE_LABELS: dict[str, str] = {
+    "auto": "Detect from the page",
+    **{key: value for key, value in PAGE_LANGUAGES.items() if key != "auto"},
+}
+
+
+def resolve_language_hint(language: str | None) -> str:
+    """Turn a UI language value or free text into prompt wording.
+
+    An unrecognized value is passed through as the reviewer typed it, so an
+    archive holding a language this list does not name can still say so.
+    """
+    text = _clean_secret(language)
+    if not text:
+        return ""
+    return PAGE_LANGUAGES.get(text.lower(), text)
+
+
+def _extraction_task(language_hint: str | None = None) -> str:
+    """The per-page task text, optionally naming the page's language.
+
+    The hint narrows which orthography the model expects — the single
+    largest source of Ɔ→O and Ɛ→E substitutions is a model that has settled
+    on English — without ever licensing it to translate or to correct what
+    is printed.
+    """
+    hint = resolve_language_hint(language_hint)
+    if not hint:
+        return EXTRACTION_TASK
+    return (
+        f"{EXTRACTION_TASK}\n\n"
+        f"This page is written mainly in {hint}. Read it with that "
+        "orthography in mind: its own letters, diacritics, and tone marks "
+        "are the expected characters, and an English-looking spelling is "
+        "more likely to be a misreading than a real word. This is a "
+        "statement about which script to expect, not permission to "
+        "translate, transliterate, correct, or normalize anything: still "
+        "copy only what is visibly printed, including any passage in "
+        "another language."
+    )
+
 
 VERIFICATION_INSTRUCTIONS = """\
 You are an independent literal close-up transcription checker. The crop is the
@@ -588,6 +663,96 @@ def resolve_claude_api_key(
         return None
 
 
+def _gemini_secret_from_mapping(secrets: Mapping[str, Any] | Any) -> str | None:
+    for key in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        try:
+            direct = _clean_secret(secrets.get(key))
+        except (AttributeError, KeyError, TypeError):
+            direct = None
+        if direct:
+            return direct
+
+    try:
+        section = secrets.get("gemini") or secrets.get("google")
+        nested = _clean_secret(section.get("api_key")) if section else None
+    except (AttributeError, KeyError, TypeError):
+        nested = None
+    return nested
+
+
+def resolve_gemini_api_key(
+    api_key: str | None = None,
+    *,
+    secrets: Mapping[str, Any] | Any | None = None,
+) -> str | None:
+    """Resolve a Gemini (Google GenAI) key without logging or persisting it.
+
+    Resolution order is an explicit argument, ``GEMINI_API_KEY``, then
+    ``GOOGLE_API_KEY``, then a supplied mapping or Streamlit secrets,
+    mirroring the OpenAI and Claude resolvers.
+    """
+    explicit = _clean_secret(api_key)
+    if explicit:
+        return explicit
+
+    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        environment = _clean_secret(os.environ.get(name))
+        if environment:
+            return environment
+
+    if secrets is not None:
+        return _gemini_secret_from_mapping(secrets)
+
+    try:
+        import streamlit as st
+
+        return _gemini_secret_from_mapping(st.secrets)
+    except Exception:
+        return None
+
+
+def select_gemini_vlm_model(model: str | None = None) -> str:
+    """Choose an explicit Gemini model, a configured one, or the default."""
+    explicit = _clean_secret(model)
+    if explicit:
+        return explicit
+    configured = _clean_secret(os.environ.get("MDCS_GEMINI_VLM_MODEL"))
+    return configured or DEFAULT_GEMINI_VLM_MODEL
+
+
+def create_gemini_client(
+    *,
+    api_key: str | None = None,
+    secrets: Mapping[str, Any] | Any | None = None,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+) -> Any:
+    """Create a Google GenAI client only when an online call is requested."""
+    resolved_key = resolve_gemini_api_key(api_key, secrets=secrets)
+    if not resolved_key:
+        raise VLMConfigurationError(
+            "A Gemini (Google GenAI) API key is required for online page "
+            "reconstruction with the gemini provider."
+        )
+    try:
+        from google import genai
+        from google.genai import types as genai_types
+    except ImportError as exc:
+        raise VLMConfigurationError(
+            "The google-genai package is required for Gemini page "
+            "reconstruction."
+        ) from exc
+
+    if timeout_seconds <= 0:
+        raise ValueError("timeout_seconds must be greater than zero.")
+    return genai.Client(
+        api_key=resolved_key,
+        # The Google SDK takes its request timeout in milliseconds.
+        http_options=genai_types.HttpOptions(
+            timeout=int(float(timeout_seconds) * 1000)
+        ),
+    )
+
+
 def select_vlm_provider(
     provider: str | None = None,
     *,
@@ -604,16 +769,18 @@ def select_vlm_provider(
     )
     if explicit:
         normalized = explicit.lower()
-        if normalized in {"openai", "claude"}:
+        if normalized in set(VLM_PROVIDERS):
             return normalized  # type: ignore[return-value]
         raise VLMConfigurationError(
-            "MDCS_VLM_PROVIDER must be 'openai' or 'claude', not "
-            f"{explicit!r}."
+            "MDCS_VLM_PROVIDER must be one of "
+            f"{', '.join(VLM_PROVIDERS)}, not {explicit!r}."
         )
     if resolve_openai_api_key(secrets=secrets):
         return "openai"
     if resolve_claude_api_key(secrets=secrets):
         return "claude"
+    if resolve_gemini_api_key(secrets=secrets):
+        return "gemini"
     return "openai"
 
 
@@ -696,6 +863,14 @@ def vlm_diagnostics(
             "Add a Claude (Anthropic) API key to use online page "
             "reconstruction."
         )
+    elif provider == "gemini":
+        package_installed = importlib.util.find_spec("google.genai") is not None
+        configured = resolve_gemini_api_key(api_key, secrets=secrets) is not None
+        selected_model = select_gemini_vlm_model(model)
+        missing_key_message = (
+            "Add a Gemini (Google GenAI) API key to use online page "
+            "reconstruction."
+        )
     else:
         package_installed = importlib.util.find_spec("openai") is not None
         configured = resolve_openai_api_key(api_key, secrets=secrets) is not None
@@ -719,6 +894,9 @@ def vlm_diagnostics(
         "model": selected_model,
         "high_accuracy": bool(high_accuracy),
         "message": message,
+        "fallback_providers": list(
+            select_vlm_fallback_providers(provider, secrets=secrets)
+        ),
     }
 
 
@@ -1537,6 +1715,47 @@ def verify_document_crops_vlm(
     )
 
 
+#: Claude and Gemini both receive the layout schema in the prompt rather than
+#: as a compiled grammar (the schema is too deeply nested for either
+#: provider's structured-output compiler), so their JSON is validated locally
+#: and a rejected attempt is retried with the validator's own complaint.
+_SCHEMA_PROMPT_ATTEMPTS = 3
+
+
+def _schema_prompt_task(
+    schema: Mapping[str, Any], language_hint: str | None = None
+) -> str:
+    """The extraction task plus the JSON Schema the reply must satisfy."""
+    return (
+        f"{_extraction_task(language_hint)}\n\n"
+        "Return ONLY one JSON object that validates against the JSON Schema "
+        "below. Do not wrap it in markdown code fences and do not add any "
+        "prose before or after it.\n\nJSON Schema:\n"
+        + json.dumps(schema, ensure_ascii=False)
+    )
+
+
+def _task_text_with_validator_error(
+    json_task: str, validation_failure: str | None
+) -> str:
+    """Re-ask for the same page, quoting why the last reply was rejected."""
+    if not validation_failure:
+        return json_task
+    return (
+        f"{json_task}\n\nA previous attempt at this task returned "
+        "JSON that was rejected by the local validator with the "
+        "error below. Return the corrected, complete JSON object.\n"
+        f"Validator error:\n{validation_failure}"
+    )
+
+
+def _strip_code_fence(text: str) -> str:
+    """Drop a ```json fence a model wrapped its JSON object in."""
+    if text.startswith("```"):
+        return re.sub(r"\A```[a-zA-Z]*\s*|\s*```\Z", "", text).strip()
+    return text
+
+
 def _process_manuscript_claude(
     image_path: Path | str,
     *,
@@ -1552,6 +1771,7 @@ def _process_manuscript_claude(
     max_output_tokens: int,
     timeout_seconds: float,
     auto_straighten: bool,
+    language_hint: str | None = None,
 ) -> VLMProcessingResult:
     """Extract one page with the Claude Messages API and structured output."""
     requested_model = select_claude_vlm_model(model)
@@ -1578,6 +1798,7 @@ def _process_manuscript_claude(
             "schema_sha256": schema_sha256,
             "rotation": rotation,
             "max_long_edge": max_long_edge,
+            "language_hint": resolve_language_hint(language_hint),
         }
     )
 
@@ -1593,31 +1814,20 @@ def _process_manuscript_claude(
     # The full layout schema is too complex for Claude's compiled structured
     # output grammar, so the schema travels in the prompt instead and the
     # response is validated locally with the same pydantic model.
-    json_task = (
-        f"{EXTRACTION_TASK}\n\n"
-        "Return ONLY one JSON object that validates against the JSON Schema "
-        "below. Do not wrap it in markdown code fences and do not add any "
-        "prose before or after it.\n\nJSON Schema:\n"
-        + json.dumps(schema, ensure_ascii=False)
-    )
+    json_task = _schema_prompt_task(schema, language_hint)
 
     # The response is validated locally, and a free-form generation
     # occasionally misses a cross-field constraint (a reading-order entry,
     # a bounding box a hair beyond the page edge). One page must not be
     # thrown away for that: retry with the validator's exact complaint so
     # the model can correct itself, and only fail after the last attempt.
-    max_attempts = 3
+    max_attempts = _SCHEMA_PROMPT_ATTEMPTS
     validation_failure: str | None = None
     parsed = None
     for attempt in range(1, max_attempts + 1):
-        task_text = json_task
-        if validation_failure:
-            task_text = (
-                f"{json_task}\n\nA previous attempt at this task returned "
-                "JSON that was rejected by the local validator with the "
-                "error below. Return the corrected, complete JSON object.\n"
-                f"Validator error:\n{validation_failure}"
-            )
+        task_text = _task_text_with_validator_error(
+            json_task, validation_failure
+        )
         request_started = time.perf_counter()
         try:
             response = active_client.messages.create(
@@ -1667,10 +1877,7 @@ def _process_manuscript_claude(
             raise VLMParseError(
                 "The online service returned no structured manuscript layout."
             )
-        if response_text.startswith("```"):
-            response_text = re.sub(
-                r"\A```[a-zA-Z]*\s*|\s*```\Z", "", response_text
-            ).strip()
+        response_text = _strip_code_fence(response_text)
         try:
             parsed = extraction_model.model_validate_json(response_text)
             break
@@ -1722,6 +1929,223 @@ def _process_manuscript_claude(
     )
 
 
+def _gemini_usage_dict(response: Any) -> dict[str, Any]:
+    """Normalize Gemini token accounting onto the shared usage field names."""
+    usage = getattr(response, "usage_metadata", None)
+    if usage is None:
+        return {}
+    if isinstance(usage, Mapping):
+        source: Any = usage
+        read = usage.get
+    else:
+        source = usage
+        read = lambda name: getattr(source, name, None)  # noqa: E731
+    values: dict[str, Any] = {}
+    for target, name in (
+        ("input_tokens", "prompt_token_count"),
+        ("output_tokens", "candidates_token_count"),
+        ("total_tokens", "total_token_count"),
+    ):
+        value = read(name)
+        if isinstance(value, (int, float)):
+            values[target] = value
+    return values
+
+
+def _gemini_response_text(response: Any) -> str:
+    """The concatenated text parts of the first candidate."""
+    text = getattr(response, "text", None)
+    if isinstance(text, str) and text.strip():
+        return text.strip()
+    for candidate in getattr(response, "candidates", None) or []:
+        content = getattr(candidate, "content", None)
+        parts = getattr(content, "parts", None) or []
+        joined = "".join(
+            part_text
+            for part in parts
+            if isinstance(part_text := getattr(part, "text", None), str)
+        ).strip()
+        if joined:
+            return joined
+    return ""
+
+
+def _gemini_finish_reason(response: Any) -> str | None:
+    for candidate in getattr(response, "candidates", None) or []:
+        reason = getattr(candidate, "finish_reason", None)
+        if reason is None:
+            continue
+        # The SDK returns an enum; its ``name`` is the stable wire value.
+        return str(getattr(reason, "name", reason)).upper()
+    return None
+
+
+def _process_manuscript_gemini(
+    image_path: Path | str,
+    *,
+    page_id: str | None,
+    client: Any | None,
+    api_key: str | None,
+    secrets: Mapping[str, Any] | Any | None,
+    model: str | None,
+    image_detail: ImageDetail,
+    reasoning_effort: ReasoningEffort,
+    rotation: int,
+    max_long_edge: int | None,
+    max_output_tokens: int,
+    timeout_seconds: float,
+    auto_straighten: bool,
+    language_hint: str | None = None,
+) -> VLMProcessingResult:
+    """Extract one page with the Gemini API and a prompt-carried schema."""
+    requested_model = select_gemini_vlm_model(model)
+    prepared = prepare_manuscript_image(
+        image_path,
+        rotation=rotation,
+        max_long_edge=max_long_edge or GEMINI_MAX_LONG_EDGE,
+        auto_straighten=auto_straighten,
+    )
+    extraction_model, _document_model, extraction_to_document = _layout_api()
+    schema = extraction_model.model_json_schema()
+    prompt_sha256 = hashlib.sha256(
+        EXTRACTION_INSTRUCTIONS.encode("utf-8")
+    ).hexdigest()
+    schema_sha256 = _json_hash(schema)
+    request_fingerprint = _json_hash(
+        {
+            "provider": "gemini",
+            "source_sha256": prepared.source_sha256,
+            "prepared_image_sha256": prepared.png_sha256,
+            "model": requested_model,
+            "prompt_version": VLM_PROMPT_VERSION,
+            "prompt_sha256": prompt_sha256,
+            "schema_sha256": schema_sha256,
+            "rotation": rotation,
+            "max_long_edge": max_long_edge,
+            "language_hint": resolve_language_hint(language_hint),
+        }
+    )
+
+    active_client = (
+        client
+        if client is not None
+        else create_gemini_client(
+            api_key=api_key,
+            secrets=secrets,
+            timeout_seconds=timeout_seconds,
+        )
+    )
+    try:
+        from google.genai import types as genai_types
+    except ImportError as exc:  # pragma: no cover - guarded by the factory
+        raise VLMConfigurationError(
+            "The google-genai package is required for Gemini page "
+            "reconstruction."
+        ) from exc
+
+    image_bytes = base64.b64decode(prepared.base64_data)
+    json_task = _schema_prompt_task(schema, language_hint)
+
+    max_attempts = _SCHEMA_PROMPT_ATTEMPTS
+    validation_failure: str | None = None
+    parsed = None
+    for attempt in range(1, max_attempts + 1):
+        task_text = _task_text_with_validator_error(
+            json_task, validation_failure
+        )
+        request_started = time.perf_counter()
+        try:
+            response = active_client.models.generate_content(
+                model=requested_model,
+                contents=[
+                    genai_types.Part.from_bytes(
+                        data=image_bytes, mime_type=prepared.mime_type
+                    ),
+                    genai_types.Part.from_text(text=task_text),
+                ],
+                config=genai_types.GenerateContentConfig(
+                    system_instruction=EXTRACTION_INSTRUCTIONS,
+                    response_mime_type="application/json",
+                    max_output_tokens=int(max_output_tokens),
+                    # A diplomatic transcription must not be resampled into
+                    # a more fluent reading of the same glyphs.
+                    temperature=0.0,
+                ),
+            )
+        except Exception as exc:
+            reason, batch_fatal = _request_failure_reason(exc)
+            raise VLMRequestError(
+                "The online page reconstruction request failed.",
+                reason=reason,
+                batch_fatal=batch_fatal,
+            ) from exc
+        latency_seconds = round(time.perf_counter() - request_started, 3)
+
+        finish_reason = _gemini_finish_reason(response)
+        if finish_reason in {"SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST"}:
+            raise VLMRefusalError(
+                "The online service could not process this manuscript page."
+            )
+        if finish_reason == "MAX_TOKENS":
+            raise VLMIncompleteResponseError("max_output_tokens")
+
+        response_text = _strip_code_fence(_gemini_response_text(response))
+        if not response_text:
+            raise VLMParseError(
+                "The online service returned no structured manuscript layout."
+            )
+        try:
+            parsed = extraction_model.model_validate_json(response_text)
+            break
+        except Exception as exc:
+            validation_failure = str(exc)[:1500]
+            if attempt == max_attempts:
+                raise VLMParseError(
+                    "The structured manuscript layout did not pass "
+                    f"validation after {max_attempts} attempts "
+                    f"({validation_failure[:300]})."
+                ) from exc
+
+    returned_model = (
+        _clean_secret(getattr(response, "model_version", None))
+        or requested_model
+    )
+    try:
+        document = extraction_to_document(
+            parsed,
+            page_id=page_id or Path(image_path).stem,
+            source_sha256=prepared.source_sha256,
+            provider="gemini",
+            model=returned_model,
+        )
+    except Exception as exc:
+        raise VLMParseError(
+            "The structured manuscript layout could not be reconstructed."
+        ) from exc
+
+    return VLMProcessingResult(
+        extraction=parsed,
+        document=document,
+        model_requested=requested_model,
+        model_returned=returned_model,
+        reasoning_effort=reasoning_effort,
+        image_detail=image_detail,
+        response_id=_clean_secret(getattr(response, "response_id", None)),
+        request_fingerprint=request_fingerprint,
+        prompt_version=VLM_PROMPT_VERSION,
+        prompt_sha256=prompt_sha256,
+        schema_sha256=schema_sha256,
+        source_sha256=prepared.source_sha256,
+        prepared_image_sha256=prepared.png_sha256,
+        prepared_width=prepared.width,
+        prepared_height=prepared.height,
+        usage=_gemini_usage_dict(response),
+        latency_seconds=latency_seconds,
+        provider="gemini",
+        straighten_applied=prepared.straighten_applied,
+    )
+
+
 def _process_manuscript_openai(
     image_path: Path | str,
     *,
@@ -1740,6 +2164,7 @@ def _process_manuscript_openai(
     max_verification_crops: int = DEFAULT_MAX_VERIFICATION_CROPS,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     auto_straighten: bool = True,
+    language_hint: str | None = None,
 ) -> VLMProcessingResult:
     """Extract one page with the OpenAI Responses API."""
     selected_effort: ReasoningEffort = reasoning_effort or (
@@ -1773,6 +2198,7 @@ def _process_manuscript_openai(
             "schema_sha256": schema_sha256,
             "rotation": rotation,
             "max_long_edge": max_long_edge,
+            "language_hint": resolve_language_hint(language_hint),
         }
     )
 
@@ -1801,7 +2227,10 @@ def _process_manuscript_openai(
                 {
                     "role": "user",
                     "content": [
-                        {"type": "input_text", "text": EXTRACTION_TASK},
+                        {
+                            "type": "input_text",
+                            "text": _extraction_task(language_hint),
+                        },
                         {
                             "type": "input_image",
                             "image_url": prepared.data_url,
@@ -1934,15 +2363,62 @@ def _provider_is_configured(
     *,
     secrets: Mapping[str, Any] | Any | None = None,
 ) -> bool:
+    """Whether ``provider`` has both its SDK installed and a key available."""
     if provider == "claude":
         return (
             importlib.util.find_spec("anthropic") is not None
             and resolve_claude_api_key(secrets=secrets) is not None
         )
+    if provider == "gemini":
+        return (
+            importlib.util.find_spec("google.genai") is not None
+            and resolve_gemini_api_key(secrets=secrets) is not None
+        )
     return (
         importlib.util.find_spec("openai") is not None
         and resolve_openai_api_key(secrets=secrets) is not None
     )
+
+
+def select_vlm_fallback_providers(
+    primary: VLMProvider,
+    *,
+    secrets: Mapping[str, Any] | Any | None = None,
+) -> tuple[VLMProvider, ...]:
+    """The services a page is retried on after ``primary`` fails, in order.
+
+    ``MDCS_VLM_FALLBACK_PROVIDERS`` takes a comma-separated list, so a
+    deployment can pin the order ("claude,gemini") or switch failover off
+    entirely with "none". When it is unset every other supported service is
+    tried in :data:`VLM_PROVIDERS` order. Services without an installed SDK
+    or a configured key are dropped, so an unconfigured fallback never turns
+    one failure into two.
+    """
+    configured = _clean_secret(os.environ.get("MDCS_VLM_FALLBACK_PROVIDERS"))
+    if configured is None:
+        names: list[str] = [name for name in VLM_PROVIDERS if name != primary]
+    else:
+        names = [
+            part.strip().lower()
+            for part in configured.split(",")
+            if part.strip()
+        ]
+        if any(name in {"none", "off"} for name in names):
+            return ()
+        unknown = [name for name in names if name not in set(VLM_PROVIDERS)]
+        if unknown:
+            raise VLMConfigurationError(
+                "MDCS_VLM_FALLBACK_PROVIDERS may only name "
+                f"{', '.join(VLM_PROVIDERS)}; found {unknown[0]!r}."
+            )
+
+    ordered: list[VLMProvider] = []
+    for name in names:
+        if name == primary or name in ordered:
+            continue
+        if _provider_is_configured(name, secrets=secrets):  # type: ignore[arg-type]
+            ordered.append(name)  # type: ignore[arg-type]
+    return tuple(ordered)
 
 
 def process_manuscript_vlm(
@@ -1964,19 +2440,21 @@ def process_manuscript_vlm(
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     provider: str | None = None,
     auto_straighten: bool = True,
+    language_hint: str | None = None,
 ) -> VLMProcessingResult:
     """Extract one photographed manuscript page into a structured document.
 
-    The active provider is chosen automatically; when both an OpenAI and a
-    Claude key are configured and the first service fails for a page, the
-    same page is retried once on the other service before the error is
-    surfaced. An explicitly forced ``provider`` or an injected ``client``
-    disables that automatic retry.
+    The active provider is chosen automatically. When a page fails on it,
+    the same page is retried on each remaining configured service in turn —
+    see :func:`select_vlm_fallback_providers` — and the first service's
+    error is surfaced if they all fail. An explicitly forced ``provider`` or
+    an injected ``client`` disables that automatic retry.
 
     The function performs no persistence and never degrades to a rough
-    draft itself.  Callers should catch ``VLMError`` and retain their local
-    OpenCV/Tesseract result.  Keeping this boundary strict prevents an
-    online failure from silently overwriting human corrections.
+    draft itself.  Callers should catch ``VLMError`` and leave the page
+    unread rather than writing a guess over it.  Keeping this boundary
+    strict prevents an online failure from silently overwriting human
+    corrections.
     """
     if image_detail not in {"low", "high", "original", "auto"}:
         raise ValueError("image_detail must be low, high, original, or auto.")
@@ -2000,6 +2478,23 @@ def process_manuscript_vlm(
     selected_provider = select_vlm_provider(provider, secrets=secrets)
 
     def run(active_provider: VLMProvider, use_client: Any | None) -> VLMProcessingResult:
+        if active_provider == "gemini":
+            return _process_manuscript_gemini(
+                image_path,
+                page_id=page_id,
+                client=use_client,
+                api_key=api_key if active_provider == selected_provider else None,
+                secrets=secrets,
+                model=model if active_provider == selected_provider else None,
+                image_detail=image_detail,
+                reasoning_effort=selected_effort,
+                rotation=rotation,
+                max_long_edge=max_long_edge,
+                max_output_tokens=max_output_tokens,
+                timeout_seconds=timeout_seconds,
+                auto_straighten=auto_straighten,
+                language_hint=language_hint,
+            )
         if active_provider == "claude":
             return _process_manuscript_claude(
                 image_path,
@@ -2015,6 +2510,7 @@ def process_manuscript_vlm(
                 max_output_tokens=max_output_tokens,
                 timeout_seconds=timeout_seconds,
                 auto_straighten=auto_straighten,
+                language_hint=language_hint,
             )
         return _process_manuscript_openai(
             image_path,
@@ -2033,38 +2529,44 @@ def process_manuscript_vlm(
             max_verification_crops=max_verification_crops,
             timeout_seconds=timeout_seconds,
             auto_straighten=auto_straighten,
+            language_hint=language_hint,
         )
 
-    fallback_provider: VLMProvider = (
-        "claude" if selected_provider == "openai" else "openai"
-    )
     try:
         return run(selected_provider, client)
     except VLMImageError:
         # The photograph itself is the problem; another service cannot help.
         raise
     except VLMError as first_error:
-        if (
-            provider is not None
-            or client is not None
-            or not _provider_is_configured(fallback_provider, secrets=secrets)
-        ):
+        if provider is not None or client is not None:
             raise
-        try:
-            return run(fallback_provider, None)
-        except VLMError:
-            raise first_error
+        for fallback_provider in select_vlm_fallback_providers(
+            selected_provider, secrets=secrets
+        ):
+            try:
+                return run(fallback_provider, None)
+            except VLMError:
+                # A fallback's own failure is never more informative than
+                # the one the user actually configured for; keep trying.
+                continue
+        raise first_error
 
 
 __all__ = [
     "DEFAULT_VLM_MODEL",
     "HIGH_ACCURACY_VLM_MODEL",
     "DEFAULT_CLAUDE_VLM_MODEL",
+    "DEFAULT_GEMINI_VLM_MODEL",
     "CLAUDE_MAX_LONG_EDGE",
+    "GEMINI_MAX_LONG_EDGE",
+    "VLM_PROVIDERS",
     "VLM_PROMPT_VERSION",
     "VERIFICATION_PROMPT_VERSION",
     "EXTRACTION_INSTRUCTIONS",
     "VERIFICATION_INSTRUCTIONS",
+    "PAGE_LANGUAGES",
+    "PAGE_LANGUAGE_LABELS",
+    "resolve_language_hint",
     "CropReading",
     "CropVerification",
     "PreparedImage",
@@ -2081,12 +2583,16 @@ __all__ = [
     "VLMParseError",
     "resolve_openai_api_key",
     "resolve_claude_api_key",
+    "resolve_gemini_api_key",
     "select_vlm_model",
     "select_claude_vlm_model",
+    "select_gemini_vlm_model",
     "select_vlm_provider",
+    "select_vlm_fallback_providers",
     "vlm_diagnostics",
     "create_openai_client",
     "create_claude_client",
+    "create_gemini_client",
     "prepare_manuscript_image",
     "prepare_block_crops",
     "verify_document_crops_vlm",

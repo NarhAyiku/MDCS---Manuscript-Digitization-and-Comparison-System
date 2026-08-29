@@ -1,11 +1,10 @@
-"""Read the uploaded book (reference) files without any AI service.
+"""Read the uploaded book (reference) files with the AI vision service.
 
-The Compare & Review page needs the published book as plain text. The book
-pages are printed or typewritten, so — unlike the handwritten manuscript —
-they read well with on-device OCR: Apple's Vision framework first (the same
-engine behind Live Text in Preview), falling back to Tesseract for a page
-when Vision is unavailable or fails. No page image ever leaves this
-computer and no AI credits are spent.
+The Compare & Review page needs the published book as plain text. Book
+pages go through the same AI vision reader as manuscript pages, so a book
+read on a laptop and a book read on the server produce the same text and
+the same Ghanaian characters — the on-device readers this used to rely on
+existed only on macOS and quietly degraded everywhere else.
 
 Everything is saved to disk as it happens so the work survives browser
 refreshes, app restarts, and the computer shutting down:
@@ -29,6 +28,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -38,10 +38,10 @@ from mdcs.core import (
     ProjectStore,
     ScannedReferenceError,
     decode_reference_upload,
-    preprocess_image,
-    run_tesseract_ocr,
 )
+from mdcs.layout import layout_to_plain_text
 from mdcs.reference_reading import _render_pdf_pages, is_pdf
+from mdcs.vlm import VLMError, process_manuscript_vlm
 
 ProgressCallback = Callable[[str], None]
 
@@ -51,67 +51,60 @@ STATE_FILENAME = "book_read.json"
 LOG_FILENAME = "book_read.log"
 MANIFEST_FILENAME = "book_manifest.json"
 
+#: Provider recorded for book pages read before the AI switch. Nothing
+#: writes them any more, but saved projects still carry them.
 APPLE_VISION_PROVIDER = "local_apple_vision"
 TESSERACT_PROVIDER = "local_tesseract"
 EMBEDDED_TEXT_PROVIDER = "embedded_text"
 
+#: Book pages are rendered at ~300 DPI, which is more pixels than any
+#: vision service resolves; capping the long edge keeps the request small
+#: without costing legibility.
+_AI_MAX_LONG_EDGE = 2000
+_AI_TIMEOUT_SECONDS = 300.0
+_AI_ATTEMPTS_PER_PAGE = 3
+_RETRY_DELAY_SECONDS = 8.0
+
 
 # --------------------------------------------------------------------------
-# On-device OCR engines
+# The page reader
 # --------------------------------------------------------------------------
 
 
-def apple_vision_available() -> bool:
-    try:
-        from ocrmac import ocrmac  # noqa: F401
-    except Exception:
-        return False
-    return sys.platform == "darwin"
-
-
-def read_page_with_apple_vision(
-    image_path: Path, languages: list[str] | None = None
-) -> str:
-    """Read one page image with Apple's on-device Vision OCR."""
-    from ocrmac import ocrmac
-
-    annotations = ocrmac.OCR(
-        str(image_path),
-        recognition_level="accurate",
-        language_preference=languages or ["en-US"],
-    ).recognize()
-    return "\n".join(text for text, _confidence, _bbox in annotations)
-
-
-def read_page_with_tesseract(
-    image_path: Path, work_dir: Path, language: str = "eng"
-) -> str:
-    processed_path = work_dir / f"{image_path.stem}_processed.png"
-    # Pages are rendered at ~300 DPI already; no further upscaling.
-    preprocess_image(image_path, processed_path, scale=1.0)
-    result = run_tesseract_ocr(
-        processed_path, language=language, page_segmentation_mode=3
-    )
-    processed_path.unlink(missing_ok=True)
-    return result.text
-
-
-def default_page_reader(
-    image_path: Path, work_dir: Path, language: str = "eng"
+def read_page_with_ai(
+    image_path: Path, work_dir: Path, language: str = "auto"
 ) -> tuple[str, str]:
-    """Read one page locally; returns (text, provider)."""
-    if apple_vision_available():
+    """Read one book page with the AI vision service; (text, provider).
+
+    A transient failure is retried with a growing pause. Book pages are
+    printed rather than handwritten, so the cheaper reading tier is enough
+    and the close-up crop check is unnecessary.
+    """
+    last_error: VLMError | None = None
+    for attempt in range(1, _AI_ATTEMPTS_PER_PAGE + 1):
         try:
-            return (
-                read_page_with_apple_vision(image_path),
-                APPLE_VISION_PROVIDER,
+            result = process_manuscript_vlm(
+                image_path,
+                page_id=image_path.stem,
+                high_accuracy=False,
+                max_long_edge=_AI_MAX_LONG_EDGE,
+                timeout_seconds=_AI_TIMEOUT_SECONDS,
+                verify_crops=False,
+                language_hint=language,
             )
-        except Exception:
-            pass
-    return (
-        read_page_with_tesseract(image_path, work_dir, language=language),
-        TESSERACT_PROVIDER,
-    )
+            return layout_to_plain_text(result.document), result.provider
+        except VLMError as exc:
+            last_error = exc
+            if getattr(exc, "batch_fatal", False) or attempt == (
+                _AI_ATTEMPTS_PER_PAGE
+            ):
+                raise
+            time.sleep(_RETRY_DELAY_SECONDS * attempt)
+    raise last_error  # pragma: no cover - the loop always raises or returns
+
+
+#: Kept as the name the reading loop and its tests inject around.
+default_page_reader = read_page_with_ai
 
 
 # --------------------------------------------------------------------------
@@ -279,11 +272,11 @@ class BookReadOutcome:
 def read_book(
     store: ProjectStore,
     *,
-    language: str = "eng",
+    language: str = "auto",
     progress: ProgressCallback | None = None,
     page_reader: Callable[[Path, Path, str], tuple[str, str]] | None = None,
 ) -> BookReadOutcome:
-    """Read every book page locally, saving each page's text as it finishes.
+    """Read every book page with AI, saving each page's text as it finishes.
 
     Pages that already have a saved text are skipped, so an interrupted run
     picks up where it stopped. When every page is done, the combined text is
@@ -315,7 +308,7 @@ def read_book(
                 continue
             report(
                 f"Reading page {page_number} of {total} ({entry['name']}) "
-                "on this computer…"
+                "with the AI vision service…"
             )
             image_path = _page_image_path(store, page_number)
             try:
@@ -374,6 +367,8 @@ def _save_book_provenance(
                 "provider"
             )
             if not isinstance(provider, str) or not provider:
+                # Only reachable for pages read before this manifest field
+                # existed, which was the Apple Vision era.
                 provider = APPLE_VISION_PROVIDER
             pages.append(
                 {
@@ -470,9 +465,9 @@ def _pid_running(pid: int) -> bool:
 
 
 def start_book_read(
-    project_root: Path, *, batch_id: str, language: str = "eng"
+    project_root: Path, *, batch_id: str, language: str = "auto"
 ) -> dict[str, Any]:
-    """Start the detached on-device book reading for one batch."""
+    """Start the detached AI book reading for one batch."""
     existing = book_read_status(project_root)
     if existing is not None and existing["running"]:
         raise RuntimeError(

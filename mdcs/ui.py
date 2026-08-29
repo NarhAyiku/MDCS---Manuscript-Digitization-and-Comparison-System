@@ -38,7 +38,7 @@ def quality_display(value: float | int | None) -> str:
 def page_label(page: dict[str, Any], *, rough: bool = False) -> str:
     status = status_label(page)
     if rough and not page.get("source_checked"):
-        status = "⚠ Rough draft — needs accurate re-read"
+        status = "⚠ Old offline draft — needs an AI re-read"
     return (
         f"Page {int(page['order']):03d} · {page['original_name']} · "
         f"{status}"

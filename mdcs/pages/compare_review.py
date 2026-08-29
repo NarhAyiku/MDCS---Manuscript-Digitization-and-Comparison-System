@@ -269,8 +269,8 @@ def _classify_reference_upload(filename: str, data: bytes) -> dict:
 
 
 def _reading_minutes(page_count: int) -> str:
-    """A friendly on-device reading estimate (~1.5 s per page)."""
-    minutes = max(1, round(page_count * 1.5 / 60))
+    """A friendly AI reading estimate (~12 s per page, six at a time)."""
+    minutes = max(1, round(page_count * 12 / 6 / 60))
     return f"about {minutes} minute{'s' if minutes != 1 else ''}"
 
 
@@ -284,17 +284,17 @@ def _start_book_read(store: ProjectStore) -> None:
 
 
 def _render_book_read_panel(store: ProjectStore, status: dict) -> None:
-    """Progress for the on-device book reading, straight from disk."""
+    """Progress for the AI book reading, straight from disk."""
     progress = book_read_progress(store)
     done = progress["done"] if progress else 0
     total = progress["total"] if progress else 0
     if status["running"]:
         st.info(
-            f"MDCS is reading the book on this computer — no AI credits are "
-            f"used. {done} of {total} pages are done so far. Every finished "
-            "page is saved immediately, so you can refresh, close the "
-            "browser, or shut the computer down; the reading continues (or "
-            "resumes) where it stopped."
+            f"MDCS is reading the book with the AI vision service. {done} "
+            f"of {total} pages are done so far. Every finished page is "
+            "saved immediately, so you can refresh, close the browser, or "
+            "shut the computer down; the reading continues (or resumes) "
+            "where it stopped."
         )
         if total:
             st.progress(done / total)
@@ -382,9 +382,9 @@ def _render_saved_book(store: ProjectStore) -> None:
         return
     read_column, clear_column = st.columns([1.6, 1])
     label = (
-        "Continue reading the saved book — free, on this computer"
+        "Continue reading the saved book with AI"
         if progress and progress["done"]
-        else "Read the saved book — free, on this computer"
+        else "Read the saved book with AI"
     )
     if read_column.button(label, type="primary", key="read_saved_book"):
         _start_book_read(store)
@@ -585,9 +585,10 @@ def render(store: ProjectStore) -> None:
         )
     if rough_pages:
         st.error(
-            f"{len(rough_pages)} page(s) still originate from the rough local "
-            "reader, which may replace Ghanaian or phonetic characters. Re-read "
-            "them accurately or source-check them before accepting differences."
+            f"{len(rough_pages)} page(s) still originate from the retired "
+            "offline reader, which may replace Ghanaian or phonetic "
+            "characters. Re-read them with AI or source-check them before "
+            "accepting differences."
         )
     if missing_pages:
         st.warning(
@@ -622,21 +623,18 @@ def render(store: ProjectStore) -> None:
                 _render_book_read_panel(store, book_status)
         else:
             _render_saved_book(store)
+        # No format filter: a published edition arrives as a document, a
+        # PDF, or photographs of its pages, and which one it is gets worked
+        # out from the file rather than from a list the person must match.
         uploaded_references = st.file_uploader(
             "Upload book files",
-            type=[
-                "txt", "md", "docx", "pdf",
-                "jpg", "jpeg", "png", "tif", "tiff", "bmp", "webp",
-                "heic", "heif", "avif", "gif",
-            ],
             accept_multiple_files=True,
             help=(
-                "You can upload one or several TXT, Markdown, Word, or PDF "
-                "documents or photos of the pages, or paste the text below. "
-                "Several files are combined in filename order. Scanned PDFs "
-                "and photos are read on this computer — free, no AI "
-                "credits — and saved into MDCS so a refresh never loses "
-                "them."
+                "Upload the published edition — a document, or photographs "
+                "of its pages — or paste the text below. Several files are "
+                "combined in filename order. Pictures of pages are read by "
+                "the AI vision service and saved into MDCS so a refresh "
+                "never loses them."
             ),
         )
         if uploaded_references:
@@ -687,8 +685,8 @@ def render(store: ProjectStore) -> None:
                     )
                     parts.append(
                         f"{scanned_page_count} scanned {page_word} that MDCS "
-                        "will read on this computer — no internet or AI "
-                        f"credits, {_reading_minutes(scanned_page_count)}"
+                        "will read with the AI vision service, "
+                        f"{_reading_minutes(scanned_page_count)}"
                     )
                 file_word = "file" if len(readable) == 1 else "files"
                 st.info(
@@ -697,8 +695,7 @@ def render(store: ProjectStore) -> None:
                 )
                 if scanned_page_count:
                     if st.button(
-                        "Save the book & start reading — free, on this "
-                        "computer",
+                        "Save the book & start reading with AI",
                         type="primary",
                         disabled=book_read_running,
                         help=(

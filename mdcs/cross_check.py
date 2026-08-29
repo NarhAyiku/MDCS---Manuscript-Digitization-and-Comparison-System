@@ -6,7 +6,7 @@ sent back to the AI service. A page is "not done well" when any of these
 saved signals is present:
 
 - it has no reading at all;
-- its only reading is a rough local draft (including AI-failure fallbacks);
+- its only reading is a draft from the retired offline reader;
 - its recorded independent close-up check failed;
 - the text the reviewer currently sees still contains ``⟦unclear⟧`` markers
   or sections the close-up check flagged as disputed, unclear, or cropped.
@@ -37,7 +37,7 @@ def cross_check_reasons(store: ProjectStore, page_id: str) -> list[str]:
     if not status["has_reading"]:
         return ["it has not been read yet"]
     if status["provider"] not in ACCURATE_AI_PROVIDERS:
-        return ["its only reading is a rough local draft"]
+        return ["its only reading is an old offline draft"]
 
     reasons: list[str] = []
     if verification_error(store, page_id):

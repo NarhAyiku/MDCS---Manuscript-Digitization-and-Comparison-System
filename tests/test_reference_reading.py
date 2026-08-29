@@ -87,11 +87,9 @@ class ReferenceReadingTests(unittest.TestCase):
         self.assertEqual(provenance["source_name"], "book.pdf")
         self.assertEqual(provenance["page_count"], 2)
 
-    def test_failed_ai_page_retries_then_falls_back_to_local_reader(
+    def test_failed_ai_page_is_reported_never_replaced_with_a_draft(
         self,
     ) -> None:
-        local = mock.Mock()
-        local.text = "rough words"
         with mock.patch(
             "mdcs.reference_reading.process_manuscript_vlm",
             side_effect=[
@@ -100,21 +98,17 @@ class ReferenceReadingTests(unittest.TestCase):
                 VLMError("service unavailable"),
                 VLMError("service unavailable"),
             ],
-        ) as vlm, mock.patch(
-            "mdcs.reference_reading.time.sleep"
-        ), mock.patch(
-            "mdcs.reference_reading.preprocess_image"
-        ), mock.patch(
-            "mdcs.reference_reading.run_tesseract_ocr", return_value=local
-        ):
+        ) as vlm, mock.patch("mdcs.reference_reading.time.sleep"):
             result = read_scanned_document(
                 "book.pdf", _scanned_pdf(2), work_dir=self.work_dir
             )
         self.assertEqual(vlm.call_count, 4)
-        self.assertEqual(result.text, "Good page\n\nrough words")
-        self.assertEqual(result.fallback_pages, [2])
-        self.assertIn("service unavailable", result.pages[1].warning)
-        self.assertEqual(result.failures, [])
+        # The good page still contributes; the failed one is absent from
+        # the text rather than represented by a guess.
+        self.assertEqual(result.text, "Good page")
+        self.assertEqual(result.fallback_pages, [])
+        self.assertEqual([number for number, _ in result.failures], [2])
+        self.assertIn("service unavailable", result.failures[0][1])
 
     def test_transient_ai_failure_recovers_on_retry(self) -> None:
         with mock.patch(
@@ -131,7 +125,7 @@ class ReferenceReadingTests(unittest.TestCase):
         self.assertEqual(result.text, "Recovered page")
         self.assertEqual(result.fallback_pages, [])
 
-    def test_page_failing_both_readers_is_reported_not_fatal(self) -> None:
+    def test_one_unreadable_page_does_not_lose_the_rest(self) -> None:
         with mock.patch(
             "mdcs.reference_reading.process_manuscript_vlm",
             side_effect=[
@@ -140,18 +134,26 @@ class ReferenceReadingTests(unittest.TestCase):
                 VLMError("no api key"),
                 _fake_vlm_result("Second page"),
             ],
-        ), mock.patch(
-            "mdcs.reference_reading.time.sleep"
-        ), mock.patch(
-            "mdcs.reference_reading.preprocess_image",
-            side_effect=RuntimeError("no tesseract"),
-        ):
+        ), mock.patch("mdcs.reference_reading.time.sleep"):
             result = read_scanned_document(
                 "book.pdf", _scanned_pdf(2), work_dir=self.work_dir
             )
         self.assertEqual(result.text, "Second page")
         self.assertEqual(len(result.failures), 1)
         self.assertEqual(result.failures[0][0], 1)
+
+    def test_the_named_language_reaches_the_vision_request(self) -> None:
+        with mock.patch(
+            "mdcs.reference_reading.process_manuscript_vlm",
+            return_value=_fake_vlm_result("A page"),
+        ) as vlm:
+            read_scanned_document(
+                "book.pdf",
+                _scanned_pdf(1),
+                work_dir=self.work_dir,
+                language="ewe",
+            )
+        self.assertEqual(vlm.call_args.kwargs["language_hint"], "ewe")
 
     def test_multiple_documents_read_as_one_continuous_text(self) -> None:
         with mock.patch(

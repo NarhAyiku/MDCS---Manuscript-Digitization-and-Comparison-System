@@ -714,8 +714,8 @@ def _book_page_document(page: BookPage, created_at: str) -> LayoutDocument:
         page_id=identifier,
         source_sha256="",
         extraction_id=identifier,
-        provider="local_book_ocr",
-        model="apple_vision/tesseract",
+        provider="book_reading",
+        model="ai_vision",
         created_at=created_at,
         blocks=blocks,
     )

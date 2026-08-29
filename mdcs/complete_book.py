@@ -46,6 +46,24 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 BOOK_BATCH_KIND = "complete_book"
 SETTINGS_FILENAME = "complete_book.json"
 
+
+def new_book_name(existing_count: int) -> str:
+    """The name a newly started e-book gets before anyone renames it."""
+    return "E-Book" if existing_count == 0 else f"E-Book {existing_count + 1}"
+
+
+def new_book_description() -> str:
+    """The description a newly started e-book carries until it is described.
+
+    A batch is never left with an empty description: an unnamed shelf of
+    "E-Book 2, E-Book 3, E-Book 4" is exactly what makes a workspace
+    unusable after a few books.
+    """
+    return (
+        "A new e-book. Add the photographs, then describe which book this "
+        "is so you know it later."
+    )
+
 #: Header roles that open a chapter or major part in the AI layout reading.
 _CHAPTER_ROLES = frozenset({"chapter", "title"})
 _SECTION_ROLE = "section"
@@ -765,8 +783,9 @@ def build_book_draft(
                 entry.warnings.append(str(warning))
             if not entry.accurate_reading:
                 entry.warnings.append(
-                    "Only a rough local draft exists for this page — "
-                    "read it accurately before trusting its wording."
+                    "Only a draft from the retired offline reader exists "
+                    "for this page — re-read it with AI before trusting its "
+                    "wording."
                 )
         _apply_manual_kind(entry, manual_kinds.get(page["id"], KIND_AUTO))
         if not status["has_reading"] and not (
@@ -855,8 +874,9 @@ def build_book_draft(
         )
     if draft.rough_count:
         draft.notices.append(
-            f"{draft.rough_count} page(s) only have a rough local draft. "
-            "Re-read them accurately before downloading the final book."
+            f"{draft.rough_count} page(s) still carry a draft from the "
+            "retired offline reader. Re-read them with AI before "
+            "downloading the final book."
         )
     return draft
 

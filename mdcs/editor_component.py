@@ -732,7 +732,7 @@ export default function(component) {
 
   const blocks = Array.isArray(data.blocks) ? data.blocks : [];
   if (blocks.length === 0) {
-    page.appendChild(element("div", "empty-editor", "No reconstructed text is available yet. Read the page accurately or create a rough local draft first."));
+    page.appendChild(element("div", "empty-editor", "No reconstructed text is available yet. Read the page with AI first."));
   }
 
   blocks.forEach(function(block) {

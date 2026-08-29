@@ -1171,3 +1171,287 @@ EL-046 payload cap, supporting the conclusion that the earlier verification
 failures were the same oversized-payload problem. EL-042 is now Resolved;
 keep the reverify script as the standard repair for any future
 close-up-check failure.
+
+## EL-047 — A detached worker inherits no `.env`, so a key-less child fails every page
+
+- **Date:** 2026-08-29
+- **Status:** Resolved
+- **Area:** Background workers and configuration
+- **Observation:** While moving book (reference) page reading from
+  on-device OCR to the AI vision service, `scripts/mdcs_read_book.py` —
+  the detached worker behind Compare & Review's book reading — turned out
+  never to call `load_project_environment()`. It had never needed to: the
+  on-device readers required no credentials. `scripts/mdcs_read_all.py`
+  loads the project `.env`; its book counterpart did not.
+- **Evidence:** The worker is started with `subprocess.Popen(...,
+  start_new_session=True)` from Streamlit. On a machine where the key
+  lives only in the project `.env` — the documented local setup — the
+  child process would have resolved no API key and raised
+  `VLMConfigurationError` on page 1, then on every page, with the failure
+  visible only in `book_read.log`. Caught by reading the worker before
+  switching its reader, not by a test: the test suite injects a
+  `page_reader`, so it never exercises credential resolution in the child.
+- **Learning:** Changing a component from "needs nothing" to "needs a
+  secret" silently changes every launcher that starts it. A detached
+  process is not a function call: it inherits the parent's *process*
+  environment, and a `.env` file is not part of that until something loads
+  it. Whenever a code path gains a credential dependency, audit every
+  entry point that reaches it — especially ones a test double bypasses.
+- **Prevention / next check:** `scripts/mdcs_read_book.py` now calls
+  `load_project_environment(APP_ROOT / ".env")` before touching the store,
+  matching `mdcs_read_all.py`. Before trusting the first real book run,
+  start one and confirm `book_read.log` shows page text rather than a
+  repeated configuration error. A worker-level test that asserts every
+  detached entry point loads the project environment would close this
+  class of gap properly.
+
+## EL-048 — A working credential can hide malformed dotenv syntax
+
+- **Date:** 2026-08-29
+- **Status:** Open
+- **Area:** Configuration and deployment parity
+- **Observation:** After replacing the Gemini credential, all three provider
+  keys and SDKs appeared configured and a live Gemini `models.list` request
+  succeeded, but `python-dotenv` still emitted a parse warning for one
+  non-comment line in the project `.env`.
+- **Evidence:** A redacted structural inspection reported only line kinds,
+  variable names, and lengths; it found one line that was neither blank, a
+  comment, nor a valid assignment. No credential value was printed or copied.
+  The loader continued past that line, so current provider detection alone did
+  not reveal that the file was malformed.
+- **Learning:** “The key works in this process” does not prove the whole dotenv
+  file is valid or that a fresh worker will inherit the same configuration.
+  Permissive parsers may skip one bad line while loading later assignments,
+  leaving a warning that is easy to miss and behavior that depends on which
+  variables were already present in the process.
+- **Prevention / next check:** Correct or remove the malformed line without
+  exposing adjacent values, then run a redacted dotenv doctor from a clean
+  process. Add that syntax check to the deploy-ready gate. Hosted deployments
+  remain isolated from this local defect because Render supplies individual
+  environment variables and sets `MDCS_LOAD_DOTENV=0`.
+
+## EL-049 — Model discovery does not prove a model can serve a page now
+
+- **Date:** 2026-08-29
+- **Status:** Mitigated by provider failover; model choice remains open
+- **Area:** Gemini availability and live-provider validation
+- **Observation:** The replacement Gemini key was accepted and
+  `models.list` included the configured `gemini-3.7-flash`, but the first
+  synthetic image-to-layout request ended in a 503 high-demand response after
+  the SDK's retries. The identical adapter path using `gemini-3.5-flash`
+  completed in 10.143 seconds and returned a valid four-block layout.
+- **Evidence:** Both requests used a disposable page containing only explicit
+  connectivity-test wording—no manuscript or private project material. The
+  successful request recorded 4,163 input tokens, 572 output tokens, and 6,039
+  total tokens. The failed request was classified as a sanitized
+  `VLMRequestError` whose underlying provider category was `ServerError`.
+- **Learning:** A valid credential and a model appearing in discovery prove
+  account access, not current serving capacity. A newer configured model can
+  be temporarily less usable than another available model, and SDK retries can
+  turn one 503 into minutes of interactive latency.
+- **Prevention / next check:** Keep cross-provider failover enabled, do not
+  treat model listing as a page-read smoke test, and benchmark candidate Gemini
+  models on the same explicitly authorized 10–20 ground-truth pages before
+  changing the default. Record success rate and latency as well as CER/WER.
+
+## EL-050 — A product split must lead the page, and privacy copy must name the boundary
+
+- **Date:** 2026-08-29
+- **Status:** Resolved for the public landing
+- **Area:** Product communication, privacy, and responsive design
+- **Observation:** MDCS had two separate application modes, but visitors first
+  met a broad hero, a separate e-book corner button, four claim pills, three
+  statistic cards, and a scanning-bureau comparison before the two paths were
+  fully explained. The hero also said “Nothing leaves this computer,” which
+  contradicted the real explicit page-reading transfer, and a later panel said
+  no account was needed after Supabase sign-in had been implemented.
+- **Evidence:** A 1440 × 1200 browser baseline showed the product cards below
+  the initial hierarchy. The redesigned landing puts exactly two cards first,
+  compares their use, review work, and outputs directly, and gives each a
+  separate process and trial. A 390 × 844 browser audit exposed Streamlit
+  stacking the three panel controls vertically; a targeted responsive rule now
+  keeps them in one row. Final desktop and mobile audits reported no horizontal
+  overflow and no rendered exceptions. Eleven landing tests assert both paths
+  and reject the stale absolute privacy/account wording; the canonical suite
+  passed 373 tests plus 7 subtests.
+- **Learning:** When one application contains two products, an extra shortcut
+  is not enough—the distinction must be the first decision and remain visible
+  through process, examples, and outputs. Privacy language must describe what
+  crosses the boundary, when, and by whose action; an attractive absolute
+  claim becomes misleading as soon as one explicit online action exists.
+- **Prevention / next check:** Preserve the two-path content test and the
+  explicit-transfer wording. Re-run desktop and phone browser audits whenever
+  landing navigation, authentication, storage, or provider behavior changes.
+  If either workspace gains a materially new job, update the direct comparison
+  before adding more promotional claims above it.
+
+## EL-051 — A shared active-batch pointer let one product move the other's selection
+
+- **Date:** 2026-08-29
+- **Area:** `mdcs/core.py`, `app.py`, product separation
+- **Observation:** MDCS presented two products, but the separation existed
+  only in the UI. Both drew from one `ProjectStore` with a single
+  `active_batch_id`, and the manuscript batch selector was filtered by
+  `kind` at each call site. Opening an e-book therefore moved the *global*
+  active batch; the manuscript side then noticed its selection pointed at a
+  foreign batch and silently fell back to its own first batch. A person who
+  had Batch 6 open, made an e-book, and came back found Batch 1 open
+  instead. Each sidebar also carried a button straight into the other
+  product, so the two were one click apart in both directions.
+- **Evidence:** `app.py` filtered e-book batches out of the selector and
+  then commented that "coming back from the E-Book Studio can leave an
+  e-book batch active" — the fallback was written down as expected
+  behaviour rather than recognised as a lost selection. No test covered
+  what the manuscript side had open after a visit to the studio.
+  `tests/test_product_separation.py::test_opening_one_products_batch_leaves_the_others_alone`
+  now fails against the old single-pointer manifest and passes against
+  `active_batch_by_product`.
+- **Learning:** Filtering a list at the point of display is a presentation
+  decision, not a boundary. As long as one shared pointer and one shared
+  session namespace sit underneath, every new call site is another chance to
+  forget the filter, and the leak shows up as quietly-wrong state rather
+  than as an error. A boundary between two products has to be enforced
+  where the state lives: `select_batch_for_product()` and
+  `delete_batch(..., product=...)` now refuse a batch belonging to the other
+  product, so a stale widget value or a hand-built request cannot cross it
+  either. The same argument applies to session state — a hand-maintained
+  list of keys to clear drifts, while dropping a whole namespace cannot.
+- **Prevention / next check:** Keep the both-directions cross-link test: it
+  asserts by key *and* by button label, so a re-added shortcut fails the
+  suite rather than passing review. Any new per-batch state belongs in the
+  product's session namespace, and any new batch listing must come from
+  `batches_for_product()`. If the two products ever need genuinely separate
+  storage, the remaining shared surface is one project folder and one
+  manifest.
+
+## EL-052 — A paid page reader shipped with no way to see the bill before the run
+
+- **Date:** 2026-08-29
+- **Area:** `mdcs/cost.py`, E-Book Studio
+- **Observation:** After Tesseract was removed, every page cost money, and a
+  book is 300 to 700 pages. The app offered no figure for either the money
+  or the wait before the run began. The consequences are in this ledger
+  already: runs died mid-book on exhausted credits (`background_read.log`
+  ends in a wall of `credit_balance_exhausted` failures, leaving the
+  731-page book at 346 pages read), which is exactly the failure a
+  before-the-run estimate exists to prevent.
+- **Evidence:** The project's own artifacts held the answer the whole time.
+  523 saved `gpt-5.6-terra` readings give a median of 5,905 input and 2,087
+  output tokens per page — about $0.033–$0.044 per page at the rates
+  recorded on 2026-07-31 — and the completed runs give the wall clock: 340
+  book pages in 32.1 minutes at six concurrent readers. Those figures
+  reconcile with the owner's own history, where a $17 top-up covered a
+  341-page batch.
+- **Learning:** When a feature spends the user's money per item, the
+  estimate is part of the feature, not documentation. Two constraints keep
+  such an estimate honest: measure it from the project's own history rather
+  than from a guess, and report a range, because output length is the
+  dominant cost driver and is not knowable before the page is read. A model
+  whose rate is not recorded must report *no price* rather than a plausible
+  one; a wrong number is worse than a visible gap. Rates live in
+  configuration (`MDCS_MODEL_RATES`) because a published price is a fact
+  about a vendor on a date, and this file will not be edited when it moves.
+- **Prevention / next check:** The estimate has never been reconciled
+  against a provider invoice. The next authorized full-book run should
+  record the estimate shown beforehand and the actual billed amount
+  afterwards, and this entry should be superseded with the comparison. If
+  they diverge by more than the stated range, the token measurement — not
+  the range — is what to re-examine.
+
+## EL-053 — The large-book start button called an interface that no longer existed
+
+- **Date:** 2026-08-29
+- **Status:** Resolved
+- **Area:** E-Book Studio, detached reading, product job isolation
+- **Observation:** The E-Book Studio rendered successfully and its chooser
+  tests passed, but its actual reading helpers still called two older
+  interfaces: `_read_inline()` supplied `reading_mode="accurate_ai"` to
+  `read_pages()`, and `_start_reading()` supplied `mode="accurate"` and
+  `send_to_ai=True` to `start_background_read()`. None of those keyword
+  arguments exists in the current functions. A small book would therefore
+  raise a `TypeError` inside the inline path, and a book over eight pages
+  would raise before its detached reader started. The singleton
+  `background_read.json` / `background_read.log` pair also meant a running
+  manuscript job could block an e-book job or have its visible progress
+  overwritten by it.
+- **Evidence:** Signature inspection found the mismatch before any source page
+  was transmitted. A focused regression now calls `_start_reading()` with
+  nine pages and asserts the exact supported arguments. The background-runner
+  suite starts manuscript and e-book channels concurrently, confirms their
+  PIDs, batch IDs, state files, and log files stay distinct, then stops and
+  dismisses each independently. The canonical suite passed 405 tests plus 7
+  subtests after the fix.
+- **Learning:** A page that renders is not proof that a paid action behind a
+  consent button can start. Mock-heavy UI tests often stop at the button's
+  presence, while interface drift stays dormant in the branch that contacts
+  the worker. Product separation must include job state as well as navigation,
+  session state, and batch lists; a single process-state file is a hidden
+  connection even when both sidebars look independent.
+- **Prevention / next check:** Keep one test that crosses each deferred-action
+  boundary far enough to assert its real callee signature without contacting
+  a provider. Any new product-level background task needs a named state/log
+  channel (or a real job table), and deletion must remain disabled while that
+  product's batch is actively being read.
+
+## EL-053 — Deduplicating pages on pixels alone would have deleted every blank leaf
+
+- **Date:** 2026-08-29
+- **Area:** `mdcs/intake.py`, `mdcs/core.py::add_uploads`
+- **Observation:** Opening page import to PDFs and multi-page scans meant one
+  uploaded file could become hundreds of pages. The existing duplicate
+  guard hashes page bytes, which is correct for "the same photograph was
+  uploaded twice" and silently wrong for "two pages of this book look
+  identical". A book's blank leaves render to exactly the same pixels, so
+  the second, third, and fourth blank sheet of a PDF would all have been
+  discarded as duplicates — losing sheets from a product whose stated rule
+  is that it reproduces the book as photographed.
+- **Evidence:** The first run of
+  `tests/test_intake.py::test_a_pdf_upload_becomes_ordered_pages_in_the_batch`
+  imported **1** page from a 3-page PDF whose pages were identical. The
+  fixture was not contrived for this; it was a plain three-page PDF, and
+  the bug appeared immediately. `test_identical_pages_inside_one_file_stay_separate_pages`
+  now pins the behaviour: four identical rendered pages produce one distinct
+  byte string and four distinct identities.
+- **Learning:** A content hash answers "are these the same bytes", which is
+  not the same question as "are these the same page". Identity for a page
+  taken out of a container has to include *where it came from* — the source
+  file's hash and the page's position — so that repeating the container
+  repeats the identities exactly while distinct positions stay distinct.
+  The general lesson: when a feature changes one input into many, every
+  identity, ordering, and deduplication rule written for the one-to-one case
+  has to be re-derived rather than inherited.
+- **Prevention / next check:** Keep the blank-leaf test. Any future intake
+  path that expands one upload into several pages must produce identities
+  through `mdcs.intake`, never by hashing the page bytes at the call site.
+  If page-level deduplication is ever wanted *within* a book, it has to be
+  an explicit reviewer-facing feature, not a side effect of storage.
+
+## EL-054 — A visible format list is a promise the product then has to keep
+
+- **Date:** 2026-08-29
+- **Area:** uploaders across both products
+- **Observation:** Every uploader advertised what it accepted — help text
+  reading "Any image file works — JPG, PNG, HEIC, TIFF, and more", and
+  `type=[...]` filters that made Streamlit print its own extension list in
+  the widget caption. The lists were simultaneously *too generous* (they
+  implied PDFs and multi-page TIFFs worked, which `_validate_image` rejected
+  outright) and *too mean* (they turned an ordinary upload into a
+  compliance exercise, and the browser-level filter hid files a person could
+  see in their own folder).
+- **Evidence:** `mdcs/core.py` raised "Multi-page image files are not
+  supported in this MVP" for exactly the files the copy invited. Streamlit's
+  own documentation notes the `type` filter is a best-effort check with no
+  security guarantee, and its generated helper strings cannot be customised —
+  so declaring `type=` is itself the mechanism that prints the list.
+- **Learning:** Enumerating accepted formats in the interface is a product
+  claim, and it will drift from what the code can actually open in both
+  directions. The honest arrangement is to accept the file, decide what it
+  is from its bytes, and speak about format only when a specific file cannot
+  become pages — and then to describe *that file* rather than the policy.
+  Decode-then-re-encode is what makes permissiveness safe: it is also
+  OWASP's recommended image-rewriting defence, so the security boundary and
+  the friendly behaviour are the same mechanism.
+- **Prevention / next check:** No uploader may pass `type=`. A test asserts
+  that refusal messages never name a format extension; keep it. When a new
+  format genuinely cannot be opened (camera RAW today), the fix is a decoder,
+  not a line of copy telling people not to try.

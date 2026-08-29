@@ -19,7 +19,7 @@ Duplicate photographs of the same page are collapsed to the clearest copy
 
 Everything is read from files already stored in the project; no external
 service is contacted. Run scripts/mdcs_reread_reference.py first if the
-reference still holds rough local drafts.
+reference still holds drafts from the retired offline reader.
 
 Usage:
 
@@ -172,7 +172,7 @@ def _generate(args, store: ProjectStore, batch_id: str) -> int:
     ]
     if rough_pages:
         print(
-            f"WARNING: reference pages {rough_pages} still hold rough local "
+            f"WARNING: reference pages {rough_pages} still hold offline "
             "drafts. Run scripts/mdcs_reread_reference.py --send-to-ai first "
             "for clean text.",
             file=sys.stderr,

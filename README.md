@@ -11,7 +11,7 @@ published edition — without the pages ever leaving your control.
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Streamlit](https://img.shields.io/badge/built%20with-Streamlit-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
-[![Tests](https://img.shields.io/badge/tests-353%20passing-464836)](tests/)
+[![Tests](https://img.shields.io/badge/tests-373%20passing-464836)](tests/)
 [![Local first](https://img.shields.io/badge/data-local%20first-A6AC80)](#security-and-secrets)
 
 </div>
@@ -36,16 +36,18 @@ The app stores project data under `manuscript_project/`. Natural cleaned
 previews, machine-read text, human corrections, and the final comparison
 review are kept separately, and saved corrections retain local history.
 
-The app keeps an OpenCV and Tesseract offline path as a clearly labelled rough
-draft. When an OpenAI API key is configured, the primary reading action uses a
-full-detail vision model to identify page structure and independently re-read
-located close-ups. Suggested repairs for taped, torn, cropped, or displaced
-text stay outside the final text until a reviewer accepts them.
+Every page is read by an AI vision model — OpenAI by default, with Claude and
+Gemini as configurable alternatives and as automatic failover. There is one
+reading engine, so a page read on a laptop and the same page read on the
+server produce the same text and the same Ghanaian characters. The reader
+identifies page structure and keeps suggested repairs for taped, torn,
+cropped, or displaced text outside the final text until a reviewer accepts
+them. A reading that fails leaves the page unread rather than writing a guess
+over it.
 
 **The E-Book Studio** is the simpler side: photograph a hard-copy book, read
-the pages on-device, and download a formatted Word or PDF e-book. Book pages
-are read free with Apple's Vision framework on macOS (Tesseract elsewhere), so
-a whole book costs nothing in API credits and no page image leaves the machine.
+the pages with the same AI vision reader, and download a formatted Word or
+PDF e-book.
 
 Optional add-ons in the manuscript workspace:
 
@@ -62,7 +64,9 @@ Optional add-ons in the manuscript workspace:
 Every new development context should begin with the living
 [build-status handoff](docs/BUILD_STATUS.md) and the append-only
 [error and learning ledger](docs/ERROR_LEARNING.md). Repository-wide update,
-evidence, and secret-handling rules are defined in [AGENTS.md](AGENTS.md).
+evidence, secret-handling, shared-agent handoff, and deploy-readiness rules are
+defined in [AGENTS.md](AGENTS.md). [CLAUDE.md](CLAUDE.md) routes Claude into
+the same protocol so Codex and Claude leave one durable project record.
 
 ## Install
 
@@ -71,7 +75,6 @@ Python 3.11 or newer is recommended.
 ### macOS
 
 ```bash
-brew install tesseract
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
@@ -82,21 +85,17 @@ python -m pip install -r requirements.txt
 
 ```bash
 sudo apt-get update
-sudo apt-get install tesseract-ocr python3-venv
+sudo apt-get install python3-venv
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-Check the installed OCR languages:
-
-```bash
-tesseract --list-langs
-```
-
-The MVP defaults to English. A manuscript language must appear in that list
-before it can be selected in the app.
+No OCR engine is installed: reading happens at an AI vision service, so the
+same packages are all that either platform needs. Naming the page language in
+the app is a hint to the model about which alphabet to expect, not a language
+pack that has to be installed.
 
 ## Configuration
 
@@ -112,10 +111,13 @@ supplies them.
 
 | Variable | Purpose |
 | --- | --- |
-| `OPENAI_API_KEY` | Accurate AI page reading through OpenAI. |
+| `OPENAI_API_KEY` | AI page reading through OpenAI. |
 | `ANTHROPIC_API_KEY` | The same, through Claude. |
-| `MDCS_VLM_PROVIDER` | `openai` (default) or `claude`. |
-| `MDCS_VLM_MODEL`, `MDCS_CLAUDE_VLM_MODEL`, `MDCS_HIGH_ACCURACY_VLM_MODEL` | Model overrides; unset uses the built-in defaults. |
+| `GEMINI_API_KEY` | The same, through Gemini (`GOOGLE_API_KEY` also works). |
+| `MDCS_VLM_PROVIDER` | Which service reads a page: `openai` (default), `claude`, or `gemini`. Unset picks the first one with a key. |
+| `MDCS_VLM_FALLBACK_PROVIDERS` | Which services a failed page is retried on, in order (`claude,gemini`). Unset means every other configured service; `none` switches failover off. |
+| `MDCS_VLM_MODEL`, `MDCS_CLAUDE_VLM_MODEL`, `MDCS_GEMINI_VLM_MODEL`, `MDCS_HIGH_ACCURACY_VLM_MODEL` | Model overrides; unset uses the built-in defaults. |
+| `MDCS_MODEL_RATES` | Price per million tokens used to estimate what a reading run will cost, as `model:input/output` pairs (`gpt-5.6-terra:2/12,gpt-5.6-sol:5/30`). Unset uses the rates recorded in `mdcs/cost.py`. A model with no rate shows no price rather than a guess. |
 | `SUPABASE_URL`, `SUPABASE_ANON_KEY` | Supabase project for sign-in. Blank locally means no sign-in. |
 | `MDCS_REQUIRE_AUTH` | `1` refuses to open the workspace unless sign-in is configured and passed. Set on every hosted deployment. |
 | `MDCS_ALLOW_SIGN_UP` | `1` offers account creation in the app; unset invites people from the Supabase dashboard instead. |
@@ -123,8 +125,10 @@ supplies them.
 | `MDCS_SKIP_LANDING` | `1` opens straight into the workspace. |
 | `MDCS_LOAD_DOTENV` | `0` stops the app reading a local `.env`; set this on a hosted deployment. |
 
-No key is required to run MDCS. Local OCR — Tesseract everywhere, and Apple's
-Vision framework on macOS — works entirely offline.
+At least one provider key is required to read pages. Without one MDCS still
+runs — pages can be imported, organised, corrected, compared, and exported —
+but the reading action stays disabled rather than producing a lesser
+transcription.
 
 ## Accurate AI page reading
 
@@ -135,18 +139,31 @@ file, a `.streamlit/secrets.toml` copied from the example, or a plain
 environment variable set before starting Streamlit. MDCS loads `.env` without
 replacing a value already set in the process. Never commit any secret file.
 
-Pressing **Read Accurately with AI** is the explicit consent action that sends
-the selected page photograph to the configured provider. It uses the quality-first model
-preset, original image detail, and an independent close-up pass. MDCS requests
-no response storage and persists only the validated structured result and safe
-request metadata—it does not persist the API key, encoded request image, or
+Pressing **Read Pages with AI** is the explicit consent action that sends the
+selected page photographs to the configured provider. It uses the
+quality-first model preset and original image detail. MDCS requests no
+response storage and persists only the validated structured result and safe
+request metadata — it does not persist the API key, encoded request image, or
 unrestricted model response.
 
-**Create Rough Local Draft** does not call the online reader. It is an offline
-backup and is intentionally presented as rough because dense pages, Akan/Twi
-characters, footnotes, tape, and clipped text can require substantial
-correction. Review every transcription and proposed repair against the
-photograph.
+A transient failure is retried three times with a growing pause, then on each
+of the other configured services in turn. If they all fail, the page is left
+exactly as it was, with the reason recorded, so it can be read properly once
+the service is available. Nothing is ever written over a page as a guess.
+Review every transcription and proposed repair against the photograph.
+
+### Page language
+
+The **Page language** selector in the reading options names the language the
+pages are written in — Asante Twi, Fante, Ewe, Ga, Dangme, Dagbani, Dagaare,
+Gurene, Kasem, Nzema, Gonja, Kusaal, Likpakpaanl, Sisaala, or English — and
+that name travels with every request. It tells the model which alphabet to
+expect, which is what keeps Ɔ, Ɛ, Ŋ, Ɖ, Ƒ, Ɣ, Ɲ and tone marks from being
+flattened into English letters; the largest source of such substitutions is a
+model that has quietly settled on English. It is not permission to translate
+or correct: the reader still copies only what is visibly printed, including
+passages in another language. Leave it on **Detect from the page** for a
+mixed-language manuscript, or type any language the list does not name.
 
 ### Reading a whole batch
 
@@ -156,15 +173,15 @@ available from the command line, so a large batch does not depend on an open
 browser tab:
 
 ```bash
-python scripts/mdcs_read_all.py --list          # show what would be read
-python scripts/mdcs_read_all.py --send-to-ai    # accurate reading of the rest
-python scripts/mdcs_read_all.py --mode rough    # offline drafts only
+python scripts/mdcs_read_all.py --list        # show what would be read
+python scripts/mdcs_read_all.py --send-to-ai  # read the rest
+python scripts/mdcs_read_all.py --send-to-ai --language akan_twi
 ```
 
-`--send-to-ai` is the explicit consent flag for the accurate mode; without it
-no page photograph leaves the machine. Re-running the command is safe: pages
-that already have an accurate AI reading are skipped by default, and a failed
-page never replaces earlier AI work with a rough draft.
+`--send-to-ai` is the explicit consent flag; without it no page photograph
+leaves the machine. Re-running the command is safe: pages that already have
+an AI reading are skipped by default, and a failed page never replaces
+earlier work.
 
 ### Suggesting missing text
 
@@ -231,9 +248,10 @@ Start with 3–5 pages that represent the manuscript's range of conditions:
 - one skewed or unevenly lit page;
 - one page with unusual typography or damaged text.
 
-Use **Read Accurately with AI** for the pilot pages. The **Balanced**, **Strong
-contrast**, and **Black and white** settings prepare inspection images and the
-rough local backup; they do not replace a better photograph or a human-verified
+Use **Read Pages with AI** for the pilot pages. The **Balanced**, **Strong
+contrast**, and **Black and white** settings only prepare the inspection image
+you review beside the text — the reader always sees the original photograph —
+and they do not replace a better photograph or a human-verified
 transcription. Review every page before treating comparison or export as
 authoritative.
 
@@ -252,8 +270,8 @@ python scripts/mdcs_eval.py report                     # CER, WER, block F1
 ```
 
 `report` writes `manuscript_project/evaluation/report.json` and `report.md`,
-comparing local Tesseract with each stored provider reading. It contacts no
-provider and changes no manuscript text.
+comparing each stored provider reading against the verified transcription. It
+contacts no provider and changes no manuscript text.
 
 Transcribe exactly what the photograph shows. Do not translate, modernise,
 or correct the printed spelling — if the page prints `Odomankoma` in a
@@ -277,7 +295,8 @@ way.
   `127.0.0.1`, so a local run is not reachable from the rest of the network.
 - **Nothing leaves the machine without an explicit action.** Sending a page to
   a vision model is a button press in the app, or the `--send-to-ai` flag on
-  the command line. Rough local drafts and E-Book Studio reading are offline.
+  the command line. Importing, organising, correcting, comparing, and
+  exporting all work without contacting anything.
 - **Sign-in is Supabase-backed and fails shut.** Configure `SUPABASE_URL` and
   `SUPABASE_ANON_KEY` and the workspace asks for an account; set
   `MDCS_REQUIRE_AUTH=1` and a missing or broken configuration closes the door
@@ -315,25 +334,25 @@ Full detail, the Linux caveats, and the comparison of hosts are in the
 app.py                  Streamlit entry point and navigation
 mdcs/                   Application package
   core.py               Project store, manifest, page state
-  vlm.py                Vision-model boundary (OpenAI and Claude)
+  vlm.py                Vision-model boundary (OpenAI, Claude, Gemini)
   reading.py            Shared page-reading pipeline
-  book_reading.py       On-device OCR for the E-Book Studio
+  book_reading.py       AI page reading for the E-Book Studio
   background_reading.py Detached batch runs that survive reruns
   landing.py            Landing pages and brand entry
   auth.py               Supabase sign-in gate for the workspace
   pages/                One module per navigation destination
 scripts/                Command-line equivalents of the batch actions
-tests/                  Test suite (353 tests)
+tests/                  Test suite (373 tests)
 docs/                   Build status, error ledger, deployment guide
 assets/                 Branding and landing imagery
 ```
 
 ## Tests
 
-The core tests use Python's standard library test runner:
+Run the canonical test suite from the project environment:
 
 ```bash
-python -m unittest discover -s tests -v
+.venv/bin/python -m pytest tests -q
 ```
 
 To check that the Streamlit entry point imports:
@@ -345,9 +364,8 @@ python -m py_compile app.py mdcs/core.py
 ## MVP boundaries
 
 - One local manuscript project is active at a time.
-- Local text reading depends on installed Tesseract language data.
-- Accurate AI reading is optional and requires an OpenAI or Anthropic API
-  key; the rough local draft remains available offline.
+- Page reading requires an OpenAI, Anthropic, or Gemini API key. There is no
+  offline reading path: a page with no service configured stays unread.
 - Single-frame JPEG, PNG, TIFF, BMP, and WebP images are accepted.
 - Reference imports support TXT, Markdown, and DOCX.
 - Manuscript exports include TXT, Word, clean Markdown, formatted HTML, and

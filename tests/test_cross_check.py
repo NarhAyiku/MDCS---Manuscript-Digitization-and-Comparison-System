@@ -156,7 +156,7 @@ class CrossCheckSelectionTests(unittest.TestCase):
         )
         self.assertEqual(
             cross_check_reasons(self.store, self.rough["id"]),
-            ["its only reading is a rough local draft"],
+            ["its only reading is an old offline draft"],
         )
         self.assertIn(
             "⟦unclear⟧",

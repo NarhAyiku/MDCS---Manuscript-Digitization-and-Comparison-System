@@ -30,17 +30,18 @@ Render runs a persistent process, supports WebSockets in full, allows a
 2. In Render, choose **New > Blueprint** and select the repo. Render reads
    [`render.yaml`](../render.yaml) and configures the service, the health
    check, and a 10 GB disk mounted at `/data`.
-3. When prompted, paste `OPENAI_API_KEY` and/or `ANTHROPIC_API_KEY`. These are
-   marked `sync: false`, so they are entered in the dashboard and never stored
-   in the repository.
-4. Deploy. The first build installs Tesseract and the Python dependencies from
-   the [`Dockerfile`](../Dockerfile); later deploys reuse the cached layers.
+3. When prompted, paste `OPENAI_API_KEY`, and optionally `ANTHROPIC_API_KEY`
+   and `GEMINI_API_KEY` for failover. These are marked `sync: false`, so they
+   are entered in the dashboard and never stored in the repository. At least
+   one is required: without a key, pages can be imported but not read.
+4. Deploy. The first build installs the Python dependencies from the
+   [`Dockerfile`](../Dockerfile); later deploys reuse the cached layers.
 
 ### What changes on Linux
 
-- **Apple Vision OCR is macOS-only.** `mdcs/book_reading.py` checks the
-  platform and falls back to Tesseract on Linux. Local book reading still
-  works; the accuracy is lower than on a Mac.
+- **Nothing about reading.** Pages are read by an AI vision service, so the
+  server and a laptop run the identical code path and produce the same text.
+  No OCR engine is installed in the image.
 - **The disk is 10 GB by default.** A local store of tens of gigabytes needs
   `sizeGB` raised in `render.yaml` before it fills.
 - **A mounted disk pins the service to one instance.** That is correct for

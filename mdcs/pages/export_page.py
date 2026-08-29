@@ -548,9 +548,10 @@ def render(store: ProjectStore) -> None:
         )
     if rough_pages:
         st.error(
-            f"{len(rough_pages)} page(s) still originate from the rough local "
-            "reader and may contain English-looking substitutions for Ghanaian "
-            "or phonetic characters."
+            f"{len(rough_pages)} page(s) still originate from the retired "
+            "offline reader and may contain English-looking substitutions "
+            "for Ghanaian or phonetic characters. Re-read them with AI in "
+            "Import & Review."
         )
     if order_review.out_of_sequence_ids:
         st.warning(
