@@ -12,4 +12,5 @@ openai>=2.46,<3
 anthropic>=0.116,<1
 pydantic>=2.13,<3
 python-dotenv>=1,<2
+supabase>=2.31,<3
 ocrmac>=1,<2 ; sys_platform == "darwin"

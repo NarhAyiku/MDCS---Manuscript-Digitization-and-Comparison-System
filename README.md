@@ -11,7 +11,7 @@ published edition — without the pages ever leaving your control.
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Streamlit](https://img.shields.io/badge/built%20with-Streamlit-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
-[![Tests](https://img.shields.io/badge/tests-334%20passing-464836)](tests/)
+[![Tests](https://img.shields.io/badge/tests-351%20passing-464836)](tests/)
 [![Local first](https://img.shields.io/badge/data-local%20first-A6AC80)](#security-and-secrets)
 
 </div>
@@ -116,6 +116,9 @@ supplies them.
 | `ANTHROPIC_API_KEY` | The same, through Claude. |
 | `MDCS_VLM_PROVIDER` | `openai` (default) or `claude`. |
 | `MDCS_VLM_MODEL`, `MDCS_CLAUDE_VLM_MODEL`, `MDCS_HIGH_ACCURACY_VLM_MODEL` | Model overrides; unset uses the built-in defaults. |
+| `SUPABASE_URL`, `SUPABASE_ANON_KEY` | Supabase project for sign-in. Blank locally means no sign-in. |
+| `MDCS_REQUIRE_AUTH` | `1` refuses to open the workspace unless sign-in is configured and passed. Set on every hosted deployment. |
+| `MDCS_ALLOW_SIGN_UP` | `1` offers account creation in the app; unset invites people from the Supabase dashboard instead. |
 | `MDCS_PROJECT_DIR` | Where page images, transcriptions, and exports live. Defaults to `manuscript_project`. |
 | `MDCS_SKIP_LANDING` | `1` opens straight into the workspace. |
 | `MDCS_LOAD_DOTENV` | `0` stops the app reading a local `.env`; set this on a hosted deployment. |
@@ -275,8 +278,13 @@ way.
 - **Nothing leaves the machine without an explicit action.** Sending a page to
   a vision model is a button press in the app, or the `--send-to-ai` flag on
   the command line. Rough local drafts and E-Book Studio reading are offline.
-- **MDCS has no authentication of its own.** A public deployment is readable
-  by anyone who finds the URL. Put an access layer in front of it first.
+- **Sign-in is Supabase-backed and fails shut.** Configure `SUPABASE_URL` and
+  `SUPABASE_ANON_KEY` and the workspace asks for an account; set
+  `MDCS_REQUIRE_AUTH=1` and a missing or broken configuration closes the door
+  rather than leaving it open. MDCS stores no password and never sees one
+  beyond passing it to Supabase. The session lives in `st.session_state`,
+  which Streamlit keeps server-side against the visitor's connection, so the
+  access token never round-trips through the page.
 
 If a key is ever committed by accident, treat it as compromised: revoke and
 reissue it at the provider, then rewrite the history.
@@ -294,6 +302,10 @@ The supported path is Render, configured in [`render.yaml`](render.yaml) and
 this repository, and paste the API keys when prompted. The same Dockerfile
 works on Railway, Fly.io, or any VPS.
 
+Supabase supplies the accounts, not the hosting — it has no Python runtime,
+and its Edge Functions are TypeScript on Deno. Render runs the app; Supabase
+signs people in to it.
+
 Full detail, the Linux caveats, and the comparison of hosts are in the
 [deployment guide](docs/DEPLOYMENT.md).
 
@@ -308,9 +320,10 @@ mdcs/                   Application package
   book_reading.py       On-device OCR for the E-Book Studio
   background_reading.py Detached batch runs that survive reruns
   landing.py            Landing pages and brand entry
+  auth.py               Supabase sign-in gate for the workspace
   pages/                One module per navigation destination
 scripts/                Command-line equivalents of the batch actions
-tests/                  Test suite (334 tests)
+tests/                  Test suite (351 tests)
 docs/                   Build status, error ledger, deployment guide
 assets/                 Branding and landing imagery
 ```
@@ -340,9 +353,8 @@ python -m py_compile app.py mdcs/core.py
 - Manuscript exports include TXT, Word, clean Markdown, formatted HTML, and
   both plain and book-style PDF.
 - The comparison report is a standalone HTML file suitable for printing.
-- MDCS carries no user accounts or access control of its own; a hosted
-  deployment needs an access layer in front of it. See
-  [Deployment](#deployment).
+- Accounts are Supabase's, and gate the workspace as a whole; MDCS has no
+  per-manuscript permissions or roles.
 - Shared editing, EPUB layout, automatic page-to-reference mapping, and
   handwriting-specific model training are deferred until the pilot workflow is
   validated against real samples.

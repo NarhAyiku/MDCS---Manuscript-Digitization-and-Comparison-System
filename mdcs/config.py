@@ -32,4 +32,4 @@ def load_project_environment(path: Path | str) -> bool:
     return bool(load_dotenv(dotenv_path=environment_path, override=False))
 
 
-__all__ = ["load_project_environment"]
+__all__ = ["FALSE_VALUES", "load_project_environment"]

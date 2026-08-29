@@ -31,3 +31,17 @@ services:
         value: /data/manuscript_project
       - key: MDCS_LOAD_DOTENV
         value: "0"
+
+      # Accounts come from Supabase. The anon key is publishable rather than
+      # secret, but it still identifies your project, so it is prompted for
+      # too instead of living in the repository.
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+
+      # A public URL must never open the workspace to whoever finds it. With
+      # this set, a missing or broken auth configuration closes the door
+      # rather than leaving it open.
+      - key: MDCS_REQUIRE_AUTH
+        value: "1"

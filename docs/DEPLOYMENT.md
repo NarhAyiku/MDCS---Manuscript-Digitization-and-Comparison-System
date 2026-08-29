@@ -52,6 +52,49 @@ Render runs a persistent process, supports WebSockets in full, allows a
 The `starter` plan is about $7/month plus roughly $0.25/GB/month for the disk.
 Scaling up is a `plan:` change in `render.yaml`.
 
+## Sign-in with Supabase
+
+Supabase is **not** an alternative host. Its architecture is Postgres, Auth,
+PostgREST, Realtime, Storage, and Edge Functions — and Edge Functions are
+TypeScript on Deno, short-lived and cold-starting, with the docs pointing
+heavy work at background workers. There is no Python runtime and no container
+anywhere in it, so MDCS cannot run on Supabase.
+
+What Supabase does supply is the accounts MDCS has never had.
+
+1. Create a Supabase project.
+2. From **Project Settings > API**, copy the project URL and the `anon`
+   publishable key.
+3. Set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `MDCS_REQUIRE_AUTH=1` on the
+   Render service. `render.yaml` already prompts for all three.
+4. Invite people under **Authentication > Users**. Account creation inside the
+   app stays closed unless you set `MDCS_ALLOW_SIGN_UP=1`.
+
+The gate fails shut: with `MDCS_REQUIRE_AUTH=1`, a missing or broken auth
+configuration refuses the workspace instead of opening it. Without Supabase
+configured and without that flag — a local run — nothing changes.
+
+Sessions live in `st.session_state`, which Streamlit holds server-side against
+the visitor's WebSocket connection, so the access token is never exposed to
+the browser and cannot be forged by one.
+
+### What this does and does not cover
+
+It gates the workspace as a whole. There are no per-manuscript permissions and
+no roles: everyone who signs in sees every batch in the project store. If you
+need separate archives per person, run separate services.
+
+## Storing manuscripts in Supabase Storage
+
+Not done, and worth understanding before it is attempted. `mdcs/core.py` is a
+2,300-line `ProjectStore` built on `pathlib`, using atomic writes
+(`os.fsync` then `os.replace`) and `shutil.move` for crash-safe page commits —
+neither has a direct object-storage equivalent. Fourteen modules touch the
+filesystem directly. Moving to Supabase Storage lifts the disk ceiling and
+frees the service from single-instance pinning, but it is a rewrite of the
+storage layer, not a configuration change. The mounted disk is the supported
+arrangement until then.
+
 ## Other options
 
 | Host | Fits MDCS | Notes |
@@ -60,11 +103,15 @@ Scaling up is a `plan:` change in `render.yaml`.
 | Railway | Yes | Same model, usage-based billing from ~$5/month. Uses the same Dockerfile. |
 | Fly.io / a VPS | Yes | Full control, and you own SSL, backups, and restarts. |
 | Streamlit Community Cloud | Partly | Free and one click, but ~1 GB RAM, an ephemeral disk, sleeps when idle, no custom domain, and no real authentication. Fine for a demo, not for a manuscript archive. |
-| Vercel / AWS Lambda | No | See above. |
+| Vercel / AWS Lambda | No | Serverless: see above. |
+| Supabase | Not a host | Postgres, Auth, and Storage for the app running elsewhere. Edge Functions are TypeScript on Deno. |
 
 ## Before going public
 
-MDCS has **no authentication of its own**. Anything deployed to a public URL
-is readable by anyone who finds it. Put an access layer in front of it first —
-Cloudflare Access is the least work, and OAuth2 Proxy is the portable option —
-or keep the deployment private.
+Set `MDCS_REQUIRE_AUTH=1` alongside the Supabase settings **before** the URL
+reaches anyone. Without it, a deployment whose auth configuration is missing
+opens the workspace to whoever finds the address.
+
+Sign-in gates the app; it does not encrypt the manuscript store. Anyone with
+access to the Render dashboard or the mounted disk can read the pages
+directly.

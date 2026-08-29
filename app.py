@@ -5,6 +5,7 @@ from pathlib import Path
 
 import streamlit as st
 
+from mdcs.auth import render_account_controls, require_sign_in
 from mdcs.complete_book import BOOK_BATCH_KIND
 from mdcs.config import load_project_environment
 from mdcs.core import ProjectDataError, ProjectStore
@@ -116,6 +117,13 @@ if should_show_landing():
     render_landing()
     st.stop()
 
+# Past the landing, the workspace is private. With Supabase configured this
+# asks for an account; MDCS_REQUIRE_AUTH=1 makes a missing configuration a
+# closed door rather than an open one, which is what a hosted deployment
+# needs. An unconfigured local run is unaffected.
+if not require_sign_in():
+    st.stop()
+
 try:
     store = ProjectStore(PROJECT_DIR)
     batches = store.batches()
@@ -201,6 +209,7 @@ if st.session_state["app_mode"] == "ebook":
     book_word = "e-book" if len(ebook_batches) == 1 else "e-books"
     st.sidebar.caption(f"{len(ebook_batches)} {book_word} in the studio")
     st.sidebar.caption("Saved locally on this computer")
+    render_account_controls()
     try:
         complete_book_page.render(store)
     except ProjectDataError as exc:
@@ -390,6 +399,7 @@ page_word = "page" if len(pages) == 1 else "pages"
 reviewed_word = "page" if reviewed_count == 1 else "pages"
 st.sidebar.caption(f"{len(pages)} {page_word} imported")
 st.sidebar.caption(f"{reviewed_count} {reviewed_word} source-checked")
+render_account_controls()
 st.sidebar.caption("Saved locally on this computer")
 
 renderers = {
