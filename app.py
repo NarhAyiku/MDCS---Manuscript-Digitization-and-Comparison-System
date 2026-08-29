@@ -26,8 +26,9 @@ from pathlib import Path
 import streamlit as st
 
 from mdcs import shell_ebook, shell_manuscript
-from mdcs.auth import require_sign_in
+from mdcs.auth import auth_configured, handle_auth_return, require_sign_in
 from mdcs.config import load_project_environment
+from mdcs.connection_notice import render_connection_notice
 from mdcs.core import PRODUCT_EBOOK, PRODUCT_MANUSCRIPT, PRODUCTS
 from mdcs.core import ProjectDataError, ProjectStore
 from mdcs.landing import render_landing, should_show_landing
@@ -100,10 +101,22 @@ if product not in PRODUCTS:
 
 apply_theme(bool(st.session_state["dark_mode"]))
 
+# Streamlit's own "server is not responding" dialog names a framework the
+# owner of a book has no reason to know, so MDCS rewords it. This installs a
+# browser-side observer, because the dialog appears exactly when Python has
+# stopped answering and can no longer render anything itself.
+render_connection_notice()
+
+# A browser coming back from Google, or from a password-recovery email,
+# arrives at the site root carrying a one-time code. That round trip has to be
+# finished before the landing check, or somebody who has just approved Google
+# is dropped onto a marketing page as though nothing happened.
+returning_from_auth = auth_configured() and handle_auth_return()
+
 # New visitors see the three-panel landing (Choose a path, See the process,
 # Try the review) before any workspace chrome. It is also the home chooser
 # both products exit to, and the only place the two are named together.
-if should_show_landing():
+if should_show_landing() and not returning_from_auth:
     render_landing()
     st.stop()
 

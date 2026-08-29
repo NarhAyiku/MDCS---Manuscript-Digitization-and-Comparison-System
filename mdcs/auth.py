@@ -11,7 +11,12 @@ beyond passing it straight to Supabase. The signed-in session lives in
 visitor's WebSocket connection, so a browser cannot forge it and the access
 token never round-trips through the page.
 
-Two settings decide how strict the gate is:
+The gate offers four ways in, all of them Supabase's: an email and password,
+a third-party provider such as Google, creating an account, and recovering a
+forgotten password. The last two are the reason someone who is locked out
+can get back in without the owner opening the Supabase dashboard for them.
+
+Settings that decide how the gate behaves:
 
 ``MDCS_REQUIRE_AUTH=1``
     Refuse to open the workspace unless Supabase is configured and the
@@ -22,6 +27,18 @@ Two settings decide how strict the gate is:
     Offer account creation in the app. A private manuscript archive normally
     wants the opposite, so this is off unless asked for, and accounts are
     invited from the Supabase dashboard instead.
+
+``MDCS_OAUTH_PROVIDERS=google``
+    A comma-separated list of Supabase social providers to offer. Empty by
+    default: a provider that is named here but not enabled in the Supabase
+    dashboard sends people to an error page, so this stays an explicit
+    decision rather than something that appears on its own.
+
+``MDCS_PUBLIC_URL``
+    The address a browser reaches this deployment on, used as the return
+    address for provider sign-in and password-recovery links. Supabase falls
+    back to the project's own Site URL when this is unset, which is correct
+    for a single deployment and wrong as soon as there are two.
 """
 
 from __future__ import annotations
@@ -29,20 +46,57 @@ from __future__ import annotations
 import os
 import time
 from typing import Any
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
 import streamlit as st
 
 from mdcs.config import FALSE_VALUES
+from mdcs.styles import BRAND_SERIF, brand_logo_uri
 
 
 _ACCESS_TOKEN = "mdcs_auth_access_token"
 _REFRESH_TOKEN = "mdcs_auth_refresh_token"
 _EXPIRES_AT = "mdcs_auth_expires_at"
 _USER = "mdcs_auth_user"
+_CODE_VERIFIER = "mdcs_auth_code_verifier"
+_NOTICE = "mdcs_auth_notice"
+_PANEL = "mdcs_auth_panel"
 
 # A token is renewed slightly before it lapses so a long review session never
 # fails mid-save on an expiry that arrived between two reruns.
 _REFRESH_MARGIN_SECONDS = 60
+
+#: The address-bar key MDCS adds to its own return address, so a visitor
+#: coming back from a recovery email is told to choose a new password rather
+#: than being dropped into the workspace with no idea the link worked.
+_RETURN_KEY = "mdcs_auth"
+
+#: Providers Supabase supports that MDCS is willing to name and label. A
+#: provider outside this list is still allowed through, under its own name.
+_PROVIDER_LABELS = {
+    "google": "Google",
+    "apple": "Apple",
+    "azure": "Microsoft",
+    "github": "GitHub",
+    "facebook": "Facebook",
+}
+
+# The Google mark must keep its own four colours to satisfy Google's branding
+# rules, so it travels as a data URI rather than inheriting the button's text
+# colour the way a monochrome glyph would.
+_GOOGLE_MARK = (
+    "data:image/svg+xml;charset=utf-8,"
+    "%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E"
+    "%3Cpath fill='%234285F4' d='M45.1 24.5c0-1.6-.1-2.7-.4-3.9H24v7.1h12.1c-.2 1.8-1.6 4.5-4.5 6.4"
+    "l6.9 5.4c4.1-3.8 6.6-9.4 6.6-15z'/%3E"
+    "%3Cpath fill='%2334A853' d='M24 46c5.9 0 10.9-2 14.5-5.3l-6.9-5.4c-1.9 1.3-4.3 2.2-7.6 2.2"
+    "-5.8 0-10.7-3.8-12.5-9.1l-7.1 5.5C8.1 41.1 15.4 46 24 46z'/%3E"
+    "%3Cpath fill='%23FBBC05' d='M11.5 28.4c-.5-1.4-.7-2.9-.7-4.4s.3-3 .7-4.4l-7.1-5.5C2.9 17 2 20.4 2 24"
+    "s.9 7 2.4 9.9z'/%3E"
+    "%3Cpath fill='%23EA4335' d='M24 10.5c4.1 0 6.9 1.8 8.5 3.3l6.1-6C34.9 4.4 29.9 2 24 2 15.4 2 8.1 6.9 4.4 14.1"
+    "l7.1 5.5C13.3 14.3 18.2 10.5 24 10.5z'/%3E"
+    "%3C/svg%3E"
+)
 
 
 def _setting(name: str) -> str:
@@ -68,6 +122,40 @@ def auth_required() -> bool:
 
 def sign_up_allowed() -> bool:
     return _flag("MDCS_ALLOW_SIGN_UP")
+
+
+def oauth_providers() -> list[str]:
+    """Third-party providers this deployment offers, in the order given."""
+
+    raw = _setting("MDCS_OAUTH_PROVIDERS")
+    seen: list[str] = []
+    for part in raw.replace(";", ",").split(","):
+        name = part.strip().lower()
+        if name and name not in seen:
+            seen.append(name)
+    return seen
+
+
+def _provider_label(provider: str) -> str:
+    return _PROVIDER_LABELS.get(provider, provider.replace("_", " ").title())
+
+
+def _return_url(purpose: str) -> str | None:
+    """Where a provider or a recovery email should send the browser back to.
+
+    ``None`` leaves the decision to the Supabase project's Site URL, which is
+    right for a single deployment. Any query already in the configured URL is
+    preserved, because a deployment behind a path prefix may need one.
+    """
+
+    base = _setting("MDCS_PUBLIC_URL")
+    if not base:
+        return None
+    parts = urlsplit(base)
+    query = parts.query
+    extra = urlencode({_RETURN_KEY: purpose})
+    query = f"{query}&{extra}" if query else extra
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, query, ""))
 
 
 @st.cache_resource(show_spinner=False)
@@ -221,31 +309,385 @@ def _describe_failure(exc: Exception) -> str:
     return "Sign-in is unavailable right now. Please try again shortly."
 
 
-def render_account_controls(container: Any = None) -> None:
-    """Show who is signed in, with a way out. No-op when the gate is open."""
-
-    user = current_user()
-    if user is None:
-        return
-    target = container if container is not None else st.sidebar
-    target.caption(f"Signed in · {user.get('email') or user.get('id')}")
-    if target.button("Sign out", key="mdcs_sign_out", width="stretch"):
-        sign_out()
-        st.rerun()
+# --- Password recovery ------------------------------------------------------
 
 
-def _render_sign_in() -> None:
-    st.markdown("### Sign in")
-    st.caption(
-        "The manuscript workspace is private. Sign in to reach your pages."
+def _send_password_reset(email: str) -> str:
+    """Ask Supabase to email a recovery link.
+
+    The reply is deliberately the same whether or not the address has an
+    account: this form is public, so a distinct "no such account" would turn
+    it into a way of testing which addresses are registered.
+    """
+
+    options: dict[str, Any] = {}
+    return_url = _return_url("recovery")
+    if return_url:
+        options["redirect_to"] = return_url
+    try:
+        _connect().auth.reset_password_for_email(email, options or None)
+    except Exception:
+        # Reported the same way as success, for the reason above. A genuine
+        # outage still shows itself when the email does not arrive.
+        pass
+    return (
+        "If that address has an MDCS account, a link to choose a new "
+        "password is on its way. The link expires, so use it soon."
     )
 
+
+def _resend_confirmation(email: str) -> str:
+    """Send the sign-up confirmation email again."""
+
+    payload: dict[str, Any] = {"type": "signup", "email": email}
+    return_url = _return_url("confirmed")
+    if return_url:
+        payload["options"] = {"email_redirect_to": return_url}
+    try:
+        _connect().auth.resend(payload)
+    except Exception:
+        pass
+    return (
+        "If that address is waiting for confirmation, another email is on "
+        "its way."
+    )
+
+
+def _update_password(new_password: str) -> str | None:
+    """Set a new password for the recovered session. ``None`` on success."""
+
+    try:
+        _connect().auth.update_user({"password": new_password})
+    except Exception as exc:
+        return _describe_failure(exc)
+    return None
+
+
+# --- Provider sign-in -------------------------------------------------------
+
+
+def _provider_url(provider: str) -> str | None:
+    """Build the provider's authorize URL, keeping this visitor's verifier.
+
+    Supabase's Python client is created once per process and shared by every
+    visitor, and it keeps the PKCE code verifier inside that shared client.
+    Two people starting a provider sign-in at the same moment would overwrite
+    each other's verifier and both fail the exchange. The verifier is
+    therefore lifted out into this visitor's own session immediately, and
+    handed back explicitly when the code is exchanged.
+    """
+
+    options: dict[str, Any] = {}
+    return_url = _return_url("provider")
+    if return_url:
+        options["redirect_to"] = return_url
+    try:
+        client = _connect()
+        response = client.auth.sign_in_with_oauth(
+            {"provider": provider, "options": options}
+        )
+        gotrue = client.auth
+        st.session_state[_CODE_VERIFIER] = gotrue._storage.get_item(
+            f"{gotrue._storage_key}-code-verifier"
+        )
+    except Exception:
+        return None
+    return getattr(response, "url", None)
+
+
+def pending_provider_code() -> str | None:
+    """The authorization code a provider has just sent the browser back with."""
+
+    try:
+        code = st.query_params.get("code")
+    except Exception:  # pragma: no cover - no browser context
+        return None
+    if isinstance(code, list):
+        code = code[0] if code else None
+    return code or None
+
+
+def _return_purpose() -> str | None:
+    try:
+        purpose = st.query_params.get(_RETURN_KEY)
+    except Exception:  # pragma: no cover - no browser context
+        return None
+    if isinstance(purpose, list):
+        purpose = purpose[0] if purpose else None
+    return purpose or None
+
+
+def _clear_return_params() -> None:
+    """Take the one-time codes out of the address bar.
+
+    An authorization code is single-use, so leaving it in the URL only means
+    a reload or a shared link tries to spend a code that is already gone.
+    """
+
+    for key in ("code", _RETURN_KEY, "error", "error_description"):
+        try:
+            if key in st.query_params:
+                del st.query_params[key]
+        except Exception:  # pragma: no cover - no browser context
+            return
+
+
+def _complete_provider_sign_in(code: str) -> str | None:
+    """Exchange a provider's code for a session. ``None`` on success."""
+
+    params: dict[str, Any] = {"auth_code": code}
+    verifier = st.session_state.get(_CODE_VERIFIER)
+    if verifier:
+        params["code_verifier"] = verifier
+    try:
+        response = _connect().auth.exchange_code_for_session(params)
+    except Exception:
+        return (
+            "That sign-in link could not be completed. It may have already "
+            "been used, or taken too long. Please try again."
+        )
+    finally:
+        st.session_state.pop(_CODE_VERIFIER, None)
+    if response is None or response.session is None:
+        return "That sign-in did not complete. Please try again."
+    _store_session(response.session)
+    return None
+
+
+def handle_auth_return() -> bool:
+    """Deal with a browser arriving back from a provider or a reset email.
+
+    Returns ``True`` when this request is part of a sign-in round trip, which
+    tells ``app.py`` to show the gate rather than the landing: the return
+    address is the site root, and a visitor who has just approved Google must
+    not be dropped back onto a marketing page as though nothing happened.
+    """
+
+    purpose = _return_purpose()
+    code = pending_provider_code()
+    if not purpose and not code:
+        return False
+
+    if code:
+        error = _complete_provider_sign_in(code)
+        _clear_return_params()
+        if error:
+            st.session_state[_NOTICE] = ("error", error)
+        elif purpose == "recovery":
+            # The exchange signed them in, which is what makes it possible to
+            # set a new password; the gate stays on the recovery panel until
+            # they have actually chosen one.
+            st.session_state[_PANEL] = "recovery"
+        return True
+
+    _clear_return_params()
+    if purpose == "confirmed":
+        st.session_state[_NOTICE] = (
+            "success",
+            "Your account is confirmed. Sign in below.",
+        )
+    return True
+
+
+# --- The gate's page --------------------------------------------------------
+
+
+def _apply_auth_styles() -> None:
+    """Dress the gate as part of MDCS rather than as a bare Streamlit form.
+
+    The sign-in page is the first thing a paying reader sees after the
+    landing, and until now it inherited none of the landing's design. These
+    rules are scoped to the gate's own wrapper so nothing here reaches the
+    workspace.
+    """
+
+    logo = brand_logo_uri()
+    mark = (
+        f'background-image:url("{logo}");background-size:100% 100%;'
+        if logo
+        else "background:var(--mdcs-brand);border-radius:.6rem;"
+    )
+    st.markdown(
+        f"""
+        <style>
+        /* The workspace sidebar means nothing to somebody who is not yet
+           signed in, so the gate hides it and the arrow that reopens it. */
+        [data-testid="stSidebar"],
+        [data-testid="stSidebarCollapsedControl"],
+        [data-testid="stExpandSidebarButton"] {{ display: none !important; }}
+
+        .mdcs-auth {{
+          max-width: 27rem;
+          margin: 1rem auto .25rem;
+          text-align: center;
+        }}
+        .mdcs-auth__mark {{
+          display: inline-block;
+          width: 3.4rem; height: 3.4rem;
+          {mark}
+          margin-bottom: .85rem;
+        }}
+        .mdcs-auth__name {{
+          font-family: {BRAND_SERIF};
+          font-size: 1.9rem; font-weight: 600;
+          letter-spacing: .045em;
+          color: var(--mdcs-text);
+          line-height: 1.1;
+        }}
+        .mdcs-auth__tag {{
+          font-size: .78rem; letter-spacing: .16em;
+          text-transform: uppercase;
+          color: var(--mdcs-muted);
+          margin-top: .3rem;
+        }}
+        .mdcs-auth__lede {{
+          color: var(--mdcs-muted);
+          font-size: .95rem;
+          margin: 1rem auto 0;
+          max-width: 24rem;
+          line-height: 1.55;
+        }}
+        /* Provider buttons are anchors, not Streamlit buttons: a link sends
+           the browser straight to the provider on one click, where a button
+           would need a rerun first and lose the click that opened it. */
+        .mdcs-auth__provider {{
+          display: flex; align-items: center; justify-content: center;
+          gap: .6rem;
+          width: 100%;
+          padding: .62rem 1rem;
+          margin-bottom: .55rem;
+          border: 1px solid var(--mdcs-border);
+          border-radius: .6rem;
+          background: var(--mdcs-surface);
+          color: var(--mdcs-text) !important;
+          font-weight: 600; font-size: .93rem;
+          text-decoration: none !important;
+          transition: border-color .15s ease, transform .15s ease;
+        }}
+        .mdcs-auth__provider:hover {{
+          border-color: var(--mdcs-brand);
+          transform: translateY(-1px);
+        }}
+        .mdcs-auth__provider span.mark {{
+          width: 1.15rem; height: 1.15rem;
+          background-size: 100% 100%; background-repeat: no-repeat;
+        }}
+        .mdcs-auth__or {{
+          display: flex; align-items: center; gap: .8rem;
+          color: var(--mdcs-muted);
+          font-size: .78rem; letter-spacing: .1em; text-transform: uppercase;
+          margin: 1.1rem 0 .35rem;
+        }}
+        .mdcs-auth__or::before, .mdcs-auth__or::after {{
+          content: ""; flex: 1 1 auto;
+          border-top: 1px solid var(--mdcs-border);
+        }}
+        .mdcs-auth__foot {{
+          text-align: center;
+          color: var(--mdcs-muted);
+          font-size: .8rem;
+          margin-top: 1.6rem;
+          line-height: 1.6;
+        }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _go_home() -> None:
+    """Leave the gate for the landing page.
+
+    Runs as an on_click callback so the state is already set when the script
+    body next runs, matching how every landing button behaves.
+    """
+
+    from mdcs.session import leave_for_home
+
+    st.session_state.pop(_PANEL, None)
+    st.session_state.pop(_NOTICE, None)
+    leave_for_home()
+
+
+def _show_notice() -> None:
+    notice = st.session_state.pop(_NOTICE, None)
+    if not notice:
+        return
+    kind, message = notice
+    if kind == "error":
+        st.error(message)
+    elif kind == "success":
+        st.success(message)
+    else:
+        st.info(message)
+
+
+def _render_providers() -> None:
+    providers = oauth_providers()
+    if not providers:
+        return
+    for provider in providers:
+        url = _provider_url(provider)
+        if not url:
+            continue
+        label = _provider_label(provider)
+        mark = (
+            f'<span class="mark" style="background-image:url(\'{_GOOGLE_MARK}\')"></span>'
+            if provider == "google"
+            else ""
+        )
+        st.markdown(
+            f'<a class="mdcs-auth__provider" href="{url}" target="_self">'
+            f"{mark}Continue with {label}</a>",
+            unsafe_allow_html=True,
+        )
+    st.markdown('<div class="mdcs-auth__or">or</div>', unsafe_allow_html=True)
+
+
+def _render_recovery_panel() -> None:
+    """Choose a new password, for a visitor arriving from a recovery email."""
+
+    st.markdown("#### Choose a new password")
+    st.caption(
+        "This link signed you in. Set a password now and it becomes the one "
+        "you use from here on."
+    )
+    with st.form("mdcs_new_password"):
+        first = st.text_input(
+            "New password", type="password", autocomplete="new-password"
+        )
+        second = st.text_input(
+            "Repeat the new password",
+            type="password",
+            autocomplete="new-password",
+        )
+        saved = st.form_submit_button("Save password", type="primary")
+    if not saved:
+        return
+    if not first or not second:
+        st.error("Enter the new password twice.")
+        return
+    if first != second:
+        st.error("Those two passwords are not the same.")
+        return
+    error = _update_password(first)
+    if error:
+        st.error(error)
+        return
+    st.session_state.pop(_PANEL, None)
+    st.session_state[_NOTICE] = ("success", "Your new password is saved.")
+    st.rerun()
+
+
+def _render_sign_in_form() -> None:
     with st.form("mdcs_sign_in"):
         email = st.text_input("Email", autocomplete="username")
         password = st.text_input(
             "Password", type="password", autocomplete="current-password"
         )
-        submitted = st.form_submit_button("Sign in", type="primary")
+        submitted = st.form_submit_button(
+            "Sign in", type="primary", width="stretch"
+        )
 
     if submitted:
         if not email or not password:
@@ -257,23 +699,113 @@ def _render_sign_in() -> None:
             return
         st.rerun()
 
-    if sign_up_allowed():
-        with st.expander("Create an account"):
-            with st.form("mdcs_sign_up"):
-                new_email = st.text_input("Email", key="mdcs_sign_up_email")
-                new_password = st.text_input(
-                    "Password", type="password", key="mdcs_sign_up_password"
-                )
-                created = st.form_submit_button("Create account")
-            if created:
-                if not new_email or not new_password:
-                    st.error("Enter an email and a password.")
-                    return
-                message = _sign_up(new_email.strip(), new_password)
-                if message:
-                    st.info(message)
-                    return
-                st.rerun()
+    with st.expander("I have forgotten my password"):
+        with st.form("mdcs_reset_password"):
+            reset_email = st.text_input("Email", key="mdcs_reset_email")
+            asked = st.form_submit_button("Email me a reset link")
+        if asked:
+            if not reset_email:
+                st.error("Enter the email address on the account.")
+            else:
+                st.info(_send_password_reset(reset_email.strip()))
+
+    with st.expander("My confirmation email never arrived"):
+        with st.form("mdcs_resend_confirmation"):
+            resend_email = st.text_input("Email", key="mdcs_resend_email")
+            resend = st.form_submit_button("Send it again")
+        if resend:
+            if not resend_email:
+                st.error("Enter the email address you signed up with.")
+            else:
+                st.info(_resend_confirmation(resend_email.strip()))
+
+
+def _render_sign_up_form() -> None:
+    with st.form("mdcs_sign_up"):
+        new_email = st.text_input("Email", key="mdcs_sign_up_email")
+        new_password = st.text_input(
+            "Password",
+            type="password",
+            key="mdcs_sign_up_password",
+            autocomplete="new-password",
+            help="At least six characters.",
+        )
+        created = st.form_submit_button(
+            "Create account", type="primary", width="stretch"
+        )
+    if not created:
+        return
+    if not new_email or not new_password:
+        st.error("Enter an email and a password.")
+        return
+    message = _sign_up(new_email.strip(), new_password)
+    if message:
+        st.info(message)
+        return
+    st.rerun()
+
+
+def _render_sign_in() -> None:
+    _apply_auth_styles()
+
+    _, middle, _ = st.columns([1, 1.35, 1])
+    with middle:
+        st.button(
+            "← Back to MDCS home",
+            key="mdcs_auth_home",
+            on_click=_go_home,
+        )
+
+        logo_mark = '<span class="mdcs-auth__mark"></span>'
+        st.markdown(
+            f"""
+            <div class="mdcs-auth">
+              {logo_mark}
+              <div class="mdcs-auth__name">MDCS</div>
+              <div class="mdcs-auth__tag">Manuscript Digitization</div>
+              <p class="mdcs-auth__lede">Your pages, your transcriptions and
+              your e-books are private to your account. Sign in to open
+              them.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        _show_notice()
+
+        if st.session_state.get(_PANEL) == "recovery":
+            _render_recovery_panel()
+            return
+
+        _render_providers()
+
+        if sign_up_allowed():
+            sign_in_tab, sign_up_tab = st.tabs(["Sign in", "Create an account"])
+            with sign_in_tab:
+                _render_sign_in_form()
+            with sign_up_tab:
+                _render_sign_up_form()
+        else:
+            _render_sign_in_form()
+
+        st.markdown(
+            '<div class="mdcs-auth__foot">MDCS never sees your password. '
+            "Accounts and sign-in are handled by Supabase.</div>",
+            unsafe_allow_html=True,
+        )
+
+
+def render_account_controls(container: Any = None) -> None:
+    """Show who is signed in, with a way out. No-op when the gate is open."""
+
+    user = current_user()
+    if user is None:
+        return
+    target = container if container is not None else st.sidebar
+    target.caption(f"Signed in · {user.get('email') or user.get('id')}")
+    if target.button("Sign out", key="mdcs_sign_out", width="stretch"):
+        sign_out()
+        st.rerun()
 
 
 def require_sign_in() -> bool:
@@ -293,7 +825,9 @@ def require_sign_in() -> bool:
             return False
         return True
 
-    if _session_live():
+    # A visitor part-way through choosing a new password stays on the gate
+    # even though the recovery link already signed them in.
+    if _session_live() and st.session_state.get(_PANEL) != "recovery":
         return True
 
     _render_sign_in()
@@ -305,6 +839,9 @@ __all__ = [
     "auth_required",
     "clear_session",
     "current_user",
+    "handle_auth_return",
+    "oauth_providers",
+    "pending_provider_code",
     "render_account_controls",
     "require_sign_in",
     "sign_out",

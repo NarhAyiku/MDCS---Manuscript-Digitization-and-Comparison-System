@@ -121,6 +121,8 @@ supplies them.
 | `SUPABASE_URL`, `SUPABASE_ANON_KEY` | Supabase project for sign-in. Blank locally means no sign-in. |
 | `MDCS_REQUIRE_AUTH` | `1` refuses to open the workspace unless sign-in is configured and passed. Set on every hosted deployment. |
 | `MDCS_ALLOW_SIGN_UP` | `1` offers account creation in the app; unset invites people from the Supabase dashboard instead. |
+| `MDCS_OAUTH_PROVIDERS` | Social providers to offer at sign-in, in order (`google`, or `google,apple`). Empty by default: a provider named here but not enabled in the Supabase dashboard sends people to an error page. |
+| `MDCS_PUBLIC_URL` | The address browsers reach this deployment on. Used as the return address for provider sign-in and password-reset links. Unset falls back to the Supabase project's Site URL, which is right for a single deployment and wrong once there are two. |
 | `MDCS_PROJECT_DIR` | Where page images, transcriptions, and exports live. Defaults to `manuscript_project`. |
 | `MDCS_SKIP_LANDING` | `1` opens straight into the workspace. |
 | `MDCS_LOAD_DOTENV` | `0` stops the app reading a local `.env`; set this on a hosted deployment. |

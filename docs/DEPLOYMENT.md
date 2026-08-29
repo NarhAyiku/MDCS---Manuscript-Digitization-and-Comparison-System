@@ -120,6 +120,37 @@ sender only delivers to project team members at two messages an hour — so the
 email may never arrive. An account in that state is told so at sign-in rather
 than being blamed for a wrong password.
 
+### Google and other providers
+
+Set `MDCS_OAUTH_PROVIDERS=google` to offer a "Continue with Google" button,
+and `MDCS_PUBLIC_URL` to the address browsers reach the service on. Enable the
+same provider under **Authentication > Providers** in Supabase first, and add
+`MDCS_PUBLIC_URL` to that project's redirect allow list: a provider named in
+MDCS but not enabled at Supabase sends people to an error page, which is why
+no provider is offered by default.
+
+The return trip uses PKCE. Supabase's Python client is created once per
+process and shared by every visitor, so the code verifier it keeps internally
+would be overwritten whenever two people signed in at the same moment. MDCS
+lifts the verifier into each visitor's own session as soon as the provider URL
+is built, and hands it back explicitly at the exchange.
+
+`MDCS_PUBLIC_URL` is also the return address for password-reset emails.
+Without it Supabase uses the project's Site URL, which is correct while there
+is one deployment and silently wrong once a staging copy exists.
+
+### Forgotten passwords
+
+The sign-in page offers "I have forgotten my password", which asks Supabase to
+email a recovery link, and "My confirmation email never arrived", which sends
+the sign-up confirmation again. Both reply the same way whether or not the
+address has an account: the page is public, so a distinct "no such account"
+would turn it into a way of testing which addresses are registered.
+
+Both depend on Supabase actually sending email. The default sender only
+delivers to project team members, at two messages an hour, so configure an
+SMTP sender under **Project Settings > Auth** before relying on either.
+
 The gate fails shut: with `MDCS_REQUIRE_AUTH=1`, a missing or broken auth
 configuration refuses the workspace instead of opening it. Without Supabase
 configured and without that flag — a local run — nothing changes.

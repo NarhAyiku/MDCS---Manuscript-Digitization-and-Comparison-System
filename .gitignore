@@ -11,6 +11,12 @@ credentials.json
 service-account*.json
 
 # --- Manuscript data --------------------------------------------------------
+# Exported books and review documents are manuscript material too, and they
+# land in the working directory rather than under manuscript_project/.
+*.docx
+*.pdf
+!docs/**/*.pdf
+
 # Page photographs, transcriptions, and exports are the user's own material.
 # They are large and often private, so the project store stays off GitHub.
 manuscript_project/
