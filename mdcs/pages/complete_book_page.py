@@ -129,7 +129,9 @@ def _render_reading_estimate(
             st.number_input(
                 "How many pages will be read?",
                 min_value=1,
-                max_value=5_000,
+                # A book is whatever length it is. This ceiling exists only
+                # to catch a typo, not to say how long a book may be.
+                max_value=20_000,
                 value=max(1, min(int(suggested_pages), 5_000)),
                 step=1,
                 key=f"book_estimate_pages_{batch_id}",
@@ -754,7 +756,10 @@ def render(store: ProjectStore) -> None:
     suggested_pages = (
         chosen_pages + len(stored_unread)
         if uploads
-        else len(stored_unread) or len(stored_pages) or 400
+        # With nothing chosen and nothing stored yet there is no page count
+        # to work from, so the field opens on a round number the reader
+        # replaces with their own. It is a starting point, not a limit.
+        else len(stored_unread) or len(stored_pages) or 500
     )
     _render_reading_estimate(
         store,

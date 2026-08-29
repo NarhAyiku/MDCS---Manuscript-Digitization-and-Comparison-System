@@ -1,8 +1,8 @@
 """What a reading run will cost and how long it will take.
 
-Reading a 400-page book is the largest bill and the longest wait MDCS ever
-asks for, and both were previously invisible until the money was already
-spent. This module turns the project's own history into an estimate that
+Reading a whole book — three hundred pages, or a thousand — is the largest
+bill and the longest wait MDCS ever asks for, and both were previously
+invisible until the money was already spent. This module turns the project's own history into an estimate that
 can be shown *before* the run starts and tracked *while* it runs.
 
 Two deliberate constraints:

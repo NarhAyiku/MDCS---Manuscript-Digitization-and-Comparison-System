@@ -1455,3 +1455,40 @@ close-up-check failure.
   that refusal messages never name a format extension; keep it. When a new
   format genuinely cannot be opened (camera RAW today), the fix is a decoder,
   not a line of copy telling people not to try.
+
+## EL-055 — A page-order heuristic tuned on prose failed on the book it was for
+
+- **Date:** 2026-08-29
+- **Area:** `mdcs/continuity.py`, `mdcs/complete_book.py`
+- **Observation:** The first version of the page-break classifier read a
+  sheet ending without terminal punctuation as an interrupted sentence, and
+  a following sheet starting with a capital as *not* continuing it. Both
+  rules are reasonable for running prose. Run against the owner's real
+  731-sheet book — a catalogue of ordinances written in labelled fields —
+  they produced four "possible missing page" findings, and every one was
+  wrong.
+- **Evidence:** Sheets 74 and 80 ended "Sources: Ordinances 1927" and
+  "Contents: A.C.C. to be ex officio Provincial Commissioner", with the next
+  sheet opening another labelled field. Sheet 118 ended "…Trusteeship Order
+  in" and sheet 119 began "Council 1949 Sections 7 and 8 also amended" — a
+  genuine continuation the capital-letter rule rejected. Only
+  `body_paragraph` was examined, so 308 of the book's sheets, which end in a
+  `special_passage`, were not examined at all.
+- **Learning:** Three fixes, each from a real page rather than from
+  imagination: a trailing word that cannot end a sentence ("in", "of",
+  "the") proves a continuation whatever the next sheet's first letter is; a
+  sheet opening a new labelled field proves the previous one had ended; and
+  "prose" has to include set-off passages, because in a statute book or
+  catalogue they carry most of the text. The wider lesson is that a
+  linguistic heuristic must be measured against the actual corpus before it
+  is allowed to raise an alarm — the false-positive rate, not the idea, is
+  what decides whether it helps. After the fixes the same book reported zero
+  false missing pages and surfaced real folio skips instead.
+- **Prevention / next check:** Evidence is now ranked by strength rather
+  than emitted flat. Where the folios agree and only the punctuation
+  disagrees, it is a note on the sheet and one summary line. Before adding
+  any further page-order signal, run it across a full real book and count
+  what it flags; a signal that fires on 9% of ordinary breaks is noise
+  whatever its logic says. The dangling-word list is English-only by design
+  and simply never matches a Twi or Ga book, which falls back to the
+  language-neutral rule.

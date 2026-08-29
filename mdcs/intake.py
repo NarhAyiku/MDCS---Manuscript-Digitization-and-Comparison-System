@@ -40,10 +40,11 @@ from typing import Iterator
 #: 300 the extra pixels are discarded by the reading pipeline anyway.
 PDF_RENDER_SCALE = 300 / 72
 
-#: A guard against a pathological document, not a product limit. A 700-page
-#: book is ordinary here; a hundred thousand pages is a malformed file or an
+#: A guard against a pathological document, not a product limit. A
+#: thousand-page book is ordinary here, and a multi-volume scan can be
+#: several times that; a hundred thousand pages is a malformed file or an
 #: attack, and expanding it would exhaust the disk before anyone noticed.
-MAX_PAGES_PER_FILE = 2_000
+MAX_PAGES_PER_FILE = 10_000
 
 #: The longest edge a rendered PDF page may have. A book page at 300 DPI is
 #: well inside this; a poster-sized or malformed page would otherwise render

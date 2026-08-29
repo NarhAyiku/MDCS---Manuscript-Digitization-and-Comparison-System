@@ -35,7 +35,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Sequence
 
-from mdcs.continuity import page_flow, printed_page_number
+from mdcs.continuity import (
+    JOIN_BROKEN,
+    JOIN_CONTINUES,
+    JOIN_UNKNOWN,
+    classify_break_text,
+    first_flow_paragraph,
+    last_flow_paragraph,
+    page_flow,
+    printed_page_number,
+)
 from mdcs.layout import ACCURATE_AI_PROVIDERS, LayoutDocument
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -125,6 +134,30 @@ MANUAL_KINDS = (
 #: A cover carries at most this many readable words (a title, an author).
 _COVER_MAX_WORDS = 30
 
+#: What the reader writes where it could not make out the text. It never
+#: guesses a word, so this marks a real hole in the page rather than a
+#: doubtful reading.
+_UNREADABLE_MARKER = re.compile(r"⟦\s*unclear\s*⟧", re.IGNORECASE)
+
+#: What that hole looks like in the finished book. Square brackets around an
+#: ellipsis are the long-standing way to show text that is missing rather
+#: than text that was cut: a reviewer reading the page beside its
+#: photograph can see exactly where a word belongs and type it in. It is
+#: deliberately not a word like "unclear", which would read as part of the
+#: sentence and could survive into a final copy unnoticed.
+UNREADABLE_PLACEHOLDER = "[...]"
+
+
+def mark_unreadable(text: str) -> tuple[str, int]:
+    """Show every unreadable span as a gap the reviewer can fill.
+
+    Returns the rewritten text and how many gaps it holds. The stored page
+    text is never touched — this is how the gap is *presented* in the soft
+    copy, and the reviewer's own corrections replace it.
+    """
+    marked, count = _UNREADABLE_MARKER.subn(UNREADABLE_PLACEHOLDER, text)
+    return marked, count
+
 
 @dataclass
 class PageItem:
@@ -157,6 +190,20 @@ class BookPageEntry:
     is_blank: bool = False
     kind_locked: bool = False  # the reviewer set the kind by hand
     excluded: bool = False
+    #: The paragraphs that meet the sheets on either side, kept so the page
+    #: break can be judged without reloading every layout document.
+    flow_head: str | None = None
+    flow_tail: str | None = None
+    #: How this sheet follows the one before it — one of the JOIN_* values
+    #: in mdcs.continuity. Evidence about page order that is independent of
+    #: the printed page number, and often more reliable than it.
+    join_before: str = JOIN_UNKNOWN
+    #: How many places on this sheet the reader could not make out. Each one
+    #: appears in the soft copy as UNREADABLE_PLACEHOLDER.
+    unreadable_spans: int = 0
+    #: True when a sentence running across the break proves this sheet
+    #: follows the previous one, whatever the printed numbers say.
+    order_confirmed_by_text: bool = False
 
     @property
     def chapter_title(self) -> str | None:
@@ -567,6 +614,115 @@ def _detect_book_title(
 # Numbering
 
 
+def _apply_continuity(
+    entries: Sequence[BookPageEntry],
+    notices: list[str],
+) -> None:
+    """Judge each page break by the text that runs across it.
+
+    A printed page number is one witness to page order. On a photographed
+    book it is frequently the weaker one: a folio sits at the very edge of
+    the sheet, which is exactly where a hand-held photograph clips, and a
+    misread digit turns 51 into 5l. The sentence carrying on from the foot
+    of one sheet to the head of the next is a second witness that owes
+    nothing to the first, and this pass records what it says.
+
+    Nothing here reorders pages or rewrites a number. It records the verdict
+    on each entry, so that numbering can lean on it, and it raises a notice
+    only where the two witnesses actually disagree — a contradiction is
+    worth a reviewer's attention, whereas agreement is just the ordinary
+    case and should stay quiet.
+    """
+    included = [
+        entry
+        for entry in entries
+        if not entry.excluded and not entry.is_cover
+    ]
+    misread_numbers: list[str] = []
+    unpunctuated_breaks: list[BookPageEntry] = []
+    suspected_gaps: list[str] = []
+
+    for previous, following in zip(included, included[1:]):
+        # A blank leaf legitimately interrupts the prose without a sheet
+        # being missing, so it is never read as a broken sentence.
+        if previous.is_blank or following.is_blank:
+            following.join_before = JOIN_UNKNOWN
+            continue
+
+        verdict = classify_break_text(previous.flow_tail, following.flow_head)
+        following.join_before = verdict.kind
+
+        n0, n1 = previous.printed_number, following.printed_number
+        numbered = n0 is not None and n1 is not None
+
+        if verdict.kind == JOIN_CONTINUES:
+            following.order_confirmed_by_text = True
+            if numbered and n1 > n0 + 1:
+                # The numbers say sheets are missing; the sentence says
+                # nothing is missing at all. A misread folio explains both.
+                misread_numbers.append(
+                    f"{previous.name} is numbered {n0} and {following.name} "
+                    f"is numbered {n1}, which would leave {n1 - n0 - 1} "
+                    "page(s) out — but a sentence runs straight from one "
+                    "sheet onto the next, so the more likely explanation is "
+                    "that one of those two numbers was misread."
+                )
+        elif verdict.kind == JOIN_BROKEN:
+            if numbered and n1 == n0 + 1:
+                # Consecutive by number, interrupted by text. The folios are
+                # the stronger witness here, so this is not a book-level
+                # problem: it is a note on the sheet itself, most often a
+                # line that simply carries no closing punctuation.
+                following.join_before = JOIN_BROKEN
+                unpunctuated_breaks.append(following)
+                following.warnings.append(
+                    f"The sheet before this one (page {n0}) stops "
+                    "mid-sentence and this page does not carry it on, "
+                    "though their printed numbers do follow each other. "
+                    "Usually a line that ends without a full stop; check "
+                    "the foot of the previous page if the text looks short."
+                )
+            elif not numbered:
+                # No folio to appeal to, and the prose is interrupted: this
+                # is the case where a missing photograph hides completely.
+                suspected_gaps.append(
+                    f"{previous.name} → {following.name}"
+                )
+
+    # Ordered by how much they should worry a reviewer. A folio that
+    # disagrees with the prose is worth naming one by one; a sentence that
+    # merely lacks a full stop, where the folios agree, is one line.
+    if misread_numbers:
+        notices.extend(misread_numbers[:5])
+        if len(misread_numbers) > 5:
+            notices.append(
+                f"{len(misread_numbers) - 5} further page break(s) where "
+                "the printed numbers skip but the text runs straight on."
+            )
+    if unpunctuated_breaks:
+        count = len(unpunctuated_breaks)
+        sheet_word = "sheet" if count == 1 else "sheets"
+        notices.append(
+            f"{count} {sheet_word} end mid-sentence where the next sheet "
+            "does not carry the sentence on. Their printed page numbers "
+            "still follow each other, so nothing is missing — this is "
+            "usually a line that ends without a full stop. Each of those "
+            "pages carries a note."
+        )
+    if suspected_gaps:
+        shown = ", ".join(suspected_gaps[:4])
+        more = (
+            f", and {len(suspected_gaps) - 4} more"
+            if len(suspected_gaps) > 4
+            else ""
+        )
+        notices.append(
+            f"{len(suspected_gaps)} page break(s) interrupt a sentence "
+            "where neither sheet carries a readable page number, so a "
+            f"photograph may be missing between them ({shown}{more})."
+        )
+
+
 def _apply_numbering(
     entries: Sequence[BookPageEntry],
     overrides: dict[str, str],
@@ -652,11 +808,22 @@ def _apply_numbering(
             entry.number_source = NUMBER_ESTIMATED
             if not entry.is_blank:
                 # A blank sheet naturally prints no number; only a page
-                # with text deserves the double-check nudge.
-                entry.warnings.append(
-                    "No printed page number could be read on this sheet; "
-                    f"its neighbours suggest page {estimated}."
-                )
+                # with text deserves the double-check nudge. Where a
+                # sentence runs onto this sheet from the one before, the
+                # estimate rests on more than arithmetic and the warning
+                # says so rather than sounding equally uncertain.
+                if entry.order_confirmed_by_text:
+                    entry.warnings.append(
+                        "No printed page number could be read on this "
+                        f"sheet. It is numbered {estimated} from its "
+                        "neighbours, and a sentence carrying on from the "
+                        "sheet before confirms it follows directly."
+                    )
+                else:
+                    entry.warnings.append(
+                        "No printed page number could be read on this "
+                        f"sheet; its neighbours suggest page {estimated}."
+                    )
             continue
         # Before the first numbered sheet (or with no numbers at all in
         # the front): number the way books do, with roman numerals.
@@ -765,6 +932,7 @@ def build_book_draft(
         )
         if status["has_reading"]:
             document = store.effective_layout(page["id"])
+            gaps = 0
             entry.printed_number = printed_page_number(document)
             if document.provider == "human_review":
                 # A plain-text correction replaced the structured layout;
@@ -779,6 +947,32 @@ def build_book_draft(
                 entry.items, entry.footnotes = _items_from_document(
                     document
                 )
+            # Every place the reader could not make out becomes a visible
+            # gap in the soft copy rather than a silent join between the
+            # words on either side of it.
+            marked_items: list[PageItem] = []
+            for item in entry.items:
+                text, found = mark_unreadable(item.text)
+                gaps += found
+                marked_items.append(PageItem(item.kind, text))
+            entry.items = marked_items
+            marked_footnotes: list[str] = []
+            for footnote in entry.footnotes:
+                text, found = mark_unreadable(footnote)
+                gaps += found
+                marked_footnotes.append(text)
+            entry.footnotes = marked_footnotes
+            entry.unreadable_spans = gaps
+            if gaps:
+                place_word = "place" if gaps == 1 else "places"
+                entry.warnings.append(
+                    f"{gaps} {place_word} on this sheet could not be read. "
+                    f"Each one is shown as {UNREADABLE_PLACEHOLDER} in the "
+                    "soft copy — read it off the photograph and type the "
+                    "words in before downloading."
+                )
+            entry.flow_head = first_flow_paragraph(document)
+            entry.flow_tail = last_flow_paragraph(document)
             for warning in document.warnings:
                 entry.warnings.append(str(warning))
             if not entry.accurate_reading:
@@ -812,6 +1006,10 @@ def build_book_draft(
             entry.is_blank = True
 
     notices: list[str] = []
+    # Order first, numbers second. A sentence running across a page break is
+    # independent evidence about which sheet follows which, and on a
+    # photographed book it survives a folio that the camera cut off.
+    _apply_continuity(entries, notices)
     _apply_numbering(entries, overrides, notices)
 
     detected_title, detected_author = _detect_book_title(entries)
@@ -851,6 +1049,19 @@ def build_book_draft(
             f"{blank_count} blank sheet(s) were recognised. They stay in "
             "the soft copy as blank pages, in place and counted, just "
             "like the original."
+        )
+    gap_pages = [
+        entry for entry in draft.included_entries if entry.unreadable_spans
+    ]
+    if gap_pages:
+        gap_total = sum(entry.unreadable_spans for entry in gap_pages)
+        sheet_word = "sheet" if len(gap_pages) == 1 else "sheets"
+        place_word = "place" if gap_total == 1 else "places"
+        draft.notices.append(
+            f"{gap_total} {place_word} across {len(gap_pages)} {sheet_word} "
+            "could not be read from the photographs. Each appears in the "
+            f"soft copy as {UNREADABLE_PLACEHOLDER}, so nothing is invented "
+            "and every gap is easy to find and fill in during review."
         )
     toc_page_count = sum(entry.is_toc_page for entry in entries)
     if toc_page_count:
