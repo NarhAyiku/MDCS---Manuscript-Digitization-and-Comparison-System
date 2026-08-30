@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-07-29 (Africa/Accra)**
+Last reviewed: **2026-08-30 (Africa/Accra)**
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -1393,9 +1393,10 @@ close-up-check failure.
   channel (or a real job table), and deletion must remain disabled while that
   product's batch is actively being read.
 
-## EL-053 — Deduplicating pages on pixels alone would have deleted every blank leaf
+## EL-065 — Deduplicating pages on pixels alone would have deleted every blank leaf
 
 - **Date:** 2026-08-29
+- **Status:** Resolved
 - **Area:** `mdcs/intake.py`, `mdcs/core.py::add_uploads`
 - **Observation:** Opening page import to PDFs and multi-page scans meant one
   uploaded file could become hundreds of pages. The existing duplicate
@@ -1675,3 +1676,57 @@ close-up-check failure.
   the fix is to express the presentation rather than to hunt for a font that
   carries the glyph. Note also that a per-page pass missed headings and
   centred lines — a whole-document pass was needed to reach every paragraph.
+
+## EL-066 — A sign-in gate does not make shared files private to an account
+
+- **Date:** 2026-08-30
+- **Status:** Open
+- **Area:** Authentication wording, authorization, and storage ownership
+- **Observation:** The redesigned gate says, “Your pages, your transcriptions
+  and your e-books are private to your account.” The filesystem-backed
+  `ProjectStore` has no account owner on a batch and no account-scoped batch
+  query. Every visitor who passes the gate enters the same project directory
+  and can see the same batches.
+- **Evidence:** `app.py` constructs one `ProjectStore(PROJECT_DIR)` after
+  sign-in without passing `current_user()`. Product filtering separates
+  manuscript and e-book batches, but no storage method filters by a user ID.
+  The production section of `docs/DEPLOYMENT.md` already says that every
+  signed-in person sees every batch.
+- **Learning:** Authentication answers who entered; authorization answers what
+  that person may see. A polished sign-in page can make a shared workspace
+  look account-private before any ownership boundary exists, which is more
+  dangerous than having no privacy claim at all.
+- **Prevention / next check:** Keep `MDCS_ALLOW_SIGN_UP` disabled for the
+  single-owner pilot. Replace the account-private sentence with accurate
+  shared-workspace wording before a deployment, then introduce immutable
+  owner IDs, account-scoped storage access, migration rules for existing
+  batches, and two-user denial tests before enabling multiple accounts.
+
+## EL-067 — Moving the PKCE verifier did not make a shared auth client stateless
+
+- **Date:** 2026-08-30
+- **Status:** Open
+- **Area:** Supabase authentication concurrency
+- **Observation:** `_client()` is cached with `st.cache_resource`, so every
+  visitor uses one Supabase client. EL-058 correctly moved the PKCE verifier
+  into each Streamlit session, but the client also persists the most recently
+  authenticated Supabase session. `sign_out()` calls the shared client's
+  default global sign-out, and `_update_password()` updates whichever session
+  that client currently holds rather than explicitly installing the visitor's
+  stored access and refresh tokens.
+- **Evidence:** `supabase_auth.SyncGoTrueClient` stores an in-memory session;
+  `sign_in_with_password`, `exchange_code_for_session`, and
+  `refresh_session` save into it. Its `update_user()` calls `get_session()`,
+  while `sign_out()` obtains that same current session and defaults to global
+  revocation. MDCS stores visitor tokens separately but does not restore them
+  before those two calls. The existing tests mock one visitor at a time and
+  therefore cannot expose the race.
+- **Learning:** Process-wide authentication clients are unsafe whenever the
+  SDK carries any current-user state, not only OAuth state. Extracting one
+  per-visitor value fixes one symptom; the correct boundary is a stateless or
+  visitor-owned client plus explicit tokens for every user-specific action.
+- **Prevention / next check:** Stop caching a session-bearing auth client, or
+  construct it with non-persistent storage per visitor. Bind password update
+  and sign-out to the tokens in that visitor's `st.session_state`. Add a
+  two-visitor interleaving test proving that one visitor cannot update or
+  revoke the other's session before calling the gate multi-user safe.

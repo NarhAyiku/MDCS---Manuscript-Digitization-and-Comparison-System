@@ -1,6 +1,6 @@
 # MDCS Build Status and Context Handoff
 
-Last verified: **2026-08-29 (Africa/Accra)**
+Last verified: **2026-08-30 (Africa/Accra)**
 
 Current state: **pilot-capable local application; not production-ready**
 
@@ -44,8 +44,26 @@ July; it is commented out and all five keys now parse. The value on it differs
 from the valid `GEMINI_API_KEY`, so **which Gemini key is intended is an open
 question for the owner** (EL-059).
 
-Verified: 472 tests pass, and the gate renders through `AppTest` with no
-exception and no deprecation warning.
+At the sign-in implementation checkpoint, 472 tests passed and the gate
+rendered through `AppTest` with no exception or deprecation warning.
+
+An independent post-commit audit on 2026-08-30 found that this remains a
+**single-user gate, not account isolation**. The sign-in page currently says
+pages and e-books are private to the visitor's account, while the filesystem
+store has no owner field or account-scoped query: every accepted account sees
+the same batches. It also found that the cached Supabase client holds the last
+session used anywhere in the process. Moving the PKCE verifier into
+`st.session_state` fixed one race, but `sign_out()` and password recovery still
+consult that shared client's current session. Keep public sign-up disabled and
+do not describe the deployment as multi-user private until EL-066 and EL-067
+are resolved.
+
+The canonical verification after the three release commits is:
+
+```bash
+.venv/bin/python -m pytest tests -q
+# 493 passed, 15 subtests passed in 21.27s
+```
 
 ## Publication-ready Word export (2026-08-29)
 
@@ -113,10 +131,10 @@ Docker image, so a page reads identically on a laptop and on Render. A
 reading that fails is recorded and the page is left untouched; no rough draft
 is ever written over a page.
 
-The code is strongest as a **single-user pilot**. Its largest remaining risk is
-not missing UI features; it is the absence of a representative, human-corrected
-evaluation set proving that transcription and layout reconstruction are
-accurate on the real manuscript.
+The code is strongest as a **single-user pilot**. Its two largest remaining
+risks are the absence of a representative, human-corrected evaluation set
+proving transcription and layout accuracy on the real manuscript, and the
+absence of real per-account storage isolation behind the new sign-in gate.
 
 ### Build phases
 
@@ -223,10 +241,10 @@ described in the capability map above.
   11 batches partition as 8 manuscript and 3 e-book, the 731-page book is
   visible only to the E-Book Studio, and each product resolves its own
   remembered batch. No manuscript artifact was written.
-- Local `main` and `origin/main` have no committed divergence, but the working
-  tree contains 53 modified or new paths from the active development stream.
-  Those changes are test-green but have not been consolidated into a release
-  commit, pushed, or deployed.
+- Local `main` and `origin/main` both resolve to `e209fe9` after the release
+  commits `75b8fc9`, `474c12f`, and `e209fe9`; the working tree was clean at
+  the start of the 2026-08-30 audit. The committed and pushed state is
+  test-green, but it has not been deployed.
 - Docker is not available in this local session, so the container has not been
   built here. `Dockerfile`, `.dockerignore`, `render.yaml`, and the Render
   deployment guide exist, but a platform build remains the next container
