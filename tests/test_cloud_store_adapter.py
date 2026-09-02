@@ -1,0 +1,480 @@
+from __future__ import annotations
+
+import io
+import json
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from cloud_fakes import FakeDatabase, FakeObjectStore  # noqa: E402
+
+from mdcs.cloud import db as cloud_db  # noqa: E402
+from mdcs.cloud import store_adapter  # noqa: E402
+from mdcs.cloud.store_adapter import (  # noqa: E402
+    CLOUD_BATCH_ID,
+    CloudBookError,
+    CloudBookStore,
+)
+from mdcs.core import PRODUCT_EBOOK, ProjectStore, batch_product  # noqa: E402
+from mdcs.layout import LayoutBlock, LayoutDocument  # noqa: E402
+
+BODY = "This is the body of page {number}."
+TWI = "Nkyerɛkyerɛmu a ɛtɔ so mmienu."
+
+
+def a_document(
+    book_id: str, number: int, *, heading: str | None = None, unclear: int = 0
+) -> LayoutDocument:
+    blocks: list[LayoutBlock] = []
+    order = 0
+    if heading:
+        blocks.append(
+            LayoutBlock(
+                id=f"h{number}",
+                kind="page_header",
+                # "title" is what mdcs.complete_book reads as the book's own
+                # printed title rather than a running header.
+                role="title",
+                order=order,
+                text=heading,
+            )
+        )
+        order += 1
+    for index, line in enumerate((BODY.format(number=number), TWI)):
+        blocks.append(
+            LayoutBlock(
+                id=f"b{number}-{index}",
+                kind="body_paragraph",
+                order=order,
+                text=line,
+                needs_review=index < unclear,
+            )
+        )
+        order += 1
+    return LayoutDocument(
+        page_id=f"{book_id}-p{number:05d}",
+        source_sha256=f"{number:064d}",
+        extraction_id=f"extraction-{number}",
+        provider="openai",
+        model="gpt-5.6-terra",
+        created_at="2026-08-30T00:00:00+00:00",
+        blocks=blocks,
+    )
+
+
+class AdapterTestCase(unittest.TestCase):
+    """A book of four pages, three of them read and one that failed."""
+
+    title = "Kasa Bi Nkyerɛkyerɛmu"
+    heading_on_first_page: str | None = None
+    total_pages = 4
+    failed_page = 3
+
+    def setUp(self) -> None:
+        self.database = FakeDatabase()
+        self.store_of_objects = FakeObjectStore()
+        self.book_id = self.database.create_book(
+            title=self.title, language="akan_twi"
+        )
+        self.database.create_page_stubs(
+            self.book_id,
+            [
+                cloud_db.PageStub(
+                    page_number=number,
+                    source_key=f"books/{self.book_id}/source/b/{number:04d}",
+                    source_index=number - 1,
+                    source_name=f"sheet-{number}.jpg",
+                )
+                for number in range(1, self.total_pages + 1)
+            ],
+        )
+        self.documents: dict[int, LayoutDocument] = {}
+        for number in range(1, self.total_pages + 1):
+            if number == self.failed_page:
+                self.database.write_page_failure(
+                    book_id=self.book_id,
+                    page_number=number,
+                    error="the vision service refused the page",
+                )
+                continue
+            document = a_document(
+                self.book_id,
+                number,
+                heading=self.heading_on_first_page if number == 1 else None,
+                unclear=1 if number == 2 else 0,
+            )
+            self.documents[number] = document
+            self.database.write_page_result(
+                book_id=self.book_id,
+                page_number=number,
+                text="\n".join(block.text for block in document.blocks),
+                document=document.model_dump(mode="json"),
+                image_key=f"books/{self.book_id}/pages/{number:05d}.png",
+                provider="openai",
+                model="gpt-5.6-terra",
+                word_count=9,
+                unclear_count=1 if number == 2 else 0,
+            )
+        self.patchers = [
+            patch.object(store_adapter, "db", self.database),
+            patch.object(store_adapter, "objects", self.store_of_objects),
+        ]
+        for patcher in self.patchers:
+            patcher.start()
+        self.opened: list[CloudBookStore] = []
+
+    def tearDown(self) -> None:
+        for store in self.opened:
+            store.close()
+        for patcher in reversed(self.patchers):
+            patcher.stop()
+
+    def open_book(self, **keywords) -> CloudBookStore:
+        store = ProjectStore.from_cloud_db(self.book_id, **keywords)
+        self.opened.append(store)
+        return store
+
+    def page_id(self, number: int) -> str:
+        return f"{self.book_id}-p{number:05d}"
+
+
+class MappingTests(AdapterTestCase):
+    def test_the_adapter_is_a_project_store(self) -> None:
+        store = self.open_book()
+        self.assertIsInstance(store, ProjectStore)
+        self.assertIsInstance(store, CloudBookStore)
+
+    def test_every_page_of_the_book_arrives_in_page_order(self) -> None:
+        store = self.open_book()
+        pages = store.pages(CLOUD_BATCH_ID)
+        self.assertEqual(len(pages), self.total_pages)
+        self.assertEqual(
+            [page["id"] for page in pages],
+            [self.page_id(n) for n in range(1, self.total_pages + 1)],
+        )
+        self.assertEqual(
+            [page["order"] for page in pages],
+            list(range(1, self.total_pages + 1)),
+        )
+
+    def test_a_page_that_could_not_be_read_is_still_a_page(self) -> None:
+        """Dropping it would renumber every page after it, and the book
+        would come out one leaf short with nothing to say so."""
+        store = self.open_book()
+        self.assertEqual(store.read_page_count(), self.total_pages - 1)
+        self.assertEqual(
+            store.unread_page_ids(), [self.page_id(self.failed_page)]
+        )
+        status = store.layout_status(self.page_id(self.failed_page))
+        self.assertFalse(status["has_reading"])
+        self.assertIsNone(status["provider"])
+
+    def test_the_narrower_behaviour_is_available_but_asked_for(self) -> None:
+        store = self.open_book(include_unread=False)
+        pages = store.pages(CLOUD_BATCH_ID)
+        self.assertEqual(len(pages), self.total_pages - 1)
+        self.assertNotIn(
+            self.page_id(self.failed_page), [page["id"] for page in pages]
+        )
+        # The pages after the gap have closed up, which is exactly why this
+        # is not the default.
+        self.assertEqual([page["order"] for page in pages], [1, 2, 3])
+
+    def test_a_page_answers_to_the_same_name_everywhere(self) -> None:
+        store = self.open_book()
+        page = store.get_page(self.page_id(1))
+        self.assertEqual(page["id"], self.documents[1].page_id)
+        self.assertEqual(
+            store.load_layout_extraction(page["id"]).page_id, page["id"]
+        )
+
+    def test_the_page_identity_is_the_reading_own_digest(self) -> None:
+        store = self.open_book()
+        page = store.get_page(self.page_id(2))
+        self.assertEqual(page["sha256"], self.documents[2].source_sha256)
+
+    def test_the_row_counts_and_the_reason_come_across(self) -> None:
+        store = self.open_book()
+        read = store.get_page(self.page_id(2))
+        self.assertEqual(read["word_count"], 9)
+        self.assertEqual(read["low_confidence_count"], 1)
+        self.assertIsNone(read["last_error"])
+        failed = store.get_page(self.page_id(self.failed_page))
+        self.assertIn("refused", failed["last_error"])
+
+    def test_a_cloud_page_is_shaped_exactly_like_an_imported_one(self) -> None:
+        """Nothing downstream may be able to tell which made it.
+
+        A page dict that is missing a key an imported page has works on a
+        book added through the studio and fails on a cloud one, for a reason
+        that is nowhere near where it would be noticed.
+        """
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as directory:
+            imported = ProjectStore(directory)
+            buffer = io.BytesIO()
+            Image.new("RGB", (40, 60), "white").save(buffer, format="PNG")
+            added = imported.add_uploads([("page.png", buffer.getvalue())])
+            self.assertEqual(added["errors"], [])
+            imported_keys = set(added["added"][0])
+
+        cloud_keys = set(self.open_book().get_page(self.page_id(1)))
+        self.assertEqual(cloud_keys, imported_keys)
+
+    def test_the_book_is_an_e_book_batch_so_the_studio_would_list_it(
+        self,
+    ) -> None:
+        store = self.open_book()
+        batch = store.active_batch()
+        self.assertEqual(batch_product(batch), PRODUCT_EBOOK)
+        self.assertEqual(store.active_batch_id(), CLOUD_BATCH_ID)
+        self.assertEqual(batch["name"], self.title)
+
+
+class LayoutServingTests(AdapterTestCase):
+    def test_the_reading_is_served_from_memory(self) -> None:
+        store = self.open_book()
+        document = store.load_layout_extraction(self.page_id(1))
+        self.assertIsNotNone(document)
+        self.assertEqual(document.provider, "openai")
+        self.assertEqual(document.blocks[0].text, BODY.format(number=1))
+
+    def test_no_reading_is_written_to_disk(self) -> None:
+        """The manifest is a file; the readings, which are the large part,
+        are not."""
+        store = self.open_book()
+        self.assertTrue(store.manifest_path.exists())
+        for directory in (
+            store.layout_extracted_dir,
+            store.layout_corrected_dir,
+            store.layout_history_dir,
+            store.ocr_dir,
+            store.corrected_dir,
+        ):
+            self.assertEqual(list(directory.rglob("*")), [], str(directory))
+
+    def test_the_inherited_status_logic_works_unchanged(self) -> None:
+        store = self.open_book()
+        status = store.layout_status(self.page_id(1))
+        self.assertTrue(status["has_reading"])
+        self.assertTrue(status["extracted"])
+        self.assertFalse(status["corrected"])
+        self.assertFalse(status["stale"])
+        self.assertEqual(status["provider"], "openai")
+        self.assertEqual(status["model"], "gpt-5.6-terra")
+
+    def test_the_effective_layout_is_the_reading(self) -> None:
+        store = self.open_book()
+        self.assertEqual(
+            store.effective_layout(self.page_id(1)).extraction_id,
+            "extraction-1",
+        )
+
+    def test_there_are_no_corrections_in_the_pipeline(self) -> None:
+        store = self.open_book()
+        self.assertIsNone(store.load_layout_correction(self.page_id(1)))
+        self.assertIsNone(store.corrected_text(self.page_id(1)))
+
+    def test_where_the_reading_came_from_is_recorded(self) -> None:
+        store = self.open_book()
+        metadata = store.layout_extraction_metadata(self.page_id(1))
+        self.assertEqual(metadata["source"], "cloud")
+        self.assertEqual(metadata["model"], "gpt-5.6-terra")
+        self.assertEqual(
+            metadata["image_key"], f"books/{self.book_id}/pages/00001.png"
+        )
+
+    def test_an_unread_page_has_no_metadata_rather_than_a_wrong_one(
+        self,
+    ) -> None:
+        store = self.open_book()
+        self.assertEqual(
+            store.layout_extraction_metadata(self.page_id(self.failed_page)),
+            {},
+        )
+
+
+class DocumentColumnTests(AdapterTestCase):
+    """``document`` is jsonb, and drivers disagree about what that is."""
+
+    def test_a_document_arriving_as_text_is_parsed(self) -> None:
+        page = self.database.pages[(self.book_id, 1)]
+        page["document"] = json.dumps(page["document"])
+        store = self.open_book()
+        self.assertEqual(
+            store.load_layout_extraction(self.page_id(1)).extraction_id,
+            "extraction-1",
+        )
+
+    def test_unreadable_json_names_the_page_instead_of_dropping_it(
+        self,
+    ) -> None:
+        self.database.pages[(self.book_id, 2)]["document"] = "{not json"
+        with self.assertRaises(CloudBookError) as caught:
+            self.open_book()
+        self.assertIn("Page 2", str(caught.exception))
+
+    def test_a_reading_of_the_wrong_shape_is_refused(self) -> None:
+        self.database.pages[(self.book_id, 2)]["document"] = {"blocks": "no"}
+        with self.assertRaises(CloudBookError) as caught:
+            self.open_book()
+        self.assertIn("Page 2", str(caught.exception))
+
+    def test_a_reading_that_is_not_an_object_is_refused(self) -> None:
+        self.database.pages[(self.book_id, 2)]["document"] = [1, 2, 3]
+        with self.assertRaises(CloudBookError):
+            self.open_book()
+
+    def test_an_empty_document_column_is_an_unread_page_not_an_error(
+        self,
+    ) -> None:
+        self.database.pages[(self.book_id, 2)]["document"] = None
+        store = self.open_book()
+        self.assertIn(self.page_id(2), store.unread_page_ids())
+
+
+class LookupTests(AdapterTestCase):
+    def test_an_unknown_book_says_so(self) -> None:
+        with self.assertRaises(CloudBookError) as caught:
+            ProjectStore.from_cloud_db("no-such-book")
+        self.assertIn("no-such-book", str(caught.exception))
+
+    def test_a_book_with_no_pages_yet_says_so(self) -> None:
+        empty = self.database.create_book(title="Not inspected yet")
+        with self.assertRaises(CloudBookError) as caught:
+            ProjectStore.from_cloud_db(empty)
+        self.assertIn("no pages yet", str(caught.exception))
+
+
+class LifetimeTests(AdapterTestCase):
+    def test_a_store_that_made_its_directory_removes_it(self) -> None:
+        store = self.open_book()
+        root = store.root
+        self.assertTrue(root.exists())
+        store.close()
+        self.assertFalse(root.exists())
+
+    def test_a_directory_the_caller_named_is_left_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            store = self.open_book(root=directory)
+            store.close()
+            self.assertTrue(Path(directory).exists())
+
+    def test_it_works_as_a_context_manager(self) -> None:
+        with store_adapter.load_cloud_book(self.book_id) as store:
+            root = store.root
+            self.assertTrue(store.pages(CLOUD_BATCH_ID))
+        self.assertFalse(root.exists())
+
+
+class ImageTests(AdapterTestCase):
+    def test_page_photographs_are_not_fetched_unless_asked_for(self) -> None:
+        store = self.open_book()
+        self.assertEqual(self.store_of_objects.downloads, [])
+        self.assertIsNone(store.image_path_for(self.page_id(1)))
+
+    def test_fetching_them_makes_them_resolvable(self) -> None:
+        for number in (1, 2, 4):
+            self.store_of_objects.put(
+                f"books/{self.book_id}/pages/{number:05d}.png", b"\x89PNG-data"
+            )
+        store = self.open_book()
+        self.assertEqual(store.download_page_images(), 3)
+        path = store.image_path_for(self.page_id(1))
+        self.assertIsNotNone(path)
+        self.assertEqual(path.read_bytes(), b"\x89PNG-data")
+
+    def test_a_missing_photograph_does_not_fail_an_export(self) -> None:
+        self.store_of_objects.put(
+            f"books/{self.book_id}/pages/00001.png", b"\x89PNG-data"
+        )
+        store = self.open_book()
+        self.assertEqual(store.download_page_images(), 1)
+        self.assertIsNone(store.image_path_for(self.page_id(2)))
+
+
+class WordExportTests(AdapterTestCase):
+    """The point of the whole adapter: rows in, .docx out."""
+
+    def draft(self):
+        return store_adapter.book_draft(self.open_book())
+
+    def docx_text(self, content: bytes) -> str:
+        from docx import Document
+
+        document = Document(io.BytesIO(content))
+        return "\n".join(paragraph.text for paragraph in document.paragraphs)
+
+    def test_the_draft_covers_every_page_and_counts_the_gap(self) -> None:
+        draft = self.draft()
+        self.assertEqual(len(draft.entries), self.total_pages)
+        self.assertEqual(draft.unread_count, 1)
+
+    def test_the_word_file_carries_the_readings(self) -> None:
+        from mdcs.complete_book_export import complete_book_docx_bytes
+
+        text = self.docx_text(complete_book_docx_bytes(self.draft()))
+        for number in (1, 2, 4):
+            self.assertIn(BODY.format(number=number), text)
+
+    def test_the_ghanaian_alphabet_survives_the_round_trip(self) -> None:
+        """ɛ and ɔ went into the database as a reading and must come out of
+        the Word file as themselves — see EL-063."""
+        from mdcs.complete_book_export import complete_book_docx_bytes
+
+        text = self.docx_text(complete_book_docx_bytes(self.draft()))
+        self.assertIn(TWI, text)
+
+    def test_the_page_that_could_not_be_read_is_visible_in_the_book(
+        self,
+    ) -> None:
+        from mdcs.complete_book_export import complete_book_docx_bytes
+
+        text = self.docx_text(complete_book_docx_bytes(self.draft()))
+        self.assertIn("has not been read", text)
+
+    def test_the_one_call_path_produces_a_named_word_file(self) -> None:
+        content, filename = store_adapter.cloud_book_docx(self.book_id)
+        self.assertTrue(content.startswith(b"PK"))
+        self.assertTrue(filename.endswith(".docx"))
+        self.assertIn(BODY.format(number=1), self.docx_text(content))
+
+    def test_the_finished_download_contains_word_and_pdf_editions(self) -> None:
+        files = store_adapter.cloud_book_exports(self.book_id)
+        self.assertEqual(files.title, self.title)
+        self.assertTrue(files.docx.startswith(b"PK"))
+        self.assertTrue(files.pdf.startswith(b"%PDF"))
+        self.assertIn(BODY.format(number=1), self.docx_text(files.docx))
+        # The source photographs stay in the review studio. Building the
+        # finished editions must neither download nor embed them.
+        self.assertEqual(self.store_of_objects.downloads, [])
+        with zipfile.ZipFile(io.BytesIO(files.docx)) as archive:
+            self.assertFalse(
+                any(
+                    name.startswith("word/media/")
+                    for name in archive.namelist()
+                )
+            )
+
+    def test_the_owner_title_is_used_when_the_pages_carry_none(self) -> None:
+        self.assertEqual(self.draft().title, self.title)
+
+
+class PrintedTitleTests(AdapterTestCase):
+    """A title printed in the book outranks the name typed into a form."""
+
+    heading_on_first_page = "THE BOOK OF ITS OWN NAME"
+
+    def test_the_books_own_title_page_wins(self) -> None:
+        draft = store_adapter.book_draft(self.open_book())
+        self.assertEqual(draft.title, self.heading_on_first_page)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

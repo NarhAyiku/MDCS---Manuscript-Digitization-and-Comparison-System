@@ -1,19 +1,237 @@
 # MDCS Build Status and Context Handoff
 
-Last verified: **2026-08-30 (Africa/Accra)**
+Last verified: **2026-09-02 (Africa/Accra)**
 
-Current state: **pilot-capable local application; not production-ready**
+Current state: **pilot-capable local web app with live Modal workers; not production-ready**
 
 This is the living handoff for future context windows. Update it after every
 material change. Detailed failures and lessons belong in
 [`ERROR_LEARNING.md`](ERROR_LEARNING.md).
+
+## Work in flight — read this first (2026-09-02)
+
+This section is the baton. It names what is half-done right now, so whichever
+assistant picks the work up — Claude or Codex — continues from here instead of
+re-deriving it. **Whoever finishes a step edits this section in the same
+change.** If it disagrees with the repository, the repository is right.
+
+**Current line of work:** prove the live cloud pipeline at progressively larger
+scales before entrusting it with a 700-page book.
+
+| # | Step | State | Owner |
+|---|---|---|---|
+| 1 | Four pre-deployment fixes: schema access control, `prepare_threshold`, the zero-row write guard, corrected deployment docs | **Done 2026-08-30**, 680 tests green | assistant |
+| 2 | Create the R2 bucket, its CORS rule, and an Object Read & Write token | **Done 2026-08-30** — bucket, CORS rule, and write token all verified by `--check-upload` | **owner** |
+| 3 | Run `mdcs/cloud/schema.sql` on Supabase; take the port-6543 pooler string | **Done 2026-08-30**, verified live | **owner** + assistant |
+| 4 | `modal deploy`, create `mdcs-secrets`, wire `MDCS_MODAL_APP` | **Done and reverified 2026-09-02** — app `mdcs` is live with three functions, the nine-setting worker secret is in use, `MDCS_MODAL_APP=mdcs` is set, and one-page remote fan-out completed. `MODAL_TOKEN_ID`/`SECRET` on Render still matter only when the web UI is hosted there | owner + assistant |
+| 5 | Smoke test 1 — a 3-page synthetic PDF, end to end | **Done 2026-08-31** — real browser upload, storage, local reader, Postgres results, Word and PDF export all verified; 3/3 read, 0 failed | shared |
+| 6 | Smoke test 2 — a 20-page book; close the tab midway; build the Word file | **Ready next** — a one-page synthetic `spawn_map` run has proved the remote path; close-tab continuation and multi-page ordering still need this test | shared |
+| 7 | Smoke test 3 — the 700-page book; watch time, memory, and the bill | Blocked on 6 | shared |
+
+Steps 2–5 are complete. Step 6 needs a disposable 20-page pilot and active
+observation; step 7 must wait for its result.
+
+`scripts/mdcs_doctor.py` reports which credentials are present (names only,
+never values) and whether the pipeline would start; `--check-connections`
+contacts the bucket and the database for real, reading only; `--check-upload`
+writes a probe object, reads it back, deletes it, and sends the browser's own
+CORS preflight for `--origin`. It is the first thing to run when something
+does not work — and for anything upload-shaped it is `--check-upload`, because
+the reads-only check passes with a token that cannot write a byte (EL-080).
+
+**What went wrong first, and it was not what this section predicted.** The
+prediction here was the bucket CORS rule. The browser agreed — three
+`No 'Access-Control-Allow-Origin' header is present` errors — and both were
+wrong. The rule is correct; the R2 token has Object *Read* only, and R2 omits
+the CORS header from its own 403, so a permissions refusal reaches the browser
+looking exactly like a missing bucket rule. Full account in EL-080. Read it
+before diagnosing any upload failure, because the browser's message cannot
+tell these two apart and `--check-upload` can.
+
+**Still to expect:** a mistyped secret name
+(`MDCS_OBJECT_STORE_ACCESS_KEY_ID` and `MDCS_OBJECT_STORE_SECRET_ACCESS_KEY`,
+exactly); a database role that is not the table owner, which now fails loudly
+rather than storing nothing; and a process still running with the `.env` it
+started with (EL-079).
+
+**Known-untested at this point:** Modal is deployed and a one-page remote
+fan-out is proven. Close-tab continuation, multi-page ordering and 20/700-page
+scale remain untested. The bucket and Postgres pooler have also been exercised
+live — see below.
+
+**Storage is fully verified (2026-08-30).** The bucket, its CORS rule, and a
+token that can actually write all check out:
+
+```
+.venv/bin/python scripts/mdcs_doctor.py --check-upload
+  [  ok  ] the token can write to this bucket
+  [  ok  ] the object was there when read back
+  [  ok  ] the bucket allows PUT from http://localhost:8501
+  [  ok  ] the probe object was deleted again
+```
+
+Getting there cost two wrong beliefs, both recorded in EL-080: that the
+browser's CORS error meant the CORS rule was wrong (it was a 403 with the
+header stripped), and that an R2 token's permission cannot be edited after
+creation (it can — R2 > API > Manage API tokens > Edit, and the keys survive).
+When deploying to Render, the same credentials go in its environment, and
+that origin must be added to the bucket's CORS rule;
+`--check-upload --origin https://<the render url>` tests it from here without
+deploying anything.
+
+**Postgres is live (2026-08-30).** The first real connection attempt failed
+with `failed to resolve host 'db.<ref>.supabase.co'`, which was not a typo:
+`MDCS_DATABASE_URL` held Supabase's *direct* connection string, whose host has
+an `AAAA` record and no `A` record, and the machine is IPv4-only. `.env` now
+holds the transaction-pooler string
+(`postgres.<ref>@aws-1-eu-west-1.pooler.supabase.com:6543`). Verified against
+the live database: `mdcs_books` and `mdcs_pages` already exist, and
+`db.list_books()` returns `0` books through the app's own code path. The
+region and generation (`aws-1`, not `aws-0`) are assigned per project and
+cannot be guessed — a Render deployment needs the same string, set as an
+environment variable there. `.env.example` had contradicted
+`docs/DEPLOYMENT.md` on this point and has been corrected; see EL-078.
+
+## Upload capacity (2026-08-30)
+
+The upload panel used to take 60 files per visit and refuse the whole
+selection above that, which made the long book — the case the cloud pipeline
+exists for — the one it could not handle. The limit came from the payload
+encoding rather than from anything external: one complete pre-signed URL per
+slot, inlined into the page. `objects.compact_upload_pool` now sends what the
+slots share once, so:
+
+| | before | now |
+|---|---|---|
+| Default pool | 60 slots | 1200 (cap 5000) |
+| Bytes per slot | ~550 | ~83 |
+| Payload in the page | 31 KB for 60 | 98 KB for 1200 |
+| Minting time | — | 0.30 s for 1200 |
+| Upload URL lifetime | 1 hour | 6 hours |
+| More files than slots | refused everything | uploads what fits, says what is left |
+| Uploads in flight | 4, fixed | 8, or 16 on a fast line, 4 on a weak one, 2 under Data Saver |
+| A file that fails | left for the person to re-add | retried 3× with backoff, if the failure could pass |
+
+The TTL moved with it: 1200 photographs is around 1.4 GB, which is 93 minutes
+on a 2 Mbps line, so the old hour would have expired mid-upload. Details and
+the two near-misses in the encoding are in EL-081.
+
+Concurrency is chosen in the browser from `navigator.connection.downlink`,
+because the right number is not one number: a fast line needs more requests
+outstanding to stay busy, while a weak phone connection made to run sixteen
+at once just divides the same bandwidth into sixteen slower and more
+timeout-prone uploads. Browsers that report nothing — Safari, Firefox — get
+the base figure of 8. Retries cover only failures that could plausibly pass
+on a second attempt: a dropped connection, a 429, a 5xx. A 403 is an expired
+or wrong signature and a 404 is the wrong URL; repeating those would turn one
+clear failure into four slow ones.
+
+`tests/test_cloud_uploader.py` runs the panel's own `expand()`, `retryable()`
+and `concurrency()` under `node`, and `node --check`s the whole shipped
+script — Python can assert on the template as text all day and never notice a
+missing bracket, and a broken panel fails silently inside its iframe. All of
+that skips where `node` is absent, so a machine without it loses those checks
+silently — worth knowing when reading a green run elsewhere.
+
+## What an upload may be (2026-08-31)
+
+The intake was audited against a 26-format matrix rather than by reading
+it. Nothing anywhere consults a file extension: the upload keys carry none
+(`books/<id>/source/<batch>/0000-upload`), the browser's picker has no
+`accept` filter, and both readers decide what a file is from its first
+bytes. So "it failed because the file was not a PDF" is not a failure this
+system can have.
+
+The matrix did find four things, fixed in the same change:
+
+| Upload | Before | Now |
+|---|---|---|
+| Dual-camera phone photograph (MPO) | 2 pages — the second lens | 1 page |
+| Animated GIF / WEBP, Photoshop layers | one page per frame | 1 page |
+| Multi-page TIFF from a scanner | one page per sheet | unchanged |
+| Camera raw — CR2, NEF, ARW, DNG | refused | the photograph inside it |
+| Word / EPUB / zip of page photographs | "unzip it yourself" | its pages |
+
+The rule that replaced `n_frames` is `mdcs.intake.page_frames`: a frame is
+a sheet of paper only in the formats a document scanner writes (TIFF, DCX).
+Both pipelines call it, and both call `member_holds_pages` for archives, so
+a book planned in one process and read in another cannot disagree about
+what is inside it — `tests/test_cloud_documents.py::ArchiveAgreementTests`
+holds that. Word's own bullets and logos are not pages: an image inside a
+container must be at least 400 px on its longest edge.
+
+Deliberately still refused, each with a message saying what to do instead:
+SVG (a drawing in text form — no rasteriser is installed), video, and a raw
+file carrying no embedded photograph. Full account in EL-082.
+
+Verified: `.venv/bin/python -m pytest tests -q` → **737 passed, 24 subtests
+passed**.
+
+Startup verification after the book-ready export change:
+`.venv/bin/streamlit run app.py --server.headless true --server.port 8501`
+started successfully and `curl http://127.0.0.1:8501/_stcore/health` returned
+`ok`. The local app was restarted; no live deployment was attempted.
+
+One live Supabase pooler probe on 2026-08-31 succeeded for `list_books()` and
+then stalled on the fresh connection for `book_progress()` beyond a bounded
+12-second diagnostic. Its external cause is not established. Database
+connections now carry a ten-second driver timeout and the cloud page converts
+that failure into a visible **book library did not answer** message with a
+retry button, rather than an indefinite Streamlit loading state (EL-087).
+
+## Modal, in use rather than merely deployed (2026-09-02)
+
+The app `mdcs` is deployed with `inspect_book`, `process_page` and
+`read_book`; `mdcs-secrets` carries nine named settings. The first remote
+invocation ran in 8.4 s and returned the right shape, establishing container
+start, the image, secret delivery and Postgres reachability from inside
+Modal — everything except the vision call. It was made against a book with no
+pending pages precisely so that it read nothing and wrote nothing.
+
+`modal` must be installed in **`.venv`**, not only wherever the CLI lives.
+The deployment was made with a pyenv interpreter that had `modal`; the
+application imports it from `.venv`, so `modal_configured()` stayed False and
+the pipeline kept doing every page locally while looking deployed. See EL-092.
+
+The calling APIs were checked against the installed client (modal 1.5.5)
+rather than assumed: `Function.from_name(app, name)`, `spawn_map(*iterators)`,
+`map(..., return_exceptions=)`, `spawn`, `Retries` and `Secret.from_name` all
+exist and match how `mdcs/cloud/ingest.py` and `mdcs/cloud/modal_app.py` use
+them. `spawn_map` takes one iterator per positional parameter, which is what
+`start_reading()` passes.
+
+`spawn_map` is now exercised end to end. On 2026-09-02 a disposable synthetic
+one-page image went through the same `ingest.start_reading()` path as a book:
+R2 object and Postgres rows were created, the dispatch mode was `modal`, the
+page moved from pending to running to done, and the stored result identified
+OpenAI `gpt-5.6-terra` with 13 words. The run took about 43 seconds including
+cold start and polling. All temporary object and database records were then
+deleted. No manuscript material was used or sent.
+
+This proves the deployed image, secret delivery, R2 read/write, Supabase
+transaction-pooler access, OpenAI vision request, structured result and
+database write. It does **not** prove close-tab continuation, ordering under
+fan-out, throughput or cost at book scale. The 20-page close-tab pilot remains
+the gate before a 700-page book.
 
 ## Shared working and release rule
 
 The owner alternates between Claude and Codex. Both assistants now use
 `AGENTS.md`, with `CLAUDE.md` as Claude's entry point, and communicate durable
 state through this file and `ERROR_LEARNING.md` rather than through assumed
-chat memory. Every completed change should be left deploy-ready: the canonical
+chat memory.
+
+Since 2026-08-31 there is a third record, [`SESSION_LOG.md`](SESSION_LOG.md):
+the shared timeline of what happened, session by session, written by whichever
+assistant did the work. This file says what the system is; the ledger says what
+went wrong; the session log says what was done and when, so an ended context
+window or a dropped connection does not take the account of the work with it.
+`python3 scripts/mdcs_session_log.py brief` prints its newest entries with the
+branch, commit and working-tree state read from git, and flags commits that
+landed after the newest entry — work nobody logged. An entry is appended at the
+end of a session, and again before new work whenever a session resumes after a
+break. A `SessionStart` hook in `.claude/settings.json` runs the brief
+automatically for Claude; Codex runs the command. Every completed change should be left deploy-ready: the canonical
 suite and relevant startup/container checks pass, deployment documentation and
 configuration still match the code, and no secret or manuscript artifact is
 included. A push or live deployment remains an explicit external action and
@@ -58,14 +276,17 @@ consult that shared client's current session. Keep public sign-up disabled and
 do not describe the deployment as multi-user private until EL-066 and EL-067
 are resolved.
 
-The canonical verification after the three release commits is:
+The canonical verification after the three release commits was:
 
 ```bash
 .venv/bin/python -m pytest tests -q
 # 493 passed, 15 subtests passed in 21.27s
 ```
 
-## Publication-ready Word export (2026-08-29)
+The current canonical verification, after the cloud pipeline, is recorded
+under **Verified test and runtime state** below.
+
+## Publication-ready Word/PDF export (updated 2026-08-31)
 
 `mdcs/docx_apparatus.py` is a new, export-independent layer holding the book
 apparatus `python-docx` 1.2 does not model: real Word footnotes (their own
@@ -96,6 +317,50 @@ The E-Book Studio Word export now uses it:
   Ghanaian material is not underlined as misspelled throughout and is
   hyphenated by the right language's rules.
 
+The photographed front matter now follows the same book conventions in both
+formats. A title page uses a real hierarchy: the title is dominant; edition
+and volume step down; editor credits, citation wording and publisher imprint
+are quieter. Those metadata lines no longer become false chapters in the PDF
+outline. Copyright/publication leaves are recognised from evidence such as
+copyright, rights, ISBN, publisher and typesetter lines, remain in place, and
+carry neither a running head nor a visible folio. The local page-kind selector
+also offers **Copyright / publication page** when automatic recognition needs
+correction. Full account in EL-085.
+
+Finished E-Book Studio downloads are now **clean typeset editions, not proof
+copies**. Source photographs remain beside the readings in the studio, but
+neither the local nor cloud download screen offers a switch that can place
+them in the Word/PDF file. The exporter also defaults to no images even when
+an image resolver is available. A readable cover is typeset from its own
+wording; an artwork-only front cover falls back to the detected book title and
+author instead of becoming a blank first page. The explicit programmatic
+`include_images=True` path remains only for internal proof-copy work and is
+not exposed as a finished edition. Regression checks open both formats,
+require no `word/media/` parts or PDF page images, and require the clean cover
+title to remain visible (EL-089).
+
+An inferred folio can no longer look as though it was printed in the source.
+When a page number is unreadable or absent between usable numbered anchors,
+the finished Word/PDF and rebuilt contents show it with a question mark (for
+example `11?`). Page furniture states **Original page number unclear** and
+distinguishes an estimate inferred from sequence from one additionally
+confirmed by a sentence continuing from the preceding sheet. Continuity is
+evidence for placement, not permission to reorder pages or rewrite wording;
+the source photographs' order remains authoritative (EL-088).
+
+The real `LORD` three-page proof was rendered and inspected page by page after
+the front-matter change: cover photograph; hierarchical title page; bare
+copyright leaf. That image-bearing proof predates the clean-edition rule
+above and is historical evidence for hierarchy, not verification of the
+current cover output. The current no-photograph behavior is verified with
+synthetic exporter and cloud-adapter fixtures; it has not yet been rebuilt
+from the real `LORD` rows. Its earlier PDF outline contained the cover and no
+false edition/editor/publisher chapters. “Book-ready” describes the layout,
+not invented certainty: the cloud
+completion panel now counts text blocks marked for review and says that their
+uncertain wording must be checked against the photographs. It deliberately
+does not call that block count a number of missing words (EL-086).
+
 Verified end to end on the real 731-page book (`batch-0010`): builds in ~31 s
 to 1.96 MB, 450 bookmarks against 450 links with none dead, footnote
 references matching notes filed, 67 recto chapter starts, all 2,921 XML parts
@@ -114,6 +379,192 @@ book than any further typography.
 `Normal`, 15% of them blank spacers, with no contents, no real footnotes and
 no page furniture. That is by design — it mirrors the photographed page — but
 it is not a publishable book and should not be offered as one.
+
+## Pre-deployment security and pooler fixes (2026-08-30)
+
+A review of the owner's deployment checklist found four things to settle
+before any of it touched live infrastructure. All four are done; the suite is
+green at 680.
+
+**The tables were open to anyone with the anon key.** Supabase publishes every
+`public` table through PostgREST, and the anon key is publishable by design.
+`GET /rest/v1/mdcs_pages` would have returned every transcription in the
+project. `schema.sql` now revokes all privileges on both tables from `anon`
+and `authenticated`, and enables row-level security with **no permissive
+policy** — which denies every role that is not the table owner. MDCS connects
+as the owner and is unaffected.
+
+The rejected alternative is worth recording, because it is the obvious one.
+Owner-scoped policies using `auth.uid()` protect the REST surface correctly
+but govern nothing that matters here: `auth.uid()` reads a claim PostgREST
+sets per request, and `mdcs/cloud/db.py` connects directly, carrying no JWT.
+The checklist's accompanying advice — point the workers at a "scoped,
+non-owner database user" — would have applied those policies to the pipeline
+itself, where `auth.uid()` is null, silently reducing every read to nothing
+and every write to zero rows. See EL-075. The proposed policy also named a
+column, `mdcs_pages.book_owner_id`, that does not exist and is deliberately
+not going to: an owner denormalised onto every page is a second copy of a
+fact that can drift. `schema.sql` carries the subquery form, commented, for
+whenever a browser genuinely needs REST reads.
+
+**A write that changed nothing reported success.** `_execute` now takes
+`must_change`, and the five statements that address a row which must already
+exist use it: a worker can no longer read a page, pay the provider for it,
+write it against an id that is not there, and report `ok: True`. Inspection
+additionally reads its page count back, because `create_page_stubs` uses
+`on conflict do nothing` and cannot be checked by its own row count. See
+EL-076.
+
+**Prepared statements would have broken the run at scale.** psycopg promotes a
+repeated query to a server-side prepared statement after a few executions,
+and the transaction pooler this pipeline should use hands each transaction a
+different backend. `_connect` now passes `prepare_threshold=None`. This would
+have surfaced a few hundred pages into the first real run and looked like a
+scaling problem. See EL-077.
+
+**The deployment guide was wrong about the pooler.** It said to use the
+direct connection for the Modal fan-out. The owner's checklist was right and
+this file's earlier guidance was not: forty containers each holding a
+connection across one statement is what a pooler is for, and forty direct
+connections approach the instance limit. `docs/DEPLOYMENT.md` now says port
+6543 for both, and `render.yaml` carries the `MODAL_TOKEN_ID` /
+`MODAL_TOKEN_SECRET` pair that the web service needs to spawn anything and
+that was previously undocumented.
+
+## Cloud pipeline: offloaded upload, parallel reading, live progress (2026-08-30)
+
+A second way to take a book in and read it now exists beside the one on the
+mounted disk. It is opt-in and unset by default, and with the variables
+absent nothing about the existing behaviour changes — verified by a test that
+asserts the E-Book Studio draws no new control on an unconfigured deployment.
+
+**What it does.** The browser is handed pre-signed URLs and PUTs the files
+straight to an S3-compatible bucket, so an upload never passes through the
+Streamlit process (`render.yaml` names holding uploads in memory as the
+reason for the Standard plan; that reason no longer applies on this path). A
+background task then lists what actually arrived, streams each object to a
+temporary file, reads its page count without rendering anything, and writes a
+parent book record plus one pending task stub per page. Each stub becomes one
+invocation of `mdcs.cloud.tasks.process_page`, mapped over Modal, which
+renders its own page, reads it, and writes its own result row. A live panel
+polls the database for the count and shows each finished page — photograph
+beside transcription — as its row appears, with two arrows to walk between
+them.
+
+**New modules**, all under `mdcs/cloud/`:
+
+| Module | What it owns |
+|---|---|
+| `objects.py` | Pre-signed PUT/GET, prefix listing, streamed downloads. Keys are built by MDCS from the book id, never from a filename, so a hostile name cannot leave its book's prefix |
+| `db.py` | The `mdcs_books`/`mdcs_pages` tables. Every function opens a connection, runs one statement, and closes it — a fan-out of hundreds of workers would exhaust a Postgres connection limit otherwise |
+| `schema.sql` | The two tables, idempotent, to run once against the project's Postgres |
+| `documents.py` | Page counting and single-page rendering from a path. PyMuPDF first, `pypdfium2` (already a dependency) as the fallback |
+| `ingest.py` | Upload sessions, discovery, the inspection task, and `advance_book()` — the state machine that moves a book to its next stage |
+| `tasks.py` | `process_page()`: the unit Modal maps over, plus a thread-pool runner that calls the identical function locally |
+| `modal_app.py` | The Modal deployment: image, secrets, limits, and `process_page.map()`. Contains no reading logic |
+| `uploader.py` | The browser-side upload panel, in an iframe |
+| `progress_view.py` | The live dashboard: the count, each page as it lands, and the arrows that walk them |
+| `store_adapter.py` | Reads the finished rows back as a `ProjectStore`, so the existing e-book exports run against a book that was never on this machine |
+| `pages/cloud_pipeline.py` | The page that composes the three steps |
+
+Also: `scripts/mdcs_inspect_upload.py` (the detached/manual path),
+`requirements-cloud.txt` (PyMuPDF alone, optional and AGPL; the Modal
+client sits in `requirements.txt` so the deployed image has it), and a
+new deployment section in `docs/DEPLOYMENT.md`.
+
+**Decisions worth inheriting.**
+
+- *A preview image keeps its URL.* Signed download URLs are re-used for half
+  their life instead of being minted per render. Minting is cheap, but a new
+  URL is a new resource: the browser discards the photograph it already has
+  and downloads it again on every three-second poll, which is what made a
+  page take seconds to appear. Steady URLs also let the two page arrows warm
+  the neighbouring images in advance. See EL-090.
+- *The bucket is the handoff.* Nothing tells the server that an upload
+  finished. Streamlit's static component iframe has no supported channel back
+  to Python, and every workaround for that is lost by exactly the events a
+  long upload invites — a refresh, a closed tab, a redeploy. The server lists
+  the prefix instead. An object survives all of those; a callback does not.
+- *Inspection waits for the upload to settle.* A book arriving as four
+  hundred photographs appears in the bucket a few files at a time, so
+  `UPLOAD_SETTLE_SECONDS` requires the object set to stop changing before the
+  page plan is made from it. See EL-068.
+- *A page failure is a returned result, not a raised exception.* A raised
+  exception inside a mapped Modal function is a failed invocation, which
+  Modal retries — and retrying a page the provider has already refused only
+  spends money to be refused again. Infrastructure failures still propagate,
+  because those are what retrying can fix.
+- *A failure never writes over a reading.* `write_page_failure` touches the
+  error column only, the same boundary `mdcs.reading` keeps.
+- *The source is cached per container, not per page.* A book that is one
+  large PDF is downloaded once per Modal container rather than once per page.
+- *Every stage has a way out of being interrupted.* A killed inspection task
+  leaves a book at `inspecting` with nothing to move it, and an evicted
+  container leaves a page at `running` with nothing to finish it. Both are
+  recovered by age — `INSPECTION_TIMEOUT_SECONDS` and
+  `STALE_RUNNING_MINUTES` — because both operations are idempotent, so
+  running one again costs a download and nothing else. The page threshold is
+  tested against the longest honest read rather than chosen by feel.
+
+**Getting the book back out (updated 2026-08-31).** The gap this section previously
+recorded — a cloud-read book could not be downloaded — is closed.
+`ProjectStore.from_cloud_db(book_id)` returns a `CloudBookStore`, which *is*
+a `ProjectStore`: it overrides exactly three methods, the ones that would
+otherwise look for a page's reading in a file, and serves the documents it
+loaded from `mdcs_pages` out of memory instead. Everything above them —
+`layout_status`, `effective_layout`, `baseline_layout`, `pages`, `get_page` —
+is the real implementation running unchanged. `build_book_draft` and
+the existing book exporters then work unchanged. A completed cloud book now
+puts **Your book-ready edition** above the page viewer, where one preparation
+produces an editable Word file and a print-ready PDF. Both keep page order,
+headings, original folios, contents, footnotes, Ghanaian/phonetic characters,
+and typeset cover wording. Source photographs remain in the viewer for
+checking and are not embedded in finished downloads. The previous photo
+switch has been removed, and the prepared-file edition marker invalidates an
+older image-bearing download left in Streamlit session state. Prepared files
+stay available across reruns.
+
+The live progress fragment now stops its three-second timer when the book is
+`complete` or `failed`. If a poll itself crosses into a terminal state, it
+performs one full rerun so the next fragment is defined without an interval.
+This removes the perpetual Streamlit loading indicator after 100% completion
+and prevents finished download controls from being repeatedly redrawn
+(EL-083).
+
+The first live export also exposed a real title-page edge case: page 2 carried
+the title as several separate title blocks, so the old first-block rule named
+the book only `GYANDOH AND GRIFFITHS’`. Title inference now considers both the
+front cover and title page and chooses the most complete printed candidate.
+The live files use the full printed title (EL-084).
+
+Two decisions in that adapter are worth inheriting:
+
+- *A page that could not be read is still a page.* The natural query is
+  "every completed page", and using it renumbers everything after a gap: the
+  finished e-book comes out one leaf short with nothing to say so. Every page
+  is loaded in page order and the unread ones arrive as pages with no
+  reading, which `complete_book` already shows as a visible gap.
+  `include_unread=False` is available and has to be asked for. See EL-073.
+- *The manifest is a file; the readings are not.* One small `project.json`
+  in a temporary directory makes the object a genuine `ProjectStore` for the
+  many methods that build paths. The 731 documents that would be the
+  expensive part stay in memory.
+
+**What is still not built.** The studio's editing chrome for a cloud book —
+reordering pages, excluding a cover, typing a printed number, correcting a
+reading. A cloud book is read and exported; it is not yet revised. Writes
+made against a `CloudBookStore` land in its temporary directory and are never
+sent back to the database.
+
+**What is verified and what is not.** R2 write/read/delete and browser-origin
+CORS have passed `scripts/mdcs_doctor.py --check-upload`; Supabase has been
+reached through its port-6543 transaction pooler; and the real `LORD` browser
+run finished 3/3 pages with zero failures. Its generated Word (9,941,256
+bytes) and PDF (17,845,036 bytes) were opened structurally and carried the
+full printed title. That three-page read used the local cloud-task fallback.
+Since then, the deployed Modal worker has completed the one-page synthetic
+fan-out described above. Close-tab continuation and the 20/700-page scale
+tests remain unverified.
 
 ## Where the build is now
 
@@ -194,12 +645,66 @@ Use `.venv/`.
 
 ```text
 .venv/bin/python -m pytest tests -q
-443 passed, 15 subtests passed in 25.49s
+737 passed, 5 warnings, 24 subtests passed in 24.12s
 ```
 
-Verified 2026-08-29, after the two products were separated, the reading
-estimator was added, background-reading state was split by product, and page
-import was opened to any file. The run adds `tests/test_intake.py` (21 tests
+Verified 2026-09-02 after the live Modal deployment and synthetic remote
+fan-out smoke. `MDCS_MODAL_APP` resolves to the deployed `mdcs` app after the
+project environment is loaded. `.venv/bin/streamlit run app.py
+--server.headless true --server.port 8501 --browser.gatherUsageStats false`
+started successfully and `curl --max-time 5 --silent --show-error
+http://127.0.0.1:8501/_stcore/health` returned `ok`. A live Modal deployment
+was performed; the Streamlit UI was not deployed to Render.
+
+Verified 2026-08-31, after clean no-photograph editions and honest inferred
+folios were added. A focused exporter/cloud/UI run passed **88 tests** in
+3.91 seconds. A fresh process started with
+`.venv/bin/streamlit run app.py --server.headless true --server.port 8512`
+and `curl --max-time 5 http://127.0.0.1:8512/_stcore/health` returned `ok`;
+the temporary process was then stopped. The existing app on port 8501 also
+returned `ok`. No live deployment was attempted in that 2026-08-31 run. The run includes the cloud
+pipeline tests across
+tests across `tests/test_cloud_store_adapter.py` (36 tests: the mapping from
+rows to page records — including a check that a cloud page dict has exactly
+the field set `add_uploads` produces, so nothing downstream can tell which
+made it — the three overrides serving readings from memory while no reading
+is written to disk, a `jsonb` column arriving as either an object or text, a
+malformed reading naming its page rather than being dropped, and the whole
+path ending in a real `.docx` whose paragraphs still carry ɛ and ɔ) and `tests/test_cloud_objects.py` (key construction that a hostile
+filename cannot escape, settings resolution, streamed download publishing
+only on success), `tests/test_cloud_db.py` (the connection is returned even
+when the statement raises; a failure writes no reading; and a check that no
+query names a column the schema does not declare — deliberately verified to
+fail when a column name is mistyped), `tests/test_cloud_ingest.py` (a PDF and
+a photograph becoming one page plan, an unreadable file not costing the rest
+of the book, re-inspection not undoing a finished page, and the
+upload-settling state machine), `tests/test_cloud_tasks.py` (retry policy,
+the failure boundary, the per-container source cache, and a batch-fatal stop),
+`tests/test_cloud_progress.py`, `tests/test_cloud_uploader.py`, and
+`tests/test_cloud_pipeline_page.py` (including the assertion that an
+unconfigured deployment sees no new control, and that preparing a formatted
+e-book hands over both Word and PDF downloads).
+`tests/cloud_fakes.py` holds the behaving in-memory bucket and tables those
+use.
+
+The three cloud dependencies were installed into `.venv` for this run
+(`boto3` 1.43.83, `psycopg` 3.3.4, `pymupdf` 1.28.2), so the suite exercises
+the PyMuPDF branch of `mdcs/cloud/documents.py`; `tests/test_cloud_documents.py`
+forces the `pypdfium2` fallback as well so both readers stay covered wherever
+the suite runs. Alongside the suite, three integrations were checked by hand
+against the real libraries: PyMuPDF renders A4 at 300 DPI (2481 × 3508),
+`boto3` produces a path-style SigV4 pre-signed PUT with the content type
+signed into it, and `db._connect` reaches psycopg and raises
+`OperationalError` rather than `ImportError`. That 2026-08-31 library check did
+not contact a live bucket, database, or Modal account; the 2026-09-02 smoke
+above did.
+
+The previous run, before that work, passed 493 tests plus 15 subtests.
+
+The run before that, verified 2026-08-29, followed the two products being
+separated, the reading estimator being added, background-reading state being
+split by product, and page import being opened to any file. It added
+`tests/test_intake.py` (21 tests
 plus 8 subtests: content-based detection, PDF and multi-page expansion,
 identical blank leaves staying separate pages, decompression-bomb refusal,
 and the rule that no refusal message recites permitted formats),
@@ -787,8 +1292,15 @@ issue.
 
 ### P2 — scale and production work
 
-- Implement Phase A of the proposed bulk architecture: SQLite job state, a
-  separate local worker, cancellation, task leases, and restart recovery;
+- ~~Implement Phase A of the proposed bulk architecture: SQLite job state, a
+  separate local worker, cancellation, task leases, and restart recovery;~~
+  **Superseded 2026-08-30 by the cloud pipeline**, which answers the same
+  need with different machinery: Postgres rather than SQLite for job state,
+  Modal containers rather than one local worker, and no task leases at all
+  (see the note on why a lock would be worse than duplicate work). Restart
+  recovery is there — inspection and reading are both idempotent. What that
+  design has and this does not is cancellation, and an assembled e-book at
+  the end of it;
 - SQLite full-text search;
 - multi-project management;
 - provider-neutral background processing and resumable jobs;
@@ -805,3 +1317,11 @@ issue.
 3. Activate `.venv` and run the canonical test command.
 4. Pick the first unresolved P0 item relevant to the user’s request.
 5. Update this handoff and append any reusable lesson before finishing.
+
+If the request concerns the cloud pipeline, start from its section above.
+The R2/Supabase/local-reader three-page path and the formatted Word/PDF path
+are proven as of 2026-08-31. Modal deployment and one-page remote fan-out are
+proven as of 2026-09-02. Next, perform the 20-page close-tab run before risking
+the 700-page book. Cloud readings still cannot
+be reordered, renumbered, or corrected in the studio; that is separate work,
+not part of the now-working download path.

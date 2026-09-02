@@ -1,0 +1,17 @@
+# One optional extra for the cloud pipeline. It is not required: MDCS falls
+# back to code it already has when it is absent, and says so.
+#
+#   .venv/bin/pip install -r requirements-cloud.txt
+#
+# PyMuPDF counts and renders PDF pages faster than pypdfium2, which is what
+# mdcs/cloud/documents.py falls back to without it. It is **AGPL-3.0**, and
+# that is a licensing decision for whoever deploys MDCS rather than a
+# dependency this project takes on everybody's behalf — which is why it is
+# here and not in requirements.txt. The pipeline is fully functional without
+# it; large PDFs are simply inspected a little more slowly.
+#
+# The Modal client used to live here too. It moved into requirements.txt on
+# 2026-09-02: the deployed image never installs this file, so Modal's tokens
+# were reaching the service while the library was not, and every reading run
+# quietly fell back to a detached local process.
+pymupdf>=1.24,<2

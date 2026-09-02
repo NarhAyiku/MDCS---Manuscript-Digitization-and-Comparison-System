@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR:-.}/scripts/mdcs_session_log.py\" brief --json 2>/dev/null || true",
+            "timeout": 20,
+            "statusMessage": "Reading the shared session log"
+          }
+        ]
+      }
+    ]
+  }
+}

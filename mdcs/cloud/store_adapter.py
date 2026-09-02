@@ -1,0 +1,472 @@
+"""Reading a cloud-read book back as a ProjectStore, so it can be exported.
+
+The pipeline in this package ends with rows: one per page, each holding the
+structured reading in ``mdcs_pages.document``. Everything that turns pages
+into a finished e-book — ``mdcs.complete_book``, ``mdcs.complete_book_export``
+— reads a :class:`~mdcs.core.ProjectStore` instead. This module is the join
+between them, and it exists so that a book read in the cloud can be
+downloaded as Word or PDF without first being copied back onto a disk.
+
+**It is an adapter, not a second store.** :class:`CloudBookStore` *is* a
+``ProjectStore`` — it subclasses it and inherits every method — and it
+overrides exactly three: the three that would otherwise go looking for a
+page's structured reading in a file. Those serve the documents this class
+loaded from the database, held in memory. Everything above them —
+``layout_status``, ``effective_layout``, ``baseline_layout``, ``pages``,
+``get_page`` — is the real, tested implementation, working unchanged against
+readings that were never on this machine.
+
+The manifest is written once, as an ordinary ``project.json``, into a
+directory this class creates and owns. That is deliberate rather than
+reluctant: it makes the object a genuine ``ProjectStore`` for the many
+methods that build paths, at the cost of one small file. What is *not*
+written is the page readings, which are the large part — a 731-page book is
+one 350 KB manifest, and 731 documents that stay in memory.
+
+**A page that could not be read is still a page.** The obvious query is
+"every completed page", and using it would silently shorten the book: page
+412 fails, page 413 becomes 412, and the finished e-book is one leaf short
+with nothing to say so. So every page of the book is loaded in page order,
+and the ones with no reading arrive as pages with no reading — which
+``mdcs.complete_book`` already knows how to show as a visible gap. Pass
+``include_unread=False`` to get the narrower behaviour deliberately.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Sequence
+
+from mdcs.cloud import db, objects
+from mdcs.core import (
+    DEFAULT_BATCH_ID,
+    EBOOK_BATCH_KIND,
+    MANIFEST_VERSION,
+    PRODUCT_EBOOK,
+    ProjectDataError,
+    ProjectStore,
+    safe_display_name,
+    utc_now,
+)
+from mdcs.layout import LayoutDocument
+
+#: The one batch a cloud book becomes. ``batch_workspace()`` maps this id to
+#: the store root itself, so the book's settings file lands beside the
+#: manifest rather than in a nested folder that exists for one batch.
+CLOUD_BATCH_ID = DEFAULT_BATCH_ID
+
+
+class CloudBookError(RuntimeError):
+    """Raised when a book cannot be assembled from its database rows."""
+
+
+@dataclass(frozen=True)
+class CloudBookFiles:
+    """The two finished editions produced from one assembled cloud book."""
+
+    title: str
+    docx: bytes
+    pdf: bytes
+
+
+def _page_id(row: Mapping[str, Any], document: LayoutDocument | None) -> str:
+    """The identity a page keeps across the pipeline and the store.
+
+    A read page already has one: the worker put ``<book id>-p00042`` in the
+    document, and reusing it means a page's reading, its row, and its store
+    entry all answer to the same name. An unread page has no document, so
+    the same name is composed from the row.
+    """
+    if document is not None and document.page_id:
+        return str(document.page_id)
+    return f"{row['book_id']}-p{int(row['page_number']):05d}"
+
+
+def _document_from_row(row: Mapping[str, Any]) -> LayoutDocument | None:
+    """Turn one row's ``document`` column into a validated LayoutDocument.
+
+    The column is ``jsonb``. Drivers differ on whether that arrives as a
+    parsed object or as text, so both are accepted. A row whose document
+    cannot be validated is a defect worth stopping for rather than a page to
+    quietly drop: the reading exists, and returning the book without it
+    would present a shortened book as a complete one.
+    """
+    value = row.get("document")
+    if value in (None, "", {}):
+        return None
+    if isinstance(value, (str, bytes)):
+        try:
+            value = json.loads(value)
+        except ValueError as exc:
+            raise CloudBookError(
+                f"Page {row.get('page_number')} holds a reading that is not "
+                "readable JSON."
+            ) from exc
+    if not isinstance(value, dict):
+        raise CloudBookError(
+            f"Page {row.get('page_number')} holds a reading of an "
+            f"unexpected shape ({type(value).__name__})."
+        )
+    try:
+        return LayoutDocument.model_validate(value)
+    except ValueError as exc:
+        raise CloudBookError(
+            f"Page {row.get('page_number')} holds a reading that does not "
+            f"match the structured page format: {exc}"
+        ) from exc
+
+
+def _page_record(
+    row: Mapping[str, Any],
+    document: LayoutDocument | None,
+    *,
+    order: int,
+) -> dict[str, Any]:
+    """One manifest page entry, shaped exactly as an imported page is.
+
+    The field list mirrors ``ProjectStore.add_uploads`` deliberately. Any
+    code downstream that reads a page dict must not be able to tell which of
+    the two made it, or it will work on an imported book and fail on a cloud
+    one for a reason nobody will find.
+    """
+    number = int(row["page_number"])
+    name = str(row.get("source_name") or "").strip()
+    now = utc_now()
+    return {
+        "id": _page_id(row, document),
+        "batch_id": CLOUD_BATCH_ID,
+        "order": order,
+        "original_name": safe_display_name(name or f"Page {number}"),
+        # No image file is copied here. The reading is what an e-book is
+        # built from; ``download_page_images()`` fills this in for the
+        # exports that also want the photograph.
+        "image_file": "",
+        # The store's identity for a page is its image digest, and
+        # ``save_layout_extraction`` checks a document against it. Carrying
+        # the document's own digest keeps that check meaningful rather than
+        # inventing a value it would compare against itself.
+        "sha256": document.source_sha256 if document is not None else "",
+        "width": 0,
+        "height": 0,
+        "status": "read" if document is not None else "uploaded",
+        "ocr_confidence": None,
+        "word_count": int(row.get("word_count") or 0),
+        "low_confidence_count": int(row.get("unclear_count") or 0),
+        "capture_quality_status": "not_assessed",
+        "capture_warning_count": 0,
+        "probable_clipped_edges": [],
+        "reviewed": False,
+        "source_checked": False,
+        "source_checked_fingerprint": None,
+        "correction_stale": False,
+        "last_error": (str(row.get("error")) or None) if row.get("error") else None,
+        "created_at": now,
+        "updated_at": now,
+    }
+
+
+class CloudBookStore(ProjectStore):
+    """A ProjectStore whose page readings came from the pipeline database.
+
+    Read-only by intent. Nothing here forbids a write — the inherited
+    methods still work, and a caller who wants to save a correction into the
+    temporary directory may — but nothing written is sent back to the
+    database, and the directory is discarded with the object. Treat it as a
+    view for exporting, not as a workspace.
+    """
+
+    def __init__(
+        self,
+        *,
+        title: str,
+        rows: Sequence[Mapping[str, Any]],
+        root: Path | str | None = None,
+        include_unread: bool = True,
+    ) -> None:
+        self._owned_root = root is None
+        resolved = (
+            Path(tempfile.mkdtemp(prefix="mdcs-cloud-book-"))
+            if root is None
+            else Path(root)
+        )
+        super().__init__(resolved)
+
+        self._documents: dict[str, LayoutDocument] = {}
+        self._metadata: dict[str, dict[str, Any]] = {}
+        pages: list[dict[str, Any]] = []
+        order = 0
+        for row in sorted(rows, key=lambda item: int(item["page_number"])):
+            document = _document_from_row(row)
+            if document is None and not include_unread:
+                continue
+            order += 1
+            record = _page_record(row, document, order=order)
+            pages.append(record)
+            if document is not None:
+                # The document's own page_id is what the store now knows
+                # this page by, so the two cannot drift apart.
+                self._documents[record["id"]] = document.model_copy(
+                    update={"page_id": record["id"]}
+                )
+                self._metadata[record["id"]] = {
+                    "source": "cloud",
+                    "provider": row.get("provider"),
+                    "model": row.get("model"),
+                    "completed_at": _as_text(row.get("completed_at")),
+                    "attempts": row.get("attempts"),
+                    "source_key": row.get("source_key"),
+                    "source_index": row.get("source_index"),
+                    "image_key": row.get("image_key"),
+                }
+
+        clean_title = safe_display_name(title or "Untitled book")[:80]
+        #: What the owner called this book when they created it. It is the
+        #: *last* word on the title, not the first: a title printed on the
+        #: book's own title page is better evidence than a name typed into a
+        #: form before the pages were seen. See :func:`book_draft`.
+        self.book_title = clean_title
+        # Built by hand and then put through the store's own normaliser, so
+        # a mistake in this mapping fails here rather than somewhere that
+        # cannot say what is wrong with it.
+        manifest = self._normalize_manifest(
+            {
+                "schema_version": MANIFEST_VERSION,
+                "title": clean_title,
+                "created_at": utc_now(),
+                "updated_at": utc_now(),
+                "active_batch_id": CLOUD_BATCH_ID,
+                "active_batch_by_product": {PRODUCT_EBOOK: CLOUD_BATCH_ID},
+                "batches": [
+                    {
+                        "id": CLOUD_BATCH_ID,
+                        "name": clean_title,
+                        "kind": EBOOK_BATCH_KIND,
+                        "created_at": utc_now(),
+                        "description": "Read in the cloud.",
+                    }
+                ],
+                "pages": pages,
+            }
+        )
+        self._save_manifest(manifest)
+
+    # -- the three overrides -------------------------------------------------
+
+    def load_layout_extraction(self, page_id: str) -> LayoutDocument | None:
+        """Serve the reading from memory instead of from a file."""
+        return self._documents.get(page_id)
+
+    def load_layout_correction(self, page_id: str) -> LayoutDocument | None:
+        """There are no corrections in the pipeline database.
+
+        A worker writes a reading; nobody edits one there. Saying so
+        explicitly keeps the inherited ``effective_layout`` and
+        ``layout_status`` correct rather than having them consult a
+        directory that will always be empty.
+        """
+        return None
+
+    def layout_extraction_metadata(self, page_id: str) -> dict[str, Any]:
+        return dict(self._metadata.get(page_id, {}))
+
+    # -- optional extras -----------------------------------------------------
+
+    def read_page_count(self) -> int:
+        """How many of this book's pages actually carry a reading."""
+        return len(self._documents)
+
+    def unread_page_ids(self) -> list[str]:
+        """The pages that arrived with no reading, in page order."""
+        return [
+            page["id"]
+            for page in self.pages(CLOUD_BATCH_ID)
+            if page["id"] not in self._documents
+        ]
+
+    def download_page_images(self, page_ids: Iterable[str] | None = None) -> int:
+        """Fetch the stored page photographs, for an export that wants them.
+
+        Not done on load. A Word export defaults to text only, and pulling
+        seven hundred images out of a bucket to build a document that will
+        not use them is the most expensive thing this adapter could do by
+        accident.
+        """
+        wanted = set(page_ids) if page_ids is not None else None
+        fetched = 0
+        manifest = self.load_manifest()
+        for page in manifest["pages"]:
+            page_id = page["id"]
+            if wanted is not None and page_id not in wanted:
+                continue
+            image_key = (self._metadata.get(page_id) or {}).get("image_key")
+            if not image_key:
+                continue
+            destination = self.raw_dir / f"{page_id}.png"
+            try:
+                objects.download_to(str(image_key), destination)
+            except objects.ObjectStoreError:
+                # A missing image is not a reason to fail an export whose
+                # text is complete. The page simply has no picture.
+                continue
+            page["image_file"] = destination.name
+            fetched += 1
+        if fetched:
+            self._save_manifest(manifest)
+        return fetched
+
+    def image_path_for(self, page_id: str) -> Path | None:
+        """The resolver ``complete_book_export`` asks for images through."""
+        try:
+            page = self.get_page(page_id)
+        except KeyError:
+            return None
+        if not page.get("image_file"):
+            return None
+        candidate = self.raw_dir / str(page["image_file"])
+        return candidate if candidate.exists() else None
+
+    # -- lifetime ------------------------------------------------------------
+
+    def close(self) -> None:
+        """Discard the temporary directory, if this object made one."""
+        if self._owned_root and self.root.exists():
+            shutil.rmtree(self.root, ignore_errors=True)
+
+    def __enter__(self) -> "CloudBookStore":
+        return self
+
+    def __exit__(self, *exception: Any) -> None:
+        self.close()
+
+
+def _as_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    return value.isoformat() if hasattr(value, "isoformat") else str(value)
+
+
+def book_draft(store: CloudBookStore) -> Any:
+    """Assemble the book, letting the record's title fill a blank.
+
+    ``build_book_draft`` resolves a title in the order that respects the
+    book itself: a reviewer's typed title, then the one printed on the
+    book's own title page, then a generic placeholder. Only that last case
+    is wrong here, because this pipeline *does* know a better name — the one
+    the owner typed when they created the book — and letting a cloud-read
+    book export itself as "Complete Book" would throw it away.
+    """
+    from mdcs.complete_book import UNTITLED_BOOK, build_book_draft
+
+    draft = build_book_draft(store, CLOUD_BATCH_ID)
+    if draft.title == UNTITLED_BOOK and store.book_title:
+        draft.title = store.book_title
+    return draft
+
+
+def load_cloud_book(
+    book_id: str,
+    *,
+    root: Path | str | None = None,
+    include_unread: bool = True,
+) -> CloudBookStore:
+    """Read one book out of the pipeline database as a ProjectStore.
+
+    This is what :meth:`mdcs.core.ProjectStore.from_cloud_db` calls. It is
+    two queries: the book record for its title, and its pages in page order
+    with their structured readings.
+    """
+    book = db.get_book(book_id)
+    if book is None:
+        raise CloudBookError(f"No such book in the pipeline: {book_id}")
+    rows = db.pages_in_order(book_id)
+    if not rows:
+        raise CloudBookError(
+            "This book has no pages yet. It may still be being inspected."
+        )
+    return CloudBookStore(
+        title=str(book.get("title") or "Untitled book"),
+        rows=rows,
+        root=root,
+        include_unread=include_unread,
+    )
+
+
+def cloud_book_docx(
+    book_id: str,
+    *,
+    include_images: bool = False,
+    include_unread: bool = True,
+) -> tuple[bytes, str]:
+    """Build the Word e-book for a cloud-read book, and name the file.
+
+    The whole path in one call: rows out of the database, into a
+    ``ProjectStore``, through ``build_book_draft``, out as ``.docx``. The
+    temporary directory is discarded whether or not the export succeeds.
+    """
+    from mdcs.complete_book_export import book_filename, complete_book_docx_bytes
+
+    with load_cloud_book(book_id, include_unread=include_unread) as store:
+        if include_images:
+            store.download_page_images()
+        draft = book_draft(store)
+        content = complete_book_docx_bytes(
+            draft,
+            include_images=include_images,
+            image_path_for=store.image_path_for if include_images else None,
+        )
+        return content, book_filename(draft.title, "docx")
+
+
+def cloud_book_exports(
+    book_id: str,
+    *,
+    include_images: bool = False,
+    include_unread: bool = True,
+) -> CloudBookFiles:
+    """Build the editable Word edition and ready-to-share PDF together.
+
+    The book is loaded and classified once, so its title, page sequence,
+    headings, contents, footnotes, and printed folios are identical in both
+    downloads. The finished edition is typeset without source photographs by
+    default. ``include_images=True`` remains an explicit programmatic proof
+    mode, separate from the finished download shown in the app.
+    """
+    from mdcs.complete_book_export import (
+        complete_book_docx_bytes,
+        complete_book_pdf_bytes,
+    )
+
+    with load_cloud_book(book_id, include_unread=include_unread) as store:
+        draft = book_draft(store)
+        if include_images:
+            store.download_page_images()
+        resolver = store.image_path_for if include_images else None
+        return CloudBookFiles(
+            title=draft.title,
+            docx=complete_book_docx_bytes(
+                draft,
+                include_images=include_images,
+                image_path_for=resolver,
+            ),
+            pdf=complete_book_pdf_bytes(
+                draft,
+                include_images=include_images,
+                image_path_for=resolver,
+            ),
+        )
+
+
+__all__ = [
+    "CLOUD_BATCH_ID",
+    "CloudBookError",
+    "CloudBookFiles",
+    "CloudBookStore",
+    "book_draft",
+    "cloud_book_docx",
+    "cloud_book_exports",
+    "load_cloud_book",
+]

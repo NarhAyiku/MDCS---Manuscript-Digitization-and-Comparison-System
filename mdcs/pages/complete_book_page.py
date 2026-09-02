@@ -36,6 +36,7 @@ from mdcs.complete_book import (
     KIND_AUTO,
     KIND_BACK_COVER,
     KIND_BLANK,
+    KIND_COPYRIGHT,
     KIND_FRONT_COVER,
     KIND_PAGE,
     KIND_TITLE,
@@ -82,6 +83,7 @@ BACKGROUND_READ_THRESHOLD = 8
 #: Page previews are shown in groups so a 300-page book stays responsive.
 PREVIEW_GROUP_SIZE = 20
 BACKGROUND_CHANNEL = "ebook"
+_BOOK_EXPORT_EDITION = "typeset-v2-no-photographs"
 
 _NUMBER_SOURCE_LABELS = {
     NUMBER_PRINTED: "printed on the sheet",
@@ -97,6 +99,7 @@ _KIND_LABELS = {
     KIND_FRONT_COVER: "Front cover",
     KIND_BACK_COVER: "Back cover",
     KIND_TITLE: "Title page",
+    KIND_COPYRIGHT: "Copyright / publication page",
     KIND_TOC: "Contents page",
     KIND_BLANK: "Blank sheet",
     KIND_PAGE: "Ordinary page",
@@ -432,6 +435,8 @@ def _entry_label(entry: BookPageEntry) -> str:
         flags.append("⬜ blank sheet")
     if entry.is_title_page:
         flags.append("title page")
+    if entry.is_copyright_page:
+        flags.append("copyright page")
     if entry.is_toc_page:
         flags.append("contents page")
     if entry.chapter_title:
@@ -487,9 +492,9 @@ def _render_page_preview(
             index=kind_keys.index(current_kind),
             key=f"book_kind_{entry.page_id}",
             help=(
-                "Covers are reproduced as their photographs, blank "
-                "sheets stay blank pages, and everything else keeps its "
-                "text — correct the recognition here when it guesses "
+                "Cover wording is typeset without the source photograph, "
+                "blank sheets stay blank pages, and everything else keeps "
+                "its text — correct the recognition here when it guesses "
                 "wrong."
             ),
         )
@@ -508,17 +513,25 @@ def _render_page_preview(
             st.rerun()
         if entry.is_cover:
             st.caption(
-                "This cover appears in the soft copy as its photograph, "
-                "exactly as provided."
+                "This is the source cover for checking. The finished Word "
+                "and PDF files typeset its readable wording and do not "
+                "include this photograph."
             )
         if entry.is_blank:
             st.caption(
                 "This blank sheet stays a blank page in the soft copy — "
                 "in place and counted, like the original."
             )
+        if entry.is_copyright_page:
+            st.caption(
+                "This publication page stays in the front matter without "
+                "a running head or visible page number."
+            )
         source = _NUMBER_SOURCE_LABELS.get(entry.number_source)
         if entry.display_number and source:
-            st.caption(f"Page number {entry.display_number} — {source}.")
+            st.caption(f"Page number {entry.folio_label} — {source}.")
+            if entry.folio_note:
+                st.caption(entry.folio_note)
         edited = st.text_area(
             "Page text",
             value=entry.plain_text,
@@ -591,6 +604,12 @@ def _render_downloads(
     store: ProjectStore, batch_id: str, draft: BookDraft
 ) -> None:
     st.markdown("### 4 · Download the e-book")
+    st.caption(
+        "The finished files are set as a bound book: trade-book pages, "
+        "binding margins, readable serif type, chapter openings, running "
+        "heads, folios, contents, and footnotes. Word stays editable; PDF "
+        "is ready to read, share, or print."
+    )
     settings = load_book_settings(store, batch_id)
     regenerate_toc = st.toggle(
         "Rebuild the table of contents",
@@ -607,15 +626,10 @@ def _render_downloads(
         settings["regenerate_toc"] = regenerate_toc
         save_book_settings(store, batch_id, settings)
         st.rerun()
-    include_images = st.toggle(
-        "Include the page photographs",
-        key="book_include_images",
-        help=(
-            "Adds each original photograph after its page, so the soft "
-            "copy carries both the clean text and the pictures of the "
-            "hard copy. Covers are always reproduced as photographs. "
-            "The files become much larger."
-        ),
+    st.caption(
+        "The finished edition contains clean typeset pages only. Source "
+        "photographs stay in the studio for checking and are not placed in "
+        "the Word or PDF download."
     )
     if draft.unread_count or draft.rough_count:
         st.warning(
@@ -630,28 +644,23 @@ def _render_downloads(
         width="stretch",
     ):
         with st.spinner("Binding the soft copy…"):
-            files: dict[str, Any] = {"title": draft.title}
-            # The resolver is always passed: covers embed their
-            # photograph even when per-page photographs are off.
-            resolver = lambda page_id: store.raw_path(page_id)
+            files: dict[str, Any] = {
+                "title": draft.title,
+                "edition": _BOOK_EXPORT_EDITION,
+            }
             try:
-                files["docx"] = complete_book_docx_bytes(
-                    draft,
-                    include_images=include_images,
-                    image_path_for=resolver,
-                )
+                files["docx"] = complete_book_docx_bytes(draft)
             except RuntimeError as exc:
                 files["docx_error"] = str(exc)
             try:
-                files["pdf"] = complete_book_pdf_bytes(
-                    draft,
-                    include_images=include_images,
-                    image_path_for=resolver,
-                )
+                files["pdf"] = complete_book_pdf_bytes(draft)
             except RuntimeError as exc:
                 files["pdf_error"] = str(exc)
             st.session_state["complete_book_files"] = files
     files = st.session_state.get("complete_book_files")
+    if files and files.get("edition") != _BOOK_EXPORT_EDITION:
+        st.session_state.pop("complete_book_files", None)
+        files = None
     if not files:
         return
     if files.get("title") != draft.title:

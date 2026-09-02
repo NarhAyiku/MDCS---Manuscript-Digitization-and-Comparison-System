@@ -167,7 +167,10 @@ need separate archives per person, run separate services.
 
 ## Storing manuscripts in Supabase Storage
 
-Not done, and worth understanding before it is attempted. `mdcs/core.py` is a
+Still not done for the `ProjectStore`, and worth understanding before it is
+attempted. (The cloud pipeline below does put uploads and page images in a
+bucket, but it is a separate path with its own tables — it does not move the
+manuscript store.) `mdcs/core.py` is a
 2,300-line `ProjectStore` built on `pathlib`, using atomic writes
 (`os.fsync` then `os.replace`) and `shutil.move` for crash-safe page commits —
 neither has a direct object-storage equivalent. Fourteen modules touch the
@@ -175,6 +178,220 @@ filesystem directly. Moving to Supabase Storage lifts the disk ceiling and
 frees the service from single-instance pinning, but it is a rewrite of the
 storage layer, not a configuration change. The mounted disk is the supported
 arrangement until then.
+
+## The cloud pipeline (optional)
+
+Everything above describes one service doing all the work: the browser sends
+a book to Render, Render holds it in memory, writes it to the mounted disk,
+and reads the pages a few at a time in a detached process. That is why the
+blueprint asks for a Standard plan and a 10 GB disk.
+
+Setting a bucket and a database together turns on a second path that removes
+both constraints. It is opt-in and reversible: with the variables unset,
+nothing in this section exists as far as the app is concerned, and the studio
+behaves exactly as the rest of this document describes.
+
+What changes:
+
+| | On this server | In the cloud |
+| --- | --- | --- |
+| Upload | Through Streamlit's memory to the mounted disk | Browser PUTs straight to the bucket |
+| Page count | Every page rendered on import | The document's page tree is read; nothing is rendered |
+| Reading | A detached process, ~6 pages at once | One Modal container per page, tens at once |
+| Progress | A log file on one machine | A query anyone signed in can watch |
+| Result | JSON and images on the disk | Rows in `mdcs_pages`, images in the bucket |
+
+### 1 · A bucket
+
+Any S3-compatible service. Cloudflare R2 has no egress charge, which matters
+here because every page preview is a fetch from it.
+
+```
+MDCS_OBJECT_STORE_BUCKET=mdcs-pages
+MDCS_OBJECT_STORE_ENDPOINT=https://<account id>.r2.cloudflarestorage.com
+MDCS_OBJECT_STORE_ACCESS_KEY_ID=...
+MDCS_OBJECT_STORE_SECRET_ACCESS_KEY=...
+```
+
+Leave `MDCS_OBJECT_STORE_ENDPOINT` unset for Amazon S3 and set
+`MDCS_OBJECT_STORE_REGION` to the bucket's region instead.
+
+**The bucket needs a CORS rule, and without it every upload fails.** The
+browser is doing the PUT, so the service must be told the app's origin is
+allowed to make it. This is the single most common way to get a working
+configuration that still cannot upload anything:
+
+```json
+[
+  {
+    "AllowedOrigins": [
+      "https://your-app.onrender.com",
+      "http://localhost:8501",
+      "http://127.0.0.1:8501"
+    ],
+    "AllowedMethods": ["PUT", "GET"],
+    "AllowedHeaders": ["content-type"],
+    "ExposeHeaders": ["ETag"],
+    "MaxAgeSeconds": 3600
+  }
+]
+```
+
+The two local addresses are for testing the upload from a development run;
+drop them once it works if the bucket is shared. When this rule is missing or
+wrong, the upload fails **inside the browser** — Python never sees a request,
+no log records anything, and the book simply sits at "waiting for the files
+to arrive". Check the browser's own console first, not the application.
+
+The token matters as much as the rule, and fails in a way that looks like the
+rule. It must be **Object Read & Write** on this bucket. A read-only token
+lists objects perfectly and refuses every `PUT` — and because R2 leaves
+`Access-Control-Allow-Origin` off its own 403, the browser cannot read that
+refusal and reports it as a CORS error against a rule that is entirely
+correct. The permission is editable after the fact — R2 > API > Manage API
+tokens > the token > Edit — and editing it does not roll the token, so the
+existing key and secret keep working and only the running process needs a
+restart. `scripts/mdcs_doctor.py --check-upload` tests the write and the CORS
+rule as separate lines, which is what tells the two apart. See EL-080.
+
+Keep the bucket private. Nothing here needs public read: every image the app
+shows is fetched through a signed URL that expires in fifteen minutes.
+
+### 2 · A database
+
+Any Postgres. In Supabase it is the same project the accounts already live
+in — Project Settings > Database > Connection string.
+
+```
+MDCS_DATABASE_URL=postgresql://...
+```
+
+Run [`mdcs/cloud/schema.sql`](../mdcs/cloud/schema.sql) against it once
+(Supabase: SQL Editor > New query > paste > Run). It is idempotent, so
+running it again after an upgrade is safe.
+
+**Read what that file's last section does before running it.** Supabase
+publishes every table in the `public` schema through PostgREST, so a table
+created without further thought is readable by anyone holding the project's
+anon key — and that key is publishable by design, not a secret. Left alone,
+`GET /rest/v1/mdcs_pages` hands every transcription in the project to whoever
+asks. The schema closes that by taking all privileges away from the two roles
+PostgREST switches into, and enabling row-level security with no permissive
+policy, which denies every role that is not the table owner.
+
+MDCS is unaffected because it connects as the owner, and a table owner
+bypasses RLS. Two things follow, and both matter:
+
+- **Do not point MDCS at a "scoped", non-owner database user.** It sounds
+  safer and is the opposite: `auth.uid()` is set by PostgREST from a request
+  JWT, and a direct psycopg connection carries none, so under RLS every read
+  would return nothing and every write would match no row.
+- **Do not add `force row level security`.** That polices the owner too, with
+  the same result.
+
+Since 2026-08-30 that failure is at least loud rather than silent — every
+write that addresses an existing row checks that it changed one, and says so
+naming the page if it did not. Before that, a run could read four hundred
+pages, pay for them, and store none.
+
+Use the **transaction pooler** — Supabase's port 6543 — for both the web
+service and the Modal workers. Each worker holds a connection only across one
+statement, which is exactly what a pooler is for, and forty containers
+opening direct connections would approach the instance's connection limit
+instead.
+
+There is a second, harder reason, and it bites before any of that does. The
+direct-connection host, `db.<project ref>.supabase.co`, publishes an `AAAA`
+record and no `A` record unless the project pays for the IPv4 add-on. On an
+IPv4-only machine — most laptops on a home network, and most container hosts,
+Render included — resolution does not fail with "no route to host"; it fails
+in `getaddrinfo`, and Python reports it as *failed to resolve host … nodename
+nor servname provided*, which reads exactly like a typo in the project ref.
+The pooler host resolves to IPv4 and does not have the problem. Copy the
+transaction-pooler string from the dashboard verbatim: its user is
+`postgres.<project ref>`, not `postgres`, and its host carries a region and a
+generation number (`aws-1-eu-west-1.pooler.supabase.com`), neither of which
+can be guessed from the project ref. See EL-078.
+
+One consequence of the pooler is already handled in the code and is worth
+knowing about: psycopg promotes a repeated query to a server-side prepared
+statement, and a transaction-mode pooler hands each transaction whichever
+backend is free, so the statement psycopg thinks it prepared belongs to
+another session. `mdcs/cloud/db.py` connects with `prepare_threshold=None` to
+switch that off. It would otherwise surface a few hundred pages into a run
+and read like a scaling problem rather than a setting.
+
+At this point the pipeline works. The E-Book Studio grows a "Where should
+this book be read?" choice in its sidebar, and the cloud side reads pages in
+a detached process on the same service — better than before, because the
+upload no longer passes through it, but still one machine.
+
+### 3 · Modal (what makes it fast)
+
+The Modal client ships in `requirements.txt`, so it is already in the
+virtualenv and already in the deployed image. That is deliberate:
+`ingest.modal_configured()` imports `modal` before it believes any of the
+token variables, so a service that has the tokens but not the library reports
+nothing wrong and quietly reads every page in a detached local process
+instead of on Modal.
+
+```bash
+modal secret create mdcs-secrets \
+  OPENAI_API_KEY=... \
+  MDCS_DATABASE_URL=... \
+  MDCS_OBJECT_STORE_BUCKET=... \
+  MDCS_OBJECT_STORE_ENDPOINT=... \
+  MDCS_OBJECT_STORE_ACCESS_KEY_ID=... \
+  MDCS_OBJECT_STORE_SECRET_ACCESS_KEY=... \
+  MDCS_HIGH_ACCURACY_VLM_MODEL=gpt-5.6-terra
+
+MDCS_MODAL_APP=mdcs modal deploy mdcs/cloud/modal_app.py
+```
+
+Then set three variables on the web service: `MDCS_MODAL_APP=mdcs`, and the
+`MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` pair from `modal token new`. The app
+name is read from that variable at deploy time as well as at call time, so
+the two must match, and without the token pair the web service can look the
+functions up but not spawn them.
+
+Copy the secret names exactly. They are the same names the application reads,
+and a near miss — `MDCS_OBJECT_STORE_KEY` for
+`MDCS_OBJECT_STORE_ACCESS_KEY_ID`, say — fails silently at configuration and
+then loudly once per page, because the bucket settings build without
+credentials and boto3 only objects when it is asked to transfer something.
+
+`max_containers=40` in `mdcs/cloud/modal_app.py` caps the fan-out. The
+bottleneck is the vision provider's rate limit, not Modal: raising it past
+what the provider will answer only pays for containers waiting to be
+refused.
+
+### What it costs
+
+Reading is charged by the AI provider per page and is **unchanged** — about
+3.7 cents a page either way. What moves is the hosting.
+
+- **Bucket**: a 400-page book is roughly 1–2 GB of source and page images, so
+  a few cents a month on R2, plus nothing for egress.
+- **Database**: the tables are small. A 731-page book is 731 rows.
+- **Modal**: charged for container time. A page is about six seconds of it,
+  so a 400-page book is on the order of forty container-minutes — cents, and
+  it finishes in the time forty pages used to take.
+- **Render**: the reason to adopt this. Neither the upload nor the page
+  images touch the service any more, so `plan: starter` and a much smaller
+  disk become viable. Verify that on a real book before shrinking either.
+
+### What it does not do
+
+The Manuscript Workspace is unaffected. Its `ProjectStore` is still the
+mounted disk, and the cloud pipeline neither reads nor writes it.
+
+A cloud-read book *can* be taken away as a Word file: `ProjectStore.from_cloud_db(book_id)`
+reads the finished rows back as a store, and the existing e-book exports run
+against it unchanged, so the "Build the Word e-book" button on the cloud page
+produces the same document the studio would. What that path does not yet
+have is the studio's editing chrome — reordering pages, excluding a cover,
+typing a page number, correcting a reading. A cloud book is read and
+exported; it is not yet revised.
 
 ## Other options
 

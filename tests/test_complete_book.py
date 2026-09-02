@@ -10,6 +10,7 @@ from mdcs.complete_book import (
     BOOK_BATCH_KIND,
     FRONT_MATTER,
     KIND_BLANK,
+    KIND_COPYRIGHT,
     KIND_FRONT_COVER,
     NUMBER_ESTIMATED,
     NUMBER_NONE,
@@ -27,6 +28,8 @@ from mdcs.complete_book import (
     save_book_settings,
 )
 from mdcs.complete_book_export import (
+    _MODE_DISPLAY,
+    _furniture_plan,
     book_filename,
     complete_book_docx_bytes,
     complete_book_pdf_bytes,
@@ -219,12 +222,83 @@ class BookDraftStructureTests(_BookProjectMixin):
         # The unnumbered sheet between printed 1 and 5 is estimated.
         self.assertEqual(entries[3].number_source, NUMBER_ESTIMATED)
         self.assertEqual(entries[3].display_number, "2")
+        self.assertEqual(entries[3].folio_label, "2?")
+        self.assertIn("inferred from sequence", entries[3].folio_note)
         self.assertTrue(entries[3].warnings)
 
         # Printed 1 → 5 with one photograph between: pages may be missing.
         self.assertTrue(
             any("may be missing" in note for note in draft.notices)
         )
+
+    def test_a_continuing_sentence_confirms_an_unclear_folio(self) -> None:
+        pages = [
+            self._add_page(f"continuity-{index}.png", 130 + index)
+            for index in range(1, 4)
+        ]
+        self._save_reading(
+            pages[0],
+            [
+                _page_number("number-10", 0, 10),
+                _paragraph(
+                    "tail-10",
+                    1,
+                    "The council agreed that the next",
+                ),
+            ],
+        )
+        self._save_reading(
+            pages[1],
+            [
+                _paragraph(
+                    "head-11",
+                    0,
+                    "meeting would begin at sunrise.",
+                )
+            ],
+        )
+        self._save_reading(
+            pages[2],
+            [
+                _page_number("number-12", 0, 12),
+                _paragraph(
+                    "body-12",
+                    1,
+                    "The minutes were approved before the members left.",
+                ),
+            ],
+        )
+
+        draft = build_book_draft(self.store)
+        middle = draft.entries[1]
+
+        self.assertEqual(middle.display_number, "11")
+        self.assertEqual(middle.number_source, NUMBER_ESTIMATED)
+        self.assertTrue(middle.order_confirmed_by_text)
+        self.assertEqual(middle.folio_label, "11?")
+        self.assertIn("continuing sentence", middle.folio_note)
+
+        word = complete_book_docx_bytes(draft)
+        with zipfile.ZipFile(io.BytesIO(word)) as archive:
+            footers = "".join(
+                archive.read(name).decode("utf-8")
+                for name in archive.namelist()
+                if name.startswith("word/footer")
+            )
+        self.assertIn("11?", footers)
+        self.assertIn("continuing sentence", footers)
+
+        import pymupdf
+
+        pdf = pymupdf.open(
+            stream=complete_book_pdf_bytes(draft), filetype="pdf"
+        )
+        try:
+            pdf_text = "\n".join(page.get_text() for page in pdf)
+        finally:
+            pdf.close()
+        self.assertIn("11?", pdf_text)
+        self.assertIn("continuing sentence", pdf_text)
 
     def test_overrides_and_exclusions_are_respected(self) -> None:
         pages = self._build_sample_book()
@@ -314,7 +388,8 @@ class BookExportTests(_BookProjectMixin):
         self.assertIn("The First Journey", body)
         # The folios sit in real footers now, like a printed book.
         self.assertIn("<w:t>1</w:t>", footers)
-        self.assertIn("<w:t>2</w:t>", footers)
+        self.assertIn("<w:t>2?</w:t>", footers)
+        self.assertIn("Original page number unclear", footers)
 
     def test_word_export_can_embed_the_page_photographs(self) -> None:
         self._build_sample_book()
@@ -410,6 +485,44 @@ class CoverAndBlankTests(_BookProjectMixin):
             any("blank sheet" in note for note in draft.notices)
         )
 
+    def test_a_complete_cover_title_beats_one_fragmented_title_page_line(
+        self,
+    ) -> None:
+        cover = self._add_page("front-cover.png", 91)
+        title_page = self._add_page("title-page.png", 92)
+        body = self._add_page("body.png", 93)
+        full_title = (
+            "GYANDOH & GRIFFITHS’ SOURCEBOOK OF THE CONSTITUTIONAL LAW "
+            "OF GHANA"
+        )
+        self._save_reading(
+            cover,
+            [_header("cover-title", 0, full_title, "title")],
+        )
+        self._save_reading(
+            title_page,
+            [
+                _header("short-title", 0, "GYANDOH AND GRIFFITHS’", "title"),
+                _header(
+                    "title-rest",
+                    1,
+                    "SOURCEBOOK OF THE CONSTITUTIONAL LAW OF GHANA",
+                    "title",
+                ),
+                _header("edition", 2, "Second Edition", "title"),
+            ],
+        )
+        self._save_reading(
+            body,
+            [_paragraph("body-text", 0, "The text of the book begins here.")],
+        )
+
+        draft = build_book_draft(self.store)
+
+        self.assertTrue(draft.entries[0].is_cover)
+        self.assertTrue(draft.entries[1].is_title_page)
+        self.assertEqual(draft.title, full_title)
+
     def test_render_plan_sequences_like_a_book(self) -> None:
         self._build_book_with_covers_and_blank()
         draft = build_book_draft(self.store)
@@ -428,7 +541,7 @@ class CoverAndBlankTests(_BookProjectMixin):
         ]
         self.assertEqual(len(blank_pages), 1)
 
-    def test_cover_photograph_is_embedded_without_the_images_option(
+    def test_finished_edition_typesets_the_cover_without_a_photograph(
         self,
     ) -> None:
         self._build_book_with_covers_and_blank()
@@ -444,7 +557,26 @@ class CoverAndBlankTests(_BookProjectMixin):
                 for name in archive.namelist()
                 if name.startswith("word/media/")
             ]
-        self.assertEqual(len(media), 2)  # front and back cover photographs
+        self.assertEqual(media, [])
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            body = archive.read("word/document.xml").decode("utf-8")
+        self.assertIn("AKAN MMEBUSƐM", body)
+
+        import pymupdf
+
+        pdf = pymupdf.open(
+            stream=complete_book_pdf_bytes(
+                draft,
+                include_images=False,
+                image_path_for=lambda page_id: self.store.raw_path(page_id),
+            ),
+            filetype="pdf",
+        )
+        try:
+            self.assertTrue(all(not page.get_images() for page in pdf))
+            self.assertIn("AKAN MMEBUSƐM", pdf[0].get_text())
+        finally:
+            pdf.close()
 
     def test_manual_kind_overrides_beat_recognition(self) -> None:
         pages = self._build_sample_book()
@@ -476,6 +608,119 @@ class CoverAndBlankTests(_BookProjectMixin):
             body = archive.read("word/document.xml").decode("utf-8")
         # The photographed contents line survives exactly as read.
         self.assertIn("The First Journey ....... 1", body)
+
+
+class PublicationMatterTests(_BookProjectMixin):
+    def _build_publication_opening(self) -> list[dict]:
+        pages = [
+            self._add_page(f"opening-{index}.png", 110 + index)
+            for index in range(4)
+        ]
+        self._save_reading(
+            pages[0],
+            [_header("cover", 0, "THE CONSTITUTIONAL READER", "title")],
+        )
+        self._save_reading(
+            pages[1],
+            [
+                _header("title", 0, "THE CONSTITUTIONAL READER", "title"),
+                _header("edition", 1, "Second Edition", "title"),
+                _header("credit", 2, "Edited by Ama Mensah", "title"),
+                _header("imprint", 3, "BLACK MASK LTD, 2009", "title"),
+            ],
+        )
+        self._save_reading(
+            pages[2],
+            [
+                _paragraph("copyright", 0, "Copyright © Ama Mensah 2009"),
+                _paragraph("rights", 1, "All rights reserved."),
+                _paragraph("isbn", 2, "ISBN 978-0-00-000000-0"),
+                _paragraph("printer", 3, "Printed by Black Mask Limited"),
+            ],
+        )
+        self._save_reading(
+            pages[3],
+            [
+                _header("chapter", 0, "Chapter One", "chapter"),
+                _page_number("folio", 1, 1),
+                _paragraph(
+                    "opening",
+                    2,
+                    "The first chapter opens with ordinary readable prose.",
+                ),
+            ],
+        )
+        return pages
+
+    def test_copyright_leaf_has_no_folio_or_running_head(self) -> None:
+        self._build_publication_opening()
+        draft = build_book_draft(self.store)
+        copyright_page = draft.entries[2]
+
+        self.assertTrue(copyright_page.is_copyright_page)
+        self.assertEqual(copyright_page.section, FRONT_MATTER)
+        self.assertEqual(copyright_page.display_number, "")
+        self.assertEqual(copyright_page.number_source, NUMBER_NONE)
+        self.assertNotIn(copyright_page, draft.body_entries)
+
+        plan = build_render_plan(draft)
+        furniture = _furniture_plan(draft, plan)
+        copyright_furniture = next(
+            spec
+            for page, spec in zip(plan, furniture)
+            if page.entry is copyright_page
+        )
+        self.assertEqual(copyright_furniture.mode, _MODE_DISPLAY)
+
+    def test_title_page_metadata_is_quieter_than_the_title_in_word(self) -> None:
+        from docx import Document
+
+        self._build_publication_opening()
+        draft = build_book_draft(self.store)
+        payload = complete_book_docx_bytes(
+            draft, image_path_for=lambda page_id: self.store.raw_path(page_id)
+        )
+        document = Document(io.BytesIO(payload))
+        by_text = {
+            paragraph.text: paragraph
+            for paragraph in document.paragraphs
+            if paragraph.text
+        }
+
+        title_size = by_text["THE CONSTITUTIONAL READER"].runs[0].font.size.pt
+        edition_size = by_text["Second Edition"].runs[0].font.size.pt
+        imprint_size = by_text["BLACK MASK LTD, 2009"].runs[0].font.size.pt
+        self.assertGreater(title_size, edition_size)
+        self.assertGreater(edition_size, imprint_size)
+
+    def test_pdf_outline_contains_chapters_not_title_page_metadata(self) -> None:
+        import pymupdf
+
+        self._build_publication_opening()
+        draft = build_book_draft(self.store)
+        payload = complete_book_pdf_bytes(
+            draft, image_path_for=lambda page_id: self.store.raw_path(page_id)
+        )
+        document = pymupdf.open(stream=payload, filetype="pdf")
+        outline = [item[1] for item in document.get_toc()]
+
+        self.assertIn("Chapter One", outline)
+        self.assertNotIn("Second Edition", outline)
+        self.assertNotIn("BLACK MASK LTD, 2009", outline)
+
+    def test_a_reviewer_can_mark_a_publication_page_manually(self) -> None:
+        page = self._add_page("edition-notice.png", 125)
+        self._save_reading(
+            page, [_paragraph("edition-text", 0, "A quiet edition notice.")]
+        )
+        settings = load_book_settings(self.store, self.batch["id"])
+        settings["kinds"] = {page["id"]: KIND_COPYRIGHT}
+        save_book_settings(self.store, self.batch["id"], settings)
+
+        entry = build_book_draft(self.store).entries[0]
+
+        self.assertTrue(entry.is_copyright_page)
+        self.assertEqual(entry.display_number, "")
 
 
 class BookSettingsTests(_BookProjectMixin):

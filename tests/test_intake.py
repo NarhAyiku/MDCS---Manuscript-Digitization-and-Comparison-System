@@ -14,13 +14,16 @@ import hashlib
 import io
 import tempfile
 import unittest
+import zipfile
 
 from PIL import Image
 
 from mdcs.core import ProjectStore
 from mdcs.intake import (
     MAX_RENDERED_EDGE,
+    MIN_CONTAINER_IMAGE_EDGE,
     UnreadableUpload,
+    count_pages,
     expand_upload,
     looks_like_pdf,
 )
@@ -41,6 +44,21 @@ def encode(image: Image.Image, fmt: str, **kwargs) -> bytes:
 def multi_page(fmt: str, count: int) -> bytes:
     pages = [sample_page(f"p{index}") for index in range(count)]
     return encode(pages[0], fmt, save_all=True, append_images=pages[1:])
+
+
+def photograph(shade: int = 200, size=(1200, 1600), fmt: str = "JPEG") -> bytes:
+    """A picture the size a phone actually takes, so it reads as a page."""
+    image = Image.new("RGB", size, (shade, shade - 5, shade - 12))
+    image.putpixel((7, 9), (0, 0, 0))
+    return encode(image, fmt)
+
+
+def archive(members: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zipped:
+        for name, data in members.items():
+            zipped.writestr(name, data)
+    return buffer.getvalue()
 
 
 class SinglePhotographTests(unittest.TestCase):
@@ -174,15 +192,29 @@ class UnreadableFileTests(unittest.TestCase):
         message = self._message("notes.txt", b"my notes about the book\n" * 30)
         self.assertIn("text", message.lower())
 
-    def test_a_zip_or_office_file_says_to_unzip_it(self) -> None:
+    def test_a_damaged_archive_says_so_by_name(self) -> None:
         message = self._message("pages.zip", b"PK\x03\x04" + b"\x00" * 200)
-        self.assertIn("unzip", message.lower())
+        self.assertIn("pages.zip", message)
+        self.assertIn("archive", message.lower())
+
+    def test_an_archive_with_no_pictures_in_it_says_so(self) -> None:
+        message = self._message("notes.zip", archive({"notes.txt": b"words"}))
+        self.assertIn("notes.zip", message)
+
+    def test_a_drawing_in_text_form_is_named_for_what_it_is(self) -> None:
+        message = self._message(
+            "plate.svg",
+            b'<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>',
+        )
+        self.assertIn("drawing", message.lower())
 
     def test_no_refusal_recites_a_list_of_formats(self) -> None:
         """The owner's rule: never advertise which extensions are allowed."""
         cases = [
             ("notes.txt", b"plain words here\n" * 30),
             ("pages.zip", b"PK\x03\x04" + b"\x00" * 200),
+            ("notes.zip", archive({"notes.txt": b"words"})),
+            ("plate.svg", b'<svg xmlns="http://www.w3.org/2000/svg"/>'),
             ("junk.bin", bytes(range(256)) * 4),
         ]
         for name, data in cases:
@@ -192,6 +224,122 @@ class UnreadableFileTests(unittest.TestCase):
                 for banned in ("jpg", "jpeg", "png", "tiff", "webp", "bmp"):
                     self.assertNotIn(banned, lowered)
                 self.assertIn(name, message)
+
+
+class FrameMeaningTests(unittest.TestCase):
+    """A frame is a sheet of paper only where a frame means a sheet.
+
+    A scanner writes one frame per sheet. Everything else that has frames
+    means something else by them, and counting those as pages puts sheets
+    in a book that were never in the book — and pays to read them.
+    """
+
+    def test_a_scanners_multi_page_tiff_is_still_one_page_per_sheet(self) -> None:
+        data = multi_page("TIFF", 4)
+        self.assertEqual(len(expand_upload("flatbed.tiff", data)), 4)
+        self.assertEqual(count_pages("flatbed.tiff", data), 4)
+
+    def test_a_dual_camera_phone_photograph_is_one_page(self) -> None:
+        """An MPO is what a phone with two lenses writes: one picture."""
+        data = multi_page("MPO", 2)
+        self.assertEqual(len(expand_upload("IMG_4410.jpg", data)), 1)
+        self.assertEqual(count_pages("IMG_4410.jpg", data), 1)
+
+    def test_an_animation_is_one_page(self) -> None:
+        for fmt, name in (("GIF", "scan.gif"), ("WEBP", "scan.webp")):
+            with self.subTest(fmt=fmt):
+                data = multi_page(fmt, 3)
+                self.assertEqual(len(expand_upload(name, data)), 1)
+                self.assertEqual(count_pages(name, data), 1)
+
+
+class RawCameraFileTests(unittest.TestCase):
+    """A camera's raw file carries the photograph inside it."""
+
+    def raw_file(self) -> bytes:
+        """A container nothing installed here can open, holding a JPEG.
+
+        This is the shape of every raw file that matters — CR2, NEF, ARW,
+        DNG — without shipping a camera's file into the repository: bytes
+        no decoder claims, wrapped around a full-size preview JPEG.
+        """
+        return b"RAWX" + bytes(64) + photograph() + bytes(128)
+
+    def test_the_photograph_inside_becomes_the_page(self) -> None:
+        pages = expand_upload("IMG_0031.CR2", self.raw_file())
+        self.assertEqual(len(pages), 1)
+        with Image.open(io.BytesIO(pages[0].data)) as opened:
+            self.assertEqual(opened.size, (1200, 1600))
+
+    def test_its_identity_is_the_file_the_person_uploaded(self) -> None:
+        data = self.raw_file()
+        page = expand_upload("IMG_0031.CR2", data)[0]
+        self.assertEqual(page.digest, hashlib.sha256(data).hexdigest())
+
+    def test_a_file_with_no_photograph_in_it_is_still_refused(self) -> None:
+        with self.assertRaises(UnreadableUpload):
+            expand_upload("IMG_0031.CR2", b"RAWX" + bytes(4096))
+
+
+class ArchiveTests(unittest.TestCase):
+    """A Word file or a zip of photographs is a book, not a refusal."""
+
+    def word_file(self) -> bytes:
+        return archive(
+            {
+                "[Content_Types].xml": b"<Types/>",
+                "word/document.xml": b"<document/>",
+                "word/media/image1.jpeg": photograph(210),
+                "word/media/image2.jpeg": photograph(180),
+                "word/media/bullet.png": encode(
+                    Image.new("RGB", (16, 16), (0, 0, 0)), "PNG"
+                ),
+            }
+        )
+
+    def test_the_photographs_inside_a_word_file_become_pages(self) -> None:
+        data = self.word_file()
+        pages = expand_upload("scan.docx", data)
+        self.assertEqual(len(pages), 2)
+        self.assertEqual(count_pages("scan.docx", data), 2)
+
+    def test_what_word_put_there_itself_is_not_a_page(self) -> None:
+        """A bullet or a logo is smaller than any photograph of a page."""
+        pages = expand_upload("scan.docx", self.word_file())
+        for page in pages:
+            with Image.open(io.BytesIO(page.data)) as opened:
+                self.assertGreaterEqual(max(opened.size), MIN_CONTAINER_IMAGE_EDGE)
+
+    def test_a_pdf_inside_an_archive_expands_to_its_own_pages(self) -> None:
+        data = archive(
+            {
+                "book/chapter.pdf": multi_page("PDF", 3),
+                "book/cover.jpg": photograph(),
+            }
+        )
+        pages = expand_upload("book.zip", data)
+        self.assertEqual(len(pages), 4)
+        self.assertEqual(count_pages("book.zip", data), 4)
+
+    def test_pages_arrive_in_archive_order(self) -> None:
+        pages = expand_upload("scan.docx", self.word_file())
+        self.assertEqual(
+            [page.name for page in pages],
+            ["scan \u00b7 image1.jpeg", "scan \u00b7 image2.jpeg"],
+        )
+
+    def test_the_same_archive_uploaded_twice_repeats_its_identities(self) -> None:
+        data = self.word_file()
+        first = [page.digest for page in expand_upload("scan.docx", data)]
+        second = [page.digest for page in expand_upload("scan.docx", data)]
+        self.assertEqual(first, second)
+
+    def test_two_identical_photographs_inside_stay_two_pages(self) -> None:
+        same = photograph(190)
+        data = archive({"a.jpg": same, "b.jpg": same})
+        pages = expand_upload("blanks.zip", data)
+        self.assertEqual(len(pages), 2)
+        self.assertNotEqual(pages[0].digest, pages[1].digest)
 
 
 class StoreIntegrationTests(unittest.TestCase):

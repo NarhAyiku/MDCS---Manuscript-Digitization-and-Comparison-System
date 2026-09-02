@@ -1,0 +1,335 @@
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from streamlit.testing.v1 import AppTest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from cloud_fakes import FakeDatabase, FakeObjectStore  # noqa: E402
+
+from mdcs.cloud import ingest, progress_view, store_adapter  # noqa: E402
+from mdcs.pages import cloud_pipeline  # noqa: E402
+
+CLOUD_ENVIRONMENT = {
+    "MDCS_OBJECT_STORE_BUCKET": "mdcs-pages",
+    "MDCS_OBJECT_STORE_ENDPOINT": "https://account.r2.cloudflarestorage.com",
+    "MDCS_OBJECT_STORE_ACCESS_KEY_ID": "key",
+    "MDCS_OBJECT_STORE_SECRET_ACCESS_KEY": "secret",
+    "MDCS_DATABASE_URL": "postgresql://x/y",
+}
+
+
+def page_script() -> None:
+    from mdcs.pages import cloud_pipeline
+
+    cloud_pipeline.render()
+
+
+class UnconfiguredTests(unittest.TestCase):
+    """A deployment that has not adopted the pipeline loses nothing."""
+
+    def test_the_page_explains_what_is_missing_and_offers_no_controls(
+        self,
+    ) -> None:
+        with patch.dict(os.environ, {"MDCS_LOAD_DOTENV": "0"}, clear=True):
+            app = AppTest.from_function(page_script, default_timeout=30).run()
+        self.assertEqual(list(app.exception), [])
+        notice = app.info[0].value
+        self.assertIn("MDCS_OBJECT_STORE_BUCKET", notice)
+        self.assertIn("MDCS_DATABASE_URL", notice)
+        self.assertEqual(list(app.text_input), [])
+
+    def test_a_bucket_without_a_database_is_still_unconfigured(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "MDCS_LOAD_DOTENV": "0",
+                "MDCS_OBJECT_STORE_BUCKET": "mdcs-pages",
+            },
+            clear=True,
+        ):
+            app = AppTest.from_function(page_script, default_timeout=30).run()
+        self.assertIn("MDCS_DATABASE_URL", app.info[0].value)
+        self.assertNotIn("MDCS_OBJECT_STORE_BUCKET", app.info[0].value)
+
+
+class ConfiguredTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.database = FakeDatabase()
+        self.store = FakeObjectStore()
+        self.environment = patch.dict(
+            os.environ, {**CLOUD_ENVIRONMENT, "MDCS_LOAD_DOTENV": "0"}
+        )
+        self.environment.start()
+        self.patchers = [
+            patch.object(ingest, "db", self.database),
+            patch.object(ingest, "objects", self.store),
+            patch.object(cloud_pipeline, "db", self.database),
+            patch.object(store_adapter, "db", self.database),
+            patch.object(store_adapter, "objects", self.store),
+            patch.object(progress_view, "db", self.database),
+            patch.object(progress_view, "objects", self.store),
+        ]
+        for patcher in self.patchers:
+            patcher.start()
+
+    def tearDown(self) -> None:
+        for patcher in reversed(self.patchers):
+            patcher.stop()
+        self.environment.stop()
+
+    def run_app(self) -> AppTest:
+        app = AppTest.from_function(page_script, default_timeout=30).run()
+        self.assertEqual(list(app.exception), [])
+        return app
+
+    def test_a_configured_deployment_offers_a_book_to_start(self) -> None:
+        app = self.run_app()
+        self.assertEqual(list(app.info), [])
+        self.assertTrue(app.text_input)
+        self.assertIn("Detect from the page", app.selectbox[0].options)
+
+    def test_naming_a_book_creates_it_before_anything_is_uploaded(
+        self,
+    ) -> None:
+        app = self.run_app()
+        app.text_input[0].set_value("Kasa Bi")
+        app.selectbox[0].set_value("akan_twi")
+        app.button[0].click().run()
+
+        self.assertEqual(len(self.database.books), 1)
+        book = list(self.database.books.values())[0]
+        self.assertEqual(book["title"], "Kasa Bi")
+        self.assertEqual(book["language"], "akan_twi")
+        self.assertEqual(book["status"], "awaiting_upload")
+        self.assertEqual(self.store.contents, {})
+
+    def test_a_book_awaiting_its_files_is_shown_the_upload_panel(self) -> None:
+        app = self.run_app()
+        app.text_input[0].set_value("Kasa Bi")
+        app.button[0].click().run()
+        self.assertEqual(list(app.exception), [])
+        # The panel itself is an iframe, which the test harness cannot
+        # look inside, so what is asserted is the promise made beside it.
+        self.assertTrue(
+            any(
+                "Reading starts on its own" in element.value
+                for element in app.caption
+            ),
+            [element.value for element in app.caption],
+        )
+
+    def test_an_existing_book_is_listed_to_be_opened(self) -> None:
+        self.database.create_book(title="An Earlier Book")
+        app = self.run_app()
+        labels = [button.label for button in app.button]
+        self.assertTrue(
+            any("An Earlier Book" in label for label in labels), labels
+        )
+
+    def test_a_book_that_vanished_does_not_wedge_the_page(self) -> None:
+        app = self.run_app()
+        app.session_state["cloud_open_book_id"] = "book-that-was-deleted"
+        app.run()
+        self.assertEqual(list(app.exception), [])
+        self.assertTrue(app.text_input)
+
+    def test_an_unavailable_database_becomes_an_error_not_a_loading_loop(
+        self,
+    ) -> None:
+        app = AppTest.from_function(page_script, default_timeout=30)
+        app.session_state["cloud_open_book_id"] = "book-1"
+        with patch.object(
+            self.database,
+            "get_book",
+            side_effect=RuntimeError("connection timed out"),
+        ):
+            app.run()
+
+        self.assertEqual(list(app.exception), [])
+        self.assertIn("did not answer", app.error[0].value)
+        self.assertIn("timed out", app.error[0].value)
+        self.assertIn(
+            "Try the book library again",
+            [button.label for button in app.button],
+        )
+
+
+class DownloadTests(ConfiguredTests):
+    """A cloud-read book has to be able to leave the pipeline."""
+
+    def a_read_book(self) -> str:
+        from mdcs.cloud import db as cloud_db
+        from mdcs.layout import LayoutBlock, LayoutDocument
+
+        book_id = self.database.create_book(title="Kasa Bi")
+        self.database.create_page_stubs(
+            book_id,
+            [cloud_db.PageStub(page_number=1, source_key="k", source_index=0)],
+        )
+        document = LayoutDocument(
+            page_id=f"{book_id}-p00001",
+            source_sha256="0" * 64,
+            extraction_id="extraction-1",
+            provider="openai",
+            model="gpt-5.6-terra",
+            created_at="2026-08-30T00:00:00+00:00",
+            blocks=[
+                LayoutBlock(
+                    id="b1",
+                    kind="body_paragraph",
+                    order=0,
+                    text="Nkyerɛkyerɛmu a ɛdi kan.",
+                )
+            ],
+        )
+        self.database.write_page_result(
+            book_id=book_id,
+            page_number=1,
+            text="Nkyerɛkyerɛmu a ɛdi kan.",
+            document=document.model_dump(mode="json"),
+            provider="openai",
+            model="gpt-5.6-terra",
+            word_count=4,
+        )
+        self.database.set_book_status(book_id, "complete", total_pages=1)
+        return book_id
+
+    def test_a_book_with_nothing_read_is_not_offered_for_download(
+        self,
+    ) -> None:
+        book_id = self.database.create_book(title="Not read yet")
+        self.database.set_book_status(book_id, "reading", total_pages=3)
+        app = AppTest.from_function(page_script, default_timeout=30)
+        app.session_state["cloud_open_book_id"] = book_id
+        app.run()
+        self.assertEqual(list(app.exception), [])
+        self.assertNotIn(
+            "Prepare the book-ready files",
+            [button.label for button in app.button],
+        )
+
+    def test_a_read_book_offers_the_word_file(self) -> None:
+        book_id = self.a_read_book()
+        app = AppTest.from_function(page_script, default_timeout=30)
+        app.session_state["cloud_open_book_id"] = book_id
+        app.run()
+        self.assertEqual(list(app.exception), [])
+        labels = [button.label for button in app.button]
+        self.assertIn("Prepare the book-ready files", labels)
+        captions = " ".join(caption.value for caption in app.caption)
+        self.assertIn("clean typeset pages only", captions)
+        self.assertIn("not placed inside the Word or PDF", captions)
+        self.assertFalse(
+            any("photograph" in toggle.label.lower() for toggle in app.toggle)
+        )
+
+    def test_unclear_words_are_not_silently_called_publication_final(
+        self,
+    ) -> None:
+        book_id = self.a_read_book()
+        self.database.pages[(book_id, 1)]["unclear_count"] = 2
+        app = AppTest.from_function(page_script, default_timeout=30)
+        app.session_state["cloud_open_book_id"] = book_id
+        app.run()
+
+        self.assertEqual(list(app.exception), [])
+        self.assertTrue(app.warning)
+        self.assertIn("2 text sections", app.warning[0].value)
+        self.assertIn("layout is ready", app.warning[0].value)
+
+    def test_pressing_it_hands_over_the_finished_word_file(self) -> None:
+        """The bytes are checked in tests/test_cloud_store_adapter.py; what
+        this proves is that the page really builds the book rather than
+        offering a button that does something else."""
+        book_id = self.a_read_book()
+        app = AppTest.from_function(page_script, default_timeout=60)
+        app.session_state["cloud_open_book_id"] = book_id
+        app.run()
+        build = next(
+            button
+            for button in app.button
+            if button.label == "Prepare the book-ready files"
+        )
+        build.click().run()
+
+        self.assertEqual(list(app.exception), [])
+        downloads = app.get("download_button")
+        self.assertTrue(downloads, "no download was offered")
+        # The name comes from the assembled draft's own title, so it is
+        # evidence that the export ran on this book's rows.
+        self.assertEqual(
+            [download.label for download in downloads],
+            ["Download as Word (.docx)", "Download as PDF"],
+        )
+        self.assertTrue(all(download.proto.url for download in downloads))
+
+    def test_a_book_that_cannot_be_assembled_says_so(self) -> None:
+        book_id = self.a_read_book()
+        self.database.pages[(book_id, 1)]["document"] = "{not json"
+        app = AppTest.from_function(page_script, default_timeout=60)
+        app.session_state["cloud_open_book_id"] = book_id
+        app.run()
+        next(
+            button
+            for button in app.button
+            if button.label == "Prepare the book-ready files"
+        ).click().run()
+        self.assertEqual(list(app.exception), [])
+        self.assertEqual(list(app.get("download_button")), [])
+        self.assertIn("could not be built", app.error[0].value)
+
+
+class StudioIsUnchangedTests(unittest.TestCase):
+    """The studio must look exactly as it did where nothing is configured."""
+
+    def setUp(self) -> None:
+        self.project = tempfile.TemporaryDirectory()
+
+    def tearDown(self) -> None:
+        self.project.cleanup()
+
+    def _app(self, environment: dict) -> AppTest:
+        with patch.dict(
+            os.environ,
+            {
+                "MDCS_LOAD_DOTENV": "0",
+                "MDCS_SKIP_LANDING": "1",
+                "MDCS_PROJECT_DIR": self.project.name,
+                **environment,
+            },
+            clear=True,
+        ):
+            app = AppTest.from_file("app.py", default_timeout=60)
+            app.query_params["app"] = "ebook"
+            return app.run()
+
+    def test_without_a_bucket_there_is_no_choice_to_make(self) -> None:
+        app = self._app({})
+        self.assertEqual(list(app.exception), [])
+        self.assertEqual(app.title[0].value, "E-Book Studio")
+        self.assertEqual(
+            [radio.label for radio in app.radio],
+            [],
+            "an unconfigured deployment must see no new control",
+        )
+
+    def test_with_a_bucket_the_studio_offers_the_other_way(self) -> None:
+        app = self._app(CLOUD_ENVIRONMENT)
+        self.assertEqual(list(app.exception), [])
+        self.assertIn(
+            "Where should this book be read?",
+            [radio.label for radio in app.radio],
+        )
+        # The default is unchanged: the studio, on this server.
+        self.assertEqual(app.title[0].value, "E-Book Studio")
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

@@ -126,6 +126,9 @@ supplies them.
 | `MDCS_PROJECT_DIR` | Where page images, transcriptions, and exports live. Defaults to `manuscript_project`. |
 | `MDCS_SKIP_LANDING` | `1` opens straight into the workspace. |
 | `MDCS_LOAD_DOTENV` | `0` stops the app reading a local `.env`; set this on a hosted deployment. |
+| `MDCS_OBJECT_STORE_BUCKET`, `MDCS_OBJECT_STORE_ENDPOINT`, `MDCS_OBJECT_STORE_REGION`, `MDCS_OBJECT_STORE_ACCESS_KEY_ID`, `MDCS_OBJECT_STORE_SECRET_ACCESS_KEY` | The S3-compatible bucket the cloud pipeline uploads to. Set the endpoint for Cloudflare R2 or MinIO; leave it unset and set the region for Amazon S3. The bucket needs a CORS rule allowing `PUT` from the app's origin. |
+| `MDCS_DATABASE_URL` | Postgres for the cloud pipeline's book and page records. Run `mdcs/cloud/schema.sql` against it once. Together with a bucket, this is what turns the pipeline on. |
+| `MDCS_MODAL_APP` | The deployed Modal app carrying the page workers. Unset, the same work runs in a detached local process instead. |
 
 At least one provider key is required to read pages. Without one MDCS still
 runs — pages can be imported, organised, corrected, compared, and exported —
@@ -330,6 +333,25 @@ signs people in to it.
 Full detail, the Linux caveats, and the comparison of hosts are in the
 [deployment guide](docs/DEPLOYMENT.md).
 
+### Reading a book in the cloud (optional)
+
+Setting an S3-compatible bucket and a Postgres database together turns on a
+second way of taking a book in, alongside the one above rather than instead
+of it. The browser uploads straight to the bucket, so a four-hundred-page
+book never passes through the server's memory; a background task reads the
+document's page count without rendering anything and writes one task per
+page; and those tasks are read many at once on Modal, each worker writing its
+own result. Progress is a live view anyone signed in can watch from any
+device while the reading continues without them.
+
+A finished book leaves the pipeline the same way any other does:
+`ProjectStore.from_cloud_db(book_id)` reads the rows back as a store, and the
+existing Word and PDF exports run against it unchanged.
+
+With the variables unset, none of it appears and nothing changes. The
+setup — including the bucket CORS rule, without which every upload fails —
+is in the [deployment guide](docs/DEPLOYMENT.md#the-cloud-pipeline-optional).
+
 ## Project layout
 
 ```
@@ -342,9 +364,19 @@ mdcs/                   Application package
   background_reading.py Detached batch runs that survive reruns
   landing.py            Landing pages and brand entry
   auth.py               Supabase sign-in gate for the workspace
+  cloud/                Optional offloaded pipeline (bucket, database, Modal)
+    objects.py          Pre-signed uploads and streamed downloads
+    db.py               The books and pages tables, one statement per connection
+    documents.py        Page counting and single-page rendering from a path
+    ingest.py           Upload sessions, inspection, and the stage machine
+    tasks.py            process_page(): the unit the fan-out maps over
+    modal_app.py        The Modal deployment; no reading logic of its own
+    uploader.py         The browser-side upload panel
+    progress_view.py    The live count and the page-by-page viewer
+    store_adapter.py    Reads a finished book back as a ProjectStore
   pages/                One module per navigation destination
 scripts/                Command-line equivalents of the batch actions
-tests/                  Test suite (373 tests)
+tests/                  Test suite (680 tests)
 docs/                   Build status, error ledger, deployment guide
 assets/                 Branding and landing imagery
 ```

@@ -118,6 +118,7 @@ KIND_AUTO = "auto"
 KIND_FRONT_COVER = "front_cover"
 KIND_BACK_COVER = "back_cover"
 KIND_TITLE = "title"
+KIND_COPYRIGHT = "copyright"
 KIND_TOC = "toc"
 KIND_BLANK = "blank"
 KIND_PAGE = "page"
@@ -126,6 +127,7 @@ MANUAL_KINDS = (
     KIND_FRONT_COVER,
     KIND_BACK_COVER,
     KIND_TITLE,
+    KIND_COPYRIGHT,
     KIND_TOC,
     KIND_BLANK,
     KIND_PAGE,
@@ -184,6 +186,7 @@ class BookPageEntry:
     has_reading: bool = False
     accurate_reading: bool = False
     is_title_page: bool = False
+    is_copyright_page: bool = False
     is_toc_page: bool = False
     is_cover: bool = False
     cover_side: str | None = None  # "front" | "back" when is_cover
@@ -223,6 +226,27 @@ class BookPageEntry:
     def word_count(self) -> int:
         return sum(len(item.text.split()) for item in self.items)
 
+    @property
+    def folio_label(self) -> str:
+        """The visible folio, marking a supplied/inferred number honestly."""
+        if not self.display_number:
+            return ""
+        if self.number_source == NUMBER_ESTIMATED:
+            return f"{self.display_number}?"
+        return self.display_number
+
+    @property
+    def folio_note(self) -> str:
+        """Why a question-marked folio is believed to be in this position."""
+        if self.number_source != NUMBER_ESTIMATED or not self.display_number:
+            return ""
+        if self.order_confirmed_by_text:
+            return (
+                "Original page number unclear · position confirmed by "
+                "sequence and a continuing sentence"
+            )
+        return "Original page number unclear · position inferred from sequence"
+
 
 @dataclass
 class TocEntry:
@@ -255,6 +279,7 @@ class BookDraft:
             for entry in self.included_entries
             if not (
                 entry.is_title_page
+                or entry.is_copyright_page
                 or entry.is_toc_page
                 or entry.is_cover
                 or entry.is_blank
@@ -287,6 +312,13 @@ class BookDraft:
 
 # --------------------------------------------------------------------------
 # Saved reviewer adjustments
+
+
+#: What a book is called when the reviewer has typed no title and the pages
+#: carry no detectable one. Named rather than inline so a caller that knows a
+#: better name — the cloud adapter knows the one the owner typed when the
+#: book was created — can recognise the fallback instead of matching a string.
+UNTITLED_BOOK = "Complete Book"
 
 
 def default_book_settings() -> dict[str, Any]:
@@ -448,6 +480,9 @@ def _apply_manual_kind(entry: BookPageEntry, kind: str) -> None:
     elif kind == KIND_TITLE:
         entry.is_title_page = True
         entry.section = FRONT_MATTER
+    elif kind == KIND_COPYRIGHT:
+        entry.is_copyright_page = True
+        entry.section = FRONT_MATTER
     elif kind == KIND_TOC:
         entry.is_toc_page = True
         entry.section = TOC_PAGE
@@ -462,8 +497,24 @@ def _qualifies_as_title_page(entry: BookPageEntry) -> bool:
         and not entry.excluded
         and entry.printed_number is None
         and entry.word_count <= _TITLE_PAGE_MAX_WORDS
+        and not _looks_like_copyright_page(entry)
         and any(item.kind == CHAPTER for item in entry.items)
     )
+
+
+def _looks_like_copyright_page(entry: BookPageEntry) -> bool:
+    """Whether a short, unnumbered front page carries publication matter."""
+    text = " ".join(entry.plain_text.lower().split())
+    if not text or entry.printed_number is not None:
+        return False
+    signals = {
+        "copyright": "copyright" in text or "©" in text,
+        "rights": "all rights reserved" in text,
+        "isbn": "isbn" in text,
+        "publisher": "published by" in text or "printed by" in text,
+        "typesetter": "typeset" in text,
+    }
+    return signals["copyright"] or sum(signals.values()) >= 2
 
 
 def _detect_covers(entries: Sequence[BookPageEntry]) -> None:
@@ -473,8 +524,9 @@ def _detect_covers(entries: Sequence[BookPageEntry]) -> None:
     words at all) or as a short cover text while a proper title page
     follows it. The last photograph is the back cover only when nothing
     readable is on it — a closing text page must never be swallowed.
-    Photographs are reproduced as photographs for covers, so a wrong guess
-    is visible immediately in the preview and can be corrected there.
+    The source photograph remains visible in the studio so a wrong guess can
+    be corrected there; the finished edition typesets any readable cover
+    wording and does not embed the photograph.
     """
     included = [entry for entry in entries if not entry.excluded]
     if not included:
@@ -524,10 +576,30 @@ def _detect_title_page(entries: Sequence[BookPageEntry]) -> None:
         has_heading = any(
             item.kind in (CHAPTER, SECTION) for item in entry.items
         )
-        if has_heading and entry.word_count <= _TITLE_PAGE_MAX_WORDS:
+        if (
+            has_heading
+            and entry.word_count <= _TITLE_PAGE_MAX_WORDS
+            and not _looks_like_copyright_page(entry)
+        ):
             entry.is_title_page = True
             entry.section = FRONT_MATTER
             return
+
+
+def _detect_copyright_pages(entries: Sequence[BookPageEntry]) -> None:
+    """Keep photographed copyright/edition leaves as bare front matter."""
+    for entry in entries[:_TITLE_PAGE_SEARCH_LIMIT]:
+        if (
+            entry.excluded
+            or entry.kind_locked
+            or entry.is_cover
+            or entry.is_title_page
+            or entry.is_blank
+        ):
+            continue
+        if _looks_like_copyright_page(entry):
+            entry.is_copyright_page = True
+            entry.section = FRONT_MATTER
 
 
 def _detect_toc_pages(entries: Sequence[BookPageEntry]) -> None:
@@ -537,6 +609,7 @@ def _detect_toc_pages(entries: Sequence[BookPageEntry]) -> None:
         if (
             entry.excluded
             or entry.is_title_page
+            or entry.is_copyright_page
             or entry.is_cover
             or entry.is_blank
         ):
@@ -573,7 +646,16 @@ def _detect_toc_pages(entries: Sequence[BookPageEntry]) -> None:
 def _detect_book_title(
     entries: Sequence[BookPageEntry],
 ) -> tuple[str, str]:
-    """Best guess at the book's title and author from the title page."""
+    """Best guess at the book's title and author from its display pages.
+
+    Layout readers sometimes preserve a title page as several ``title``
+    blocks — one line for the authors' names in the established short title,
+    another for the work itself, then edition and publisher lines. Taking
+    only the first block turns a real title into a fragment. The front cover
+    often carries the same title in one complete block, so it is valid
+    evidence too; prefer the longest printed title candidate across the
+    cover and title page.
+    """
     title_page = next(
         (entry for entry in entries if entry.is_title_page), None
     )
@@ -588,14 +670,30 @@ def _detect_book_title(
         )
     if title_page is None:
         return "", ""
-    headings = [
-        item.text for item in title_page.items if item.kind == CHAPTER
-    ] or [
-        item.text
-        for item in title_page.items
-        if item.kind == SECTION
+    title_sources = [title_page]
+    front_cover = next(
+        (
+            entry
+            for entry in entries
+            if entry.is_cover and entry.cover_side == "front"
+        ),
+        None,
+    )
+    if front_cover is not None and front_cover is not title_page:
+        title_sources.append(front_cover)
+    title_candidates = [
+        " ".join(item.text.split())
+        for source in title_sources
+        for item in source.items
+        if item.kind == CHAPTER and item.text.strip()
     ]
-    title = " ".join(headings[0].split()) if headings else ""
+    if not title_candidates:
+        title_candidates = [
+            " ".join(item.text.split())
+            for item in title_page.items
+            if item.kind == SECTION and item.text.strip()
+        ]
+    title = max(title_candidates, key=len, default="")
     author = ""
     if title_page.is_title_page:
         # On a real title page, the author is usually the first short
@@ -734,6 +832,7 @@ def _apply_numbering(
         for index, entry in enumerate(included)
         if entry.printed_number is not None
         and not entry.is_title_page
+        and not entry.is_copyright_page
         and not entry.is_cover
     ]
 
@@ -794,6 +893,13 @@ def _apply_numbering(
             entry.number_source = NUMBER_NONE
             continue
         if entry.is_title_page:
+            entry.display_number = ""
+            entry.number_source = NUMBER_NONE
+            front_matter_count += 1
+            continue
+        if entry.is_copyright_page:
+            # Publication leaves are part of the binding but conventionally
+            # carry neither a visible folio nor a running head.
             entry.display_number = ""
             entry.number_source = NUMBER_NONE
             front_matter_count += 1
@@ -863,6 +969,7 @@ def _build_toc(entries: Sequence[BookPageEntry]) -> list[TocEntry]:
         if (
             entry.excluded
             or entry.is_title_page
+            or entry.is_copyright_page
             or entry.is_toc_page
             or entry.is_cover
             or entry.is_blank
@@ -873,7 +980,7 @@ def _build_toc(entries: Sequence[BookPageEntry]) -> list[TocEntry]:
                 toc.append(
                     TocEntry(
                         title=" ".join(item.text.split()),
-                        display_number=entry.display_number,
+                        display_number=entry.folio_label,
                         page_id=entry.page_id,
                         level=1,
                     )
@@ -882,7 +989,7 @@ def _build_toc(entries: Sequence[BookPageEntry]) -> list[TocEntry]:
                 toc.append(
                     TocEntry(
                         title=" ".join(item.text.split()),
-                        display_number=entry.display_number,
+                        display_number=entry.folio_label,
                         page_id=entry.page_id,
                         level=2,
                     )
@@ -993,6 +1100,7 @@ def build_book_draft(
 
     _detect_covers(entries)
     _detect_title_page(entries)
+    _detect_copyright_pages(entries)
     _detect_toc_pages(entries)
     for entry in entries:
         # A read sheet with nothing on it is a real blank leaf of the
@@ -1013,8 +1121,10 @@ def build_book_draft(
     _apply_numbering(entries, overrides, notices)
 
     detected_title, detected_author = _detect_book_title(entries)
-    title = str(settings.get("title", "")).strip() or detected_title or (
-        "Complete Book"
+    title = (
+        str(settings.get("title", "")).strip()
+        or detected_title
+        or UNTITLED_BOOK
     )
     author = str(settings.get("author", "")).strip() or detected_author
 
@@ -1038,8 +1148,9 @@ def build_book_draft(
             f"{side} cover" for side in ("front", "back") if side in cover_sides
         )
         draft.notices.append(
-            f"The {described} was recognised and is reproduced as its "
-            "photograph, exactly as provided."
+            f"The {described} was recognised. Its readable wording is "
+            "typeset as a cover; the source photograph stays in the studio "
+            "for checking and is not placed in the finished files."
         )
     blank_count = sum(
         entry.is_blank for entry in draft.included_entries
@@ -1114,9 +1225,9 @@ class RenderPage:
 def build_render_plan(draft: BookDraft) -> list[RenderPage]:
     """Sequence the soft copy the way books are made.
 
-    Front cover first, then every photographed sheet in order — title
-    page, blanks, contents, body — and the back cover last.  Nothing the
-    photographs contain is dropped: a recognised contents page is either
+    Front cover first, then every source sheet in order — title page,
+    blanks, contents, body — and the back cover last. Nothing in the
+    readings is dropped: a recognised contents page is either
     rebuilt **in its own place** (so its numbers match the assembled
     pages) or reproduced word for word, and a synthetic title page or
     contents is only added when the book itself has none.
@@ -1188,6 +1299,7 @@ def build_render_plan(draft: BookDraft) -> list[RenderPage]:
 
 __all__ = [
     "BOOK_BATCH_KIND",
+    "UNTITLED_BOOK",
     "BookDraft",
     "BookPageEntry",
     "PageItem",
@@ -1207,6 +1319,7 @@ __all__ = [
     "KIND_AUTO",
     "KIND_FRONT_COVER",
     "KIND_BACK_COVER",
+    "KIND_COPYRIGHT",
     "KIND_TITLE",
     "KIND_TOC",
     "KIND_BLANK",

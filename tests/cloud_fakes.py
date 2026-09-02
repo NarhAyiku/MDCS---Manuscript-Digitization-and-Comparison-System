@@ -1,0 +1,328 @@
+"""In-memory stand-ins for the cloud pipeline's two external services.
+
+The pipeline's whole job is to move work between a bucket and a database,
+so testing it against mocks that only record calls would test almost
+nothing. These two fakes behave instead: the store really holds bytes and
+lists them by prefix, and the database really keeps rows and answers
+queries about them. A test can therefore assert on the *state* the pipeline
+left behind — which page numbers exist, what a failed page kept — rather
+than on the calls it happened to make on the way there.
+
+They are deliberately not complete implementations. Each supports exactly
+the operations ``mdcs.cloud`` performs, and anything else is missing on
+purpose so that a new call site has to be considered here too.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Iterable, Sequence
+
+from mdcs.cloud import db as real_db
+from mdcs.cloud import objects as real_objects
+
+
+class FakeObjectStore:
+    """A bucket that holds bytes in a dictionary."""
+
+    def __init__(self) -> None:
+        self.contents: dict[str, bytes] = {}
+        self.modified: dict[str, datetime] = {}
+        self.downloads: list[str] = []
+
+    # -- the parts the pipeline uses -------------------------------------
+
+    def put(self, key: str, data: bytes, *, age_seconds: float = 300.0) -> None:
+        """Place an object as though a browser had uploaded it."""
+        self.contents[key] = data
+        self.modified[key] = datetime.now(timezone.utc) - timedelta(
+            seconds=age_seconds
+        )
+
+    def list_objects(self, prefix: str, **_: Any) -> list[real_objects.StoredObject]:
+        return sorted(
+            (
+                real_objects.StoredObject(
+                    key=key,
+                    size=len(value),
+                    last_modified=self.modified[key].isoformat(),
+                )
+                for key, value in self.contents.items()
+                if key.startswith(prefix)
+            ),
+            key=lambda item: item.key,
+        )
+
+    def download_to(self, key: str, destination: Path | str, **_: Any) -> Path:
+        if key not in self.contents:
+            raise real_objects.ObjectStoreError(f"{key} is not in the bucket.")
+        self.downloads.append(key)
+        target = Path(destination)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(self.contents[key])
+        return target
+
+    def put_bytes(self, key: str, data: bytes, **_: Any) -> str:
+        self.put(key, data, age_seconds=0.0)
+        return key
+
+    def presigned_upload(
+        self, key: str, *, content_type: str = "application/octet-stream", **_: Any
+    ) -> real_objects.PresignedUpload:
+        # Shaped like a real pre-signed URL, with a signature that varies
+        # per key, because ``compact_upload_pool`` exists to factor exactly
+        # this shape. A fake that returned a bare path would send every test
+        # down the uncompacted fallback and leave the encoding the browser
+        # actually receives untested.
+        signature = hashlib.sha256(key.encode("utf-8")).hexdigest()
+        query = (
+            "X-Amz-Algorithm=AWS4-HMAC-SHA256"
+            "&X-Amz-Credential=fake%2F20260830%2Fauto%2Fs3%2Faws4_request"
+            "&X-Amz-Date=20260830T000000Z"
+            "&X-Amz-Expires=3600"
+            "&X-Amz-SignedHeaders=content-type%3Bhost"
+            f"&X-Amz-Signature={signature}"
+        )
+        return real_objects.PresignedUpload(
+            key=key,
+            url=f"https://storage.invalid/bucket/{key}?{query}",
+            method="PUT",
+            headers={"Content-Type": content_type},
+            expires_at="2026-01-01T00:00:00+00:00",
+        )
+
+    def presigned_download(self, key: str, **_: Any) -> str:
+        return f"https://storage.invalid/{key}?signed"
+
+    def object_store_configured(self) -> bool:
+        return True
+
+    # Key construction is real: it is the part that must not drift.
+    compact_upload_pool = staticmethod(real_objects.compact_upload_pool)
+    source_key = staticmethod(real_objects.source_key)
+    source_prefix = staticmethod(real_objects.source_prefix)
+    page_image_key = staticmethod(real_objects.page_image_key)
+    safe_segment = staticmethod(real_objects.safe_segment)
+    ObjectStoreError = real_objects.ObjectStoreError
+
+
+class FakeDatabase:
+    """The books and pages tables, as dictionaries."""
+
+    def __init__(self) -> None:
+        self.books: dict[str, dict[str, Any]] = {}
+        self.pages: dict[tuple[str, int], dict[str, Any]] = {}
+        self._next = 0
+
+    # -- books -----------------------------------------------------------
+
+    def create_book(
+        self,
+        *,
+        title: str,
+        product: str = "ebook",
+        owner_id: str | None = None,
+        upload_batch: str = "",
+        language: str = "auto",
+    ) -> str:
+        self._next += 1
+        book_id = f"book-{self._next}"
+        self.books[book_id] = {
+            "id": book_id,
+            "owner_id": owner_id,
+            "product": product,
+            "title": title.strip() or "Untitled book",
+            "upload_batch": upload_batch,
+            "sources": [],
+            "total_pages": None,
+            "status": "awaiting_upload",
+            "error": None,
+            "language": language,
+            "updated_at": datetime.now(timezone.utc),
+        }
+        return book_id
+
+    def get_book(self, book_id: str) -> dict[str, Any] | None:
+        book = self.books.get(book_id)
+        return dict(book) if book else None
+
+    def list_books(self, *, owner_id=None, product=None, limit=50):
+        rows = [
+            dict(book)
+            for book in self.books.values()
+            if (owner_id is None or book["owner_id"] == owner_id)
+            and (product is None or book["product"] == product)
+        ]
+        return rows[:limit]
+
+    def set_book_sources(self, book_id: str, sources: Sequence[dict]) -> None:
+        self.books[book_id]["sources"] = list(sources)
+        self.books[book_id]["updated_at"] = datetime.now(timezone.utc)
+
+    def set_book_status(
+        self,
+        book_id: str,
+        status: str,
+        *,
+        total_pages: int | None = None,
+        error: str | None = None,
+    ) -> None:
+        if status not in real_db.BOOK_STATUSES:
+            raise ValueError(f"Unknown book status: {status}")
+        book = self.books[book_id]
+        book["status"] = status
+        book["error"] = error
+        # The real column is `updated_at timestamptz not null default now()`
+        # and the stage machine reads it to spot a task that died, so the
+        # fake has to move it for the same reasons the table does.
+        book["updated_at"] = datetime.now(timezone.utc)
+        if total_pages is not None:
+            book["total_pages"] = total_pages
+
+    def delete_book(self, book_id: str) -> None:
+        self.books.pop(book_id, None)
+        for key in [key for key in self.pages if key[0] == book_id]:
+            self.pages.pop(key)
+
+    # -- pages -----------------------------------------------------------
+
+    def create_page_stubs(self, book_id: str, stubs: Iterable) -> int:
+        written = 0
+        for stub in stubs:
+            key = (book_id, int(stub.page_number))
+            written += 1
+            if key in self.pages:
+                # The real table's "on conflict do nothing": a re-run must
+                # not reset a page a worker has already finished.
+                continue
+            self.pages[key] = {
+                "book_id": book_id,
+                "page_number": int(stub.page_number),
+                "source_key": stub.source_key,
+                "source_index": int(stub.source_index),
+                "source_name": stub.source_name,
+                "status": "pending",
+                "image_key": None,
+                "text": None,
+                "document": None,
+                "provider": None,
+                "model": None,
+                "word_count": None,
+                "unclear_count": None,
+                "attempts": 0,
+                "error": None,
+                "completed_at": None,
+            }
+        return written
+
+    def pending_page_jobs(self, book_id: str) -> list[dict[str, Any]]:
+        return [
+            dict(page)
+            for key, page in sorted(self.pages.items())
+            if key[0] == book_id and page["status"] in {"pending", "failed"}
+        ]
+
+    def mark_page_running(self, book_id: str, page_number: int) -> None:
+        page = self.pages[(book_id, int(page_number))]
+        page["status"] = "running"
+        page["attempts"] += 1
+        page["error"] = None
+
+    def write_page_result(
+        self,
+        *,
+        book_id: str,
+        page_number: int,
+        text: str,
+        document=None,
+        image_key=None,
+        provider=None,
+        model=None,
+        word_count=None,
+        unclear_count=None,
+    ) -> None:
+        page = self.pages[(book_id, int(page_number))]
+        page.update(
+            {
+                "status": "done",
+                "text": text,
+                "document": document,
+                "image_key": image_key or page["image_key"],
+                "provider": provider,
+                "model": model,
+                "word_count": word_count,
+                "unclear_count": unclear_count,
+                "error": None,
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+
+    def write_page_failure(
+        self, *, book_id: str, page_number: int, error: str, image_key=None
+    ) -> None:
+        page = self.pages[(book_id, int(page_number))]
+        page.update(
+            {
+                "status": "failed",
+                "error": error[:2000],
+                "image_key": image_key or page["image_key"],
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+
+    def book_progress(self, book_id: str) -> real_db.BookProgress:
+        rows = [page for key, page in self.pages.items() if key[0] == book_id]
+        counted = {status: 0 for status in real_db.PAGE_STATUSES}
+        for page in rows:
+            counted[page["status"]] += 1
+        review_blocks = sum(
+            int(page.get("unclear_count") or 0) for page in rows
+        )
+        review_pages = sum(
+            page["status"] == "done" and int(page.get("unclear_count") or 0) > 0
+            for page in rows
+        )
+        return real_db.BookProgress(
+            total=len(rows),
+            review_blocks=review_blocks,
+            review_pages=review_pages,
+            **counted,
+        )
+
+    def completed_pages(self, book_id: str, *, limit=12, after_page=0):
+        rows = [
+            dict(page)
+            for key, page in self.pages.items()
+            if key[0] == book_id
+            and page["status"] in {"done", "failed"}
+            and page["page_number"] > after_page
+        ]
+        rows.sort(key=lambda page: page["page_number"], reverse=True)
+        return rows[:limit]
+
+    def get_page(self, book_id: str, page_number: int):
+        page = self.pages.get((book_id, int(page_number)))
+        return dict(page) if page else None
+
+    def pages_in_order(self, book_id: str, *, statuses=()):
+        rows = [
+            dict(page)
+            for key, page in sorted(self.pages.items())
+            if key[0] == book_id
+            and (not statuses or page["status"] in statuses)
+        ]
+        return rows
+
+    # Constants the pipeline reads off the module.
+    PageStub = real_db.PageStub
+    BookProgress = real_db.BookProgress
+    BOOK_STATUSES = real_db.BOOK_STATUSES
+    PAGE_STATUSES = real_db.PAGE_STATUSES
+
+    def database_configured(self) -> bool:
+        return True
+
+
+__all__ = ["FakeDatabase", "FakeObjectStore"]

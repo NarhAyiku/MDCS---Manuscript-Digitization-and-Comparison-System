@@ -1,0 +1,748 @@
+"""The books and pages tables, and short-lived connections to them.
+
+Every function here opens a connection, does one unit of work, and closes
+it. There is no pool and no module-level connection, and that is a design
+decision rather than an omission: the heaviest caller is a fan-out of
+hundreds of Modal workers, each of which is awake for a few seconds of
+database time inside a few minutes of model time. A worker that held a
+connection for its whole life would exhaust a Postgres connection limit at
+about fifty pages in flight, and the Supabase pooler's limit sooner. Holding
+one only across the write costs a connection handshake per page — a few
+milliseconds against a read that takes seconds — and the fan-out then scales
+with the worker count instead of against it.
+
+The SQL is written in one place, in :data:`_QUERIES`-style inline strings,
+and never assembled from caller-supplied text. Values are always bound
+parameters. The one piece of structure a caller can influence is a status
+name, and those are validated against :data:`PAGE_STATUSES` before use.
+
+psycopg is imported lazily inside :func:`_connect`, so this module can be
+imported — and most of it tested — on a machine that has no database driver
+and no database.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable, Iterator, Sequence
+from urllib.parse import urlparse
+
+SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
+
+# A pooler or network path that accepts no socket must not leave Streamlit's
+# request thread spinning forever. Ten seconds is long enough for a cold
+# hosted Postgres connection and short enough to return a useful error.
+CONNECT_TIMEOUT_SECONDS = 10
+
+#: The states one page task moves through. ``pending`` is what the
+#: inspection task writes; a worker takes it to ``running`` and then to
+#: ``done`` or ``failed``. Nothing else is ever written to the column.
+PAGE_STATUSES = frozenset({"pending", "running", "done", "failed"})
+
+#: The states a book moves through. ``awaiting_upload`` exists from the
+#: moment a destination is offered, because a book record that appears only
+#: after a successful upload leaves a failed upload with nothing to report.
+BOOK_STATUSES = frozenset(
+    {
+        "awaiting_upload",
+        "inspecting",
+        "ready",
+        "reading",
+        "complete",
+        "failed",
+    }
+)
+
+#: How long a page may sit at ``running`` before it is offered again. A
+#: worker's container can be evicted between claiming a page and writing its
+#: row, and nothing else would ever notice: the page would stay claimed, the
+#: book would never reach its total, and the only symptom would be a count
+#: that stops one short. The threshold has to clear the longest legitimate
+#: read — three attempts at a five-minute timeout, plus the backoff between
+#: them — by enough that a slow page is never taken for a lost one.
+STALE_RUNNING_MINUTES = 45
+
+#: Columns of ``mdcs_pages`` that the live viewer needs. Listed rather than
+#: selected with ``*`` so that adding a column — the structured document is
+#: the large one — does not silently start shipping it to every poll.
+_PAGE_SUMMARY_COLUMNS = (
+    "book_id, page_number, source_key, source_index, source_name, status, "
+    "image_key, text, provider, model, word_count, unclear_count, attempts, "
+    "error, started_at, completed_at, updated_at"
+)
+
+
+
+#: Credentials must never reach a log or a screen, and a driver's connection
+#: error is one of the few places they could. Anything shaped like a URL with
+#: a password in it is removed before the message is shown.
+_CREDENTIAL_IN_URL = re.compile(r"(?i)\b[a-z+]+://[^\s:@/]+:[^\s@/]+@")
+
+
+def _redact(message: str) -> str:
+    return _CREDENTIAL_IN_URL.sub("<connection string>@", message)
+
+
+def diagnose_connection_failure(url: str, error: Exception) -> str:
+    """Turn a driver error into something the reader can act on.
+
+    A connection failure names a host, a port and an errno. None of those
+    tell somebody which of the several strings their database offered them
+    is in their configuration, and the commonest mistakes all produce
+    errors that look like network trouble. Each branch here is a mistake
+    that was actually made rather than one that could be.
+    """
+    detail = _redact(str(error).strip())
+    host = ""
+    try:
+        host = urlparse(url).hostname or ""
+    except ValueError:
+        pass
+
+    hints: list[str] = []
+    if "[YOUR-PASSWORD]" in url or "%5BYOUR-PASSWORD%5D" in url:
+        hints.append(
+            "The connection string still contains the literal "
+            "[YOUR-PASSWORD] placeholder. Replace it, square brackets and "
+            "all, with the database password."
+        )
+    elif host.startswith("db.") and host.endswith(".supabase.co"):
+        hints.append(
+            f"{host} is the *direct* connection, which resolves over IPv6 "
+            "only and is not what this pipeline should use. Take the "
+            "Transaction pooler string instead — press Connect in the "
+            "Supabase dashboard and choose the one whose host contains "
+            "pooler.supabase.com and whose port is 6543."
+        )
+    elif "pooler.supabase.com" in host and urlparse(url).port == 5432:
+        hints.append(
+            "Port 5432 on the pooler is session mode. This pipeline opens "
+            "a connection per statement and wants transaction mode, on "
+            "port 6543."
+        )
+
+    # A long-running process reads its .env once, at startup. An error that
+    # names a value the file no longer holds is this, every time.
+    hints.append(
+        "If the host named above is not the one in your configuration, the "
+        "application is still running with the value it started with. Stop "
+        "it and start it again."
+    )
+    return detail + " — " + " ".join(hints)
+
+
+class DatabaseError(RuntimeError):
+    """Raised when the pipeline database is unusable."""
+
+
+class DatabaseNotConfigured(DatabaseError):
+    """Raised when a database operation is attempted with no URL set."""
+
+
+@dataclass(frozen=True)
+class BookProgress:
+    """How far one book has got, counted in the database itself."""
+
+    total: int = 0
+    pending: int = 0
+    running: int = 0
+    done: int = 0
+    failed: int = 0
+    review_blocks: int = 0
+    review_pages: int = 0
+
+    @property
+    def finished(self) -> int:
+        """Pages that will not be worked on again, read or given up on."""
+        return self.done + self.failed
+
+    @property
+    def fraction(self) -> float:
+        if self.total <= 0:
+            return 0.0
+        return min(1.0, self.finished / self.total)
+
+    @property
+    def complete(self) -> bool:
+        return self.total > 0 and self.finished >= self.total
+
+
+@dataclass(frozen=True)
+class PageStub:
+    """One unit of work, as the inspection task creates it."""
+
+    page_number: int
+    source_key: str
+    source_index: int = 0
+    source_name: str = ""
+
+
+def database_url() -> str | None:
+    """The Postgres connection string, or ``None`` when unset.
+
+    ``MDCS_DATABASE_URL`` is read first; ``DATABASE_URL`` is accepted as a
+    fallback because that is the name most hosts inject on their own.
+    """
+    for name in ("MDCS_DATABASE_URL", "DATABASE_URL"):
+        value = (os.environ.get(name) or "").strip()
+        if value:
+            return value
+    return None
+
+
+def database_configured() -> bool:
+    """True when this deployment has a pipeline database."""
+    return database_url() is not None
+
+
+def _connect(url: str) -> Any:
+    """Open one Postgres connection. Replaced wholesale in tests."""
+    try:
+        import psycopg
+        from psycopg.rows import dict_row
+    except ImportError as exc:  # pragma: no cover - dependency guard
+        raise DatabaseError(
+            "The Postgres driver is not installed. Add psycopg[binary] to "
+            "the environment to use the cloud pipeline."
+        ) from exc
+    return psycopg.connect(
+        url,
+        row_factory=dict_row,
+        autocommit=False,
+        connect_timeout=CONNECT_TIMEOUT_SECONDS,
+        # psycopg promotes a query to a *server-side* prepared statement
+        # after it has run a few times. A transaction-mode pooler — which is
+        # what this pipeline should be pointed at, because forty workers
+        # opening connections is exactly what a pooler is for — hands each
+        # transaction whichever backend is free, so the statement psycopg
+        # thinks it prepared belongs to somebody else's session. The run then
+        # fails with `prepared statement "_pg3_0" already exists`, and not at
+        # the start: it takes a few hundred pages to reach the threshold, so
+        # it reads like a scaling problem rather than a setting. None turns
+        # the feature off, which costs a little planning time per statement
+        # and nothing else at this volume.
+        prepare_threshold=None,
+    )
+
+
+@contextmanager
+def connection() -> Iterator[Any]:
+    """Open a connection, commit on success, and always close it.
+
+    The ``finally`` is the contract this module makes with its callers: a
+    worker that raised mid-write still gives the connection back, so one
+    failing page cannot take a connection slot with it.
+    """
+    url = database_url()
+    if url is None:
+        raise DatabaseNotConfigured(
+            "No pipeline database is configured. Set MDCS_DATABASE_URL to "
+            "the project's Postgres connection string."
+        )
+    try:
+        handle = _connect(url)
+    except DatabaseError:
+        raise
+    except Exception as exc:
+        raise DatabaseError(diagnose_connection_failure(url, exc)) from exc
+    try:
+        yield handle
+        handle.commit()
+    except Exception:
+        try:
+            handle.rollback()
+        except Exception:  # pragma: no cover - rollback on a dead socket
+            pass
+        raise
+    finally:
+        try:
+            handle.close()
+        except Exception:  # pragma: no cover - close on a dead socket
+            pass
+
+
+def _execute(
+    sql: str,
+    parameters: Sequence[Any] = (),
+    *,
+    fetch: str = "none",
+    must_change: str | None = None,
+) -> Any:
+    """Run one statement on its own connection and hand the socket back.
+
+    ``must_change`` names what the statement was supposed to write. An
+    ``UPDATE`` that matches no row is not an error to Postgres — it succeeds
+    and reports zero — so without this check a worker can read a page, pay
+    the provider for it, write it against an id that is not there, and
+    report success while the database stays empty.
+
+    Two things cause it, and both are silent otherwise: a page or book that
+    does not exist, and a connection that cannot *see* the row it is
+    addressing. The second is what row-level security does to a role with no
+    matching policy, which makes this check the thing standing between a
+    misconfigured database user and a run that appears to work and stores
+    nothing.
+    """
+    with connection() as handle:
+        with handle.cursor() as cursor:
+            cursor.execute(sql, tuple(parameters))
+            if must_change is not None and cursor.rowcount == 0:
+                raise DatabaseError(
+                    f"Nothing was written. {must_change} is not in the "
+                    "database, or this connection is not permitted to see "
+                    "it. No page was recorded."
+                )
+            if fetch == "one":
+                return cursor.fetchone()
+            if fetch == "all":
+                return list(cursor.fetchall())
+            return None
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def apply_schema() -> None:
+    """Create the tables if they are not there yet.
+
+    Kept runnable from the application so a fresh deployment is not one
+    forgotten manual step away from a confusing failure. The file is
+    idempotent, so this is safe to call on every start.
+    """
+    statements = SCHEMA_PATH.read_text(encoding="utf-8")
+    with connection() as handle:
+        with handle.cursor() as cursor:
+            cursor.execute(statements)
+
+
+# --- Books ------------------------------------------------------------------
+
+
+def create_book(
+    *,
+    title: str,
+    product: str = "ebook",
+    owner_id: str | None = None,
+    upload_batch: str = "",
+    language: str = "auto",
+) -> str:
+    """Record the parent book and return its id.
+
+    The record is written *before* the upload, not after it. That is what
+    makes an abandoned upload visible: the book sits at
+    ``awaiting_upload`` with no pages, which is a state somebody can be
+    shown and can clear, rather than nothing at all.
+    """
+    row = _execute(
+        """
+        insert into mdcs_books
+            (owner_id, product, title, upload_batch, language, status)
+        values (%s, %s, %s, %s, %s, 'awaiting_upload')
+        returning id
+        """,
+        (owner_id, product, title.strip() or "Untitled book", upload_batch, language),
+        fetch="one",
+    )
+    if not row:
+        raise DatabaseError("The book record could not be created.")
+    return str(row["id"] if isinstance(row, dict) else row[0])
+
+
+def set_book_sources(
+    book_id: str, sources: Sequence[dict[str, Any]]
+) -> None:
+    """Record what actually landed in the bucket for this book."""
+    _execute(
+        """
+        update mdcs_books
+           set sources = %s::jsonb, updated_at = now()
+         where id = %s
+        """,
+        (json.dumps(list(sources)), book_id),
+        must_change=f"Book {book_id}",
+    )
+
+
+def set_book_status(
+    book_id: str,
+    status: str,
+    *,
+    total_pages: int | None = None,
+    error: str | None = None,
+) -> None:
+    """Move a book to a new state, optionally recording its page count."""
+    if status not in BOOK_STATUSES:
+        raise ValueError(f"Unknown book status: {status}")
+    _execute(
+        """
+        update mdcs_books
+           set status = %s,
+               total_pages = coalesce(%s, total_pages),
+               error = %s,
+               updated_at = now()
+         where id = %s
+        """,
+        (status, total_pages, error, book_id),
+        must_change=f"Book {book_id}",
+    )
+
+
+def get_book(book_id: str) -> dict[str, Any] | None:
+    """One book record, or ``None`` when the id is unknown."""
+    return _execute(
+        """
+        select id, owner_id, product, title, upload_batch, sources,
+               total_pages, status, error, language, created_at, updated_at
+          from mdcs_books
+         where id = %s
+        """,
+        (book_id,),
+        fetch="one",
+    )
+
+
+def list_books(
+    *, owner_id: str | None = None, product: str | None = None, limit: int = 50
+) -> list[dict[str, Any]]:
+    """Recent books, newest first, optionally for one account or product.
+
+    ``owner_id`` of ``None`` deliberately means "every book", not "books
+    with no owner": a local run has no accounts and must still see its work.
+    Filtering to one account is the caller's decision, made where the
+    signed-in identity is known.
+    """
+    clauses = []
+    parameters: list[Any] = []
+    if owner_id is not None:
+        clauses.append("owner_id = %s")
+        parameters.append(owner_id)
+    if product is not None:
+        clauses.append("product = %s")
+        parameters.append(product)
+    where = f"where {' and '.join(clauses)}" if clauses else ""
+    parameters.append(max(1, int(limit)))
+    return _execute(
+        f"""
+        select id, owner_id, product, title, upload_batch, total_pages,
+               status, error, language, created_at, updated_at
+          from mdcs_books
+          {where}
+         order by created_at desc
+         limit %s
+        """,
+        parameters,
+        fetch="all",
+    ) or []
+
+
+def delete_book(book_id: str) -> None:
+    """Remove a book and, by cascade, its page rows."""
+    _execute("delete from mdcs_books where id = %s", (book_id,))
+
+
+# --- Page stubs -------------------------------------------------------------
+
+
+def create_page_stubs(book_id: str, stubs: Iterable[PageStub]) -> int:
+    """Write one pending task row per page, and return how many.
+
+    ``on conflict do nothing`` makes re-running the inspection task
+    harmless: a task that was killed after writing four hundred of a
+    thousand stubs can simply be run again, and the four hundred already
+    written keep whatever a worker has since done to them.
+    """
+    rows = [
+        (
+            book_id,
+            int(stub.page_number),
+            stub.source_key,
+            int(stub.source_index),
+            stub.source_name or "",
+        )
+        for stub in stubs
+    ]
+    if not rows:
+        return 0
+    with connection() as handle:
+        with handle.cursor() as cursor:
+            cursor.executemany(
+                """
+                insert into mdcs_pages
+                    (book_id, page_number, source_key, source_index,
+                     source_name, status)
+                values (%s, %s, %s, %s, %s, 'pending')
+                on conflict (book_id, page_number) do nothing
+                """,
+                rows,
+            )
+    return len(rows)
+
+
+def pending_page_jobs(book_id: str) -> list[dict[str, Any]]:
+    """The pages still to be read, in page order.
+
+    Three states qualify. ``pending`` has never been attempted. ``failed`` is
+    included because a page that failed on a dead API key is exactly the page
+    a re-run is for, and re-reading it cannot lose anything — a failed page
+    holds no reading. ``running`` qualifies only once it is older than
+    :data:`STALE_RUNNING_MINUTES`, which is how a page whose worker died
+    without writing anything gets picked up again instead of holding the
+    book one page short of its total forever.
+    """
+    return _execute(
+        """
+        select book_id, page_number, source_key, source_index, source_name
+          from mdcs_pages
+         where book_id = %s
+           and (
+                status in ('pending', 'failed')
+                or (
+                    status = 'running'
+                    and started_at < now() - %s * interval '1 minute'
+                )
+           )
+         order by page_number
+        """,
+        (book_id, STALE_RUNNING_MINUTES),
+        fetch="all",
+    ) or []
+
+
+def mark_page_running(book_id: str, page_number: int) -> None:
+    """Claim one page, counting the attempt.
+
+    This is a marker for the viewer, not a lock. Modal already guarantees
+    one invocation per input, and a lock taken here would have to be
+    released by a container that may have been killed — leaving the page
+    permanently claimed and permanently unread, which is worse than the
+    duplicate work it would prevent.
+    """
+    _execute(
+        """
+        update mdcs_pages
+           set status = 'running',
+               attempts = attempts + 1,
+               started_at = now(),
+               error = null,
+               updated_at = now()
+         where book_id = %s and page_number = %s
+        """,
+        (book_id, page_number),
+        must_change=f"Page {page_number} of book {book_id}",
+    )
+
+
+def write_page_result(
+    *,
+    book_id: str,
+    page_number: int,
+    text: str,
+    document: dict[str, Any] | None = None,
+    image_key: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    word_count: int | None = None,
+    unclear_count: int | None = None,
+) -> None:
+    """Record a finished page and let the connection go.
+
+    Called once per page by the worker that read it. The whole database
+    lifetime of a Modal invocation is this statement plus the claim above.
+    """
+    _execute(
+        """
+        update mdcs_pages
+           set status = 'done',
+               text = %s,
+               document = %s::jsonb,
+               image_key = coalesce(%s, image_key),
+               provider = %s,
+               model = %s,
+               word_count = %s,
+               unclear_count = %s,
+               error = null,
+               completed_at = now(),
+               updated_at = now()
+         where book_id = %s and page_number = %s
+        """,
+        (
+            text,
+            json.dumps(document) if document is not None else None,
+            image_key,
+            provider,
+            model,
+            word_count,
+            unclear_count,
+            book_id,
+            page_number,
+        ),
+        must_change=f"Page {page_number} of book {book_id}",
+    )
+
+
+def write_page_failure(
+    *, book_id: str, page_number: int, error: str, image_key: str | None = None
+) -> None:
+    """Record why a page could not be read, without writing over a reading.
+
+    The reading columns are untouched here. That is the same boundary the
+    local pipeline keeps (see ``mdcs.reading``): a failure records a reason,
+    never a guess, and never removes text somebody may already have read.
+    """
+    _execute(
+        """
+        update mdcs_pages
+           set status = 'failed',
+               error = %s,
+               image_key = coalesce(%s, image_key),
+               completed_at = now(),
+               updated_at = now()
+         where book_id = %s and page_number = %s
+        """,
+        (error[:2000], image_key, book_id, page_number),
+        must_change=f"Page {page_number} of book {book_id}",
+    )
+
+
+def book_progress(book_id: str) -> BookProgress:
+    """Count this book's pages by state, in one query.
+
+    Counted in the database rather than by fetching rows and counting them
+    in Python: the viewer polls this every couple of seconds, and a
+    thousand-page book must not become a thousand-row transfer each time.
+    """
+    row = _execute(
+        """
+        select count(*) as total,
+               count(*) filter (where status = 'pending') as pending,
+               count(*) filter (where status = 'running') as running,
+               count(*) filter (where status = 'done')    as done,
+               count(*) filter (where status = 'failed')  as failed,
+               coalesce(sum(unclear_count), 0)             as review_blocks,
+               count(*) filter (
+                   where status = 'done' and unclear_count > 0
+               )                                           as review_pages
+          from mdcs_pages
+         where book_id = %s
+        """,
+        (book_id,),
+        fetch="one",
+    )
+    if not row:
+        return BookProgress()
+    return BookProgress(
+        total=int(row["total"] or 0),
+        pending=int(row["pending"] or 0),
+        running=int(row["running"] or 0),
+        done=int(row["done"] or 0),
+        failed=int(row["failed"] or 0),
+        review_blocks=int(row.get("review_blocks") or 0),
+        review_pages=int(row.get("review_pages") or 0),
+    )
+
+
+def completed_pages(
+    book_id: str, *, limit: int = 12, after_page: int = 0
+) -> list[dict[str, Any]]:
+    """Finished pages, most recently completed first.
+
+    The structured document is not selected. The viewer shows the plain
+    text beside the image, and shipping a full layout document for every
+    page on every two-second poll would make the dashboard the most
+    expensive thing in the pipeline.
+    """
+    return _execute(
+        f"""
+        select {_PAGE_SUMMARY_COLUMNS}
+          from mdcs_pages
+         where book_id = %s
+           and status in ('done', 'failed')
+           and page_number > %s
+         order by completed_at desc nulls last, page_number desc
+         limit %s
+        """,
+        (book_id, int(after_page), max(1, int(limit))),
+        fetch="all",
+    ) or []
+
+
+def get_page(book_id: str, page_number: int) -> dict[str, Any] | None:
+    """One page including its structured document, for a detailed view."""
+    return _execute(
+        f"""
+        select {_PAGE_SUMMARY_COLUMNS}, document
+          from mdcs_pages
+         where book_id = %s and page_number = %s
+        """,
+        (book_id, int(page_number)),
+        fetch="one",
+    )
+
+
+def pages_in_order(
+    book_id: str, *, statuses: Sequence[str] = ()
+) -> list[dict[str, Any]]:
+    """Every page of the book in reading order, optionally filtered.
+
+    This is the export path: it is what an assembled e-book is built from,
+    so it selects the structured document rather than only the plain text.
+    """
+    for status in statuses:
+        if status not in PAGE_STATUSES:
+            raise ValueError(f"Unknown page status: {status}")
+    clause = ""
+    parameters: list[Any] = [book_id]
+    if statuses:
+        placeholders = ", ".join(["%s"] * len(statuses))
+        clause = f"and status in ({placeholders})"
+        parameters.extend(statuses)
+    return _execute(
+        f"""
+        select {_PAGE_SUMMARY_COLUMNS}, document
+          from mdcs_pages
+         where book_id = %s {clause}
+         order by page_number
+        """,
+        parameters,
+        fetch="all",
+    ) or []
+
+
+__all__ = [
+    "BOOK_STATUSES",
+    "CONNECT_TIMEOUT_SECONDS",
+    "BookProgress",
+    "DatabaseError",
+    "DatabaseNotConfigured",
+    "PAGE_STATUSES",
+    "PageStub",
+    "SCHEMA_PATH",
+    "STALE_RUNNING_MINUTES",
+    "apply_schema",
+    "book_progress",
+    "completed_pages",
+    "connection",
+    "create_book",
+    "create_page_stubs",
+    "database_configured",
+    "database_url",
+    "diagnose_connection_failure",
+    "delete_book",
+    "get_book",
+    "get_page",
+    "list_books",
+    "mark_page_running",
+    "pages_in_order",
+    "pending_page_jobs",
+    "set_book_sources",
+    "set_book_status",
+    "write_page_failure",
+    "write_page_result",
+]

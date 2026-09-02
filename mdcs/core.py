@@ -412,6 +412,40 @@ class ProjectStore:
         ):
             directory.mkdir(parents=True, exist_ok=True)
 
+    @classmethod
+    def from_cloud_db(
+        cls,
+        book_id: str,
+        *,
+        root: Path | str | None = None,
+        include_unread: bool = True,
+    ) -> "ProjectStore":
+        """Open a book that was read by the cloud pipeline, from its rows.
+
+        The pipeline in ``mdcs/cloud/`` leaves a book as one row per page,
+        each holding its structured reading. This returns those rows as a
+        store the book flow can be run against — ``build_book_draft``, the
+        Word and PDF exports, the review pages — without the book ever
+        having been on this machine.
+
+        The implementation lives in ``mdcs.cloud.store_adapter`` and is
+        imported here rather than at module scope, so the storage layer
+        carries no dependency on the cloud package for the deployments that
+        do not use it. What comes back is a ``CloudBookStore``, which *is* a
+        ``ProjectStore``: it overrides only the three methods that would
+        otherwise look for a page's reading in a file.
+
+        ``include_unread`` keeps pages the pipeline could not read, as pages
+        with no reading. Leave it on unless a shortened book is what is
+        wanted: dropping them renumbers everything after the gap, and the
+        result is a book that is quietly one leaf short.
+        """
+        from mdcs.cloud.store_adapter import load_cloud_book
+
+        return load_cloud_book(
+            book_id, root=root, include_unread=include_unread
+        )
+
     def _empty_manifest(self) -> dict[str, Any]:
         now = utc_now()
         return {

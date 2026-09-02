@@ -14,9 +14,16 @@ The rules it works by:
   really a PDF, or `IMG_0031` with no extension at all, is read for what it
   actually is. An extension is a hint a person typed; the first bytes of a
   file are what it is.
-- **One upload can be many pages.** A PDF of a whole book, or a multi-page
-  TIFF from a sheet-feed scanner, expands into one image per page, in page
-  order. Before this existed, both were refused outright.
+- **One upload can be many pages.** A PDF of a whole book, a multi-page
+  TIFF from a sheet-feed scanner, or a Word file, EPUB or zip somebody put
+  their photographs into, expands into one image per page, in order.
+- **A frame is a page only where a frame means a sheet.** A scanner writes
+  one frame per sheet of paper. A phone with two lenses writes a second
+  frame that is the other lens; a Photoshop file's frames are its layers;
+  an animation's are its motion. Only the scanner's kind become pages.
+- **A raw file still holds a photograph.** Nothing installed here can
+  develop a CR2, NEF, ARW or DNG, but each carries a full-size JPEG of the
+  same picture, and that picture is the page.
 - **Never advertise a list.** Nothing here, and nothing in the interface
   above it, tells a person which formats are allowed. They upload what they
   have. The only message they should ever see about a format is when a file
@@ -50,6 +57,32 @@ MAX_PAGES_PER_FILE = 10_000
 #: well inside this; a poster-sized or malformed page would otherwise render
 #: to hundreds of megapixels and exhaust memory one page at a time.
 MAX_RENDERED_EDGE = 4_500
+
+#: Frames are separate sheets of paper only in the formats a document
+#: scanner writes. Everywhere else a frame means something else entirely:
+#: the second image in a phone's dual-camera JPEG is the other lens, a
+#: Photoshop file's frames are its layers, a GIF's are an animation, an
+#: icon file's are its sizes. Treating those as pages puts sheets in a book
+#: that were never in the book — and, in a paid pipeline, pays to read them.
+SHEET_PER_FRAME_FORMATS = frozenset({"TIFF", "DCX"})
+
+#: The smallest image inside a document or archive that might be a page
+#: photograph. A Word file holding photographs of a book also holds the
+#: bullets, rules and logos Word itself put there; a page photographed by
+#: any phone made this century is thousands of pixels across.
+MIN_CONTAINER_IMAGE_EDGE = 400
+
+#: Ceilings for reading a zip-shaped upload. An archive can claim to hold
+#: terabytes in a few kilobytes, so what one upload may cost is bounded
+#: before a single member is decoded.
+MAX_CONTAINER_MEMBERS = 5_000
+MAX_CONTAINER_BYTES = 4 * 1024 * 1024 * 1024
+MAX_CONTAINER_MEMBER_BYTES = 512 * 1024 * 1024
+
+#: A photograph buried in a camera's raw file has to be big enough to be
+#: the picture rather than the thumbnail the camera also stores for its
+#: index screen.
+MIN_EMBEDDED_PHOTOGRAPH_BYTES = 24 * 1024
 
 
 @dataclass(frozen=True)
@@ -96,7 +129,87 @@ class UnreadableUpload(ValueError):
 
 def looks_like_pdf(data: bytes) -> bool:
     """True when the bytes begin a PDF, whatever the file is called."""
-    return data.lstrip()[:5].startswith(b"%PDF-")
+    return data[:1024].lstrip()[:5].startswith(b"%PDF-")
+
+
+def looks_like_zip(data: bytes) -> bool:
+    """True when the bytes begin a zip archive.
+
+    Which is more files than the word suggests: a Word, PowerPoint or Excel
+    file, an OpenDocument file, an EPUB and a plain ``.zip`` are all zip
+    archives, and people send photographs of a book inside all of them.
+    """
+    return data[:4] in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
+
+
+def looks_like_svg(data: bytes) -> bool:
+    """True when the bytes are a drawing described in text, not pixels."""
+    head = data[:2048].lstrip()
+    if head[:4] == b"<svg":
+        return True
+    return head[:5] in (b"<?xml", b"<!DOC") and b"<svg" in data[:8192]
+
+
+def page_frames(image) -> int:
+    """How many frames of an opened image are separate sheets of paper.
+
+    Shared with the cloud worker so that a file counted in one process and
+    rendered in another cannot disagree about how many pages it holds.
+
+    A camera's raw file is a TIFF too, and its extra frames are previews and
+    thumbnails of the one photograph rather than further sheets — but they
+    are frames a raw decoder is meant to develop, and none is installed
+    here. So the last frame is decoded before its count is believed: a
+    scanner's multi-page TIFF passes, and a raw file counts as the single
+    photograph it is.
+    """
+    if (getattr(image, "format", "") or "").upper() not in SHEET_PER_FRAME_FORMATS:
+        return 1
+    try:
+        frames = max(1, int(getattr(image, "n_frames", 1)))
+    except Exception:
+        return 1
+    if frames <= 1:
+        return 1
+    try:
+        image.seek(frames - 1)
+        image.load()
+    except Exception:
+        return 1
+    finally:
+        try:
+            image.seek(0)
+        except Exception:
+            pass
+    return frames
+
+
+def embedded_photograph(data: bytes) -> bytes | None:
+    """The largest ordinary photograph buried inside a file nothing can open.
+
+    A camera's raw file — CR2, CR3, NEF, ARW, RAF, ORF, RW2, or a real DNG —
+    is a container whose sensor data no library installed here can develop.
+    It very nearly always carries a full-size JPEG of the same picture,
+    written for the camera's own screen, and that JPEG *is* the photograph
+    the person took. Finding it is the difference between telling somebody
+    to go and re-export their pictures and simply reading the page.
+
+    Returns ``None`` when there is no such picture, which is the honest
+    answer for a file that was never an image at all.
+    """
+    best: bytes | None = None
+    start = data.find(b"\xff\xd8\xff")
+    while start != -1:
+        end = data.find(b"\xff\xd9", start + 3)
+        if end == -1:
+            break
+        candidate = data[start : end + 2]
+        if best is None or len(candidate) > len(best):
+            best = candidate
+        start = data.find(b"\xff\xd8\xff", end + 2)
+    if best is None or len(best) < MIN_EMBEDDED_PHOTOGRAPH_BYTES:
+        return None
+    return best
 
 
 def _page_name(source_name: str, index: int, total: int) -> str:
@@ -112,7 +225,14 @@ def _page_name(source_name: str, index: int, total: int) -> str:
     return f"{stem} · page {index:0{width}d}.png"
 
 
-def _encode_png(image) -> bytes:
+def encode_page_png(image) -> bytes:
+    """Encode one page image the way every MDCS page is encoded.
+
+    Shared with the cloud worker, which renders a single page out of a
+    document instead of expanding the whole file. Orientation and mode
+    handling have to be identical in both paths, or the same photograph
+    would read differently depending on which pipeline opened it.
+    """
     from PIL import ImageOps
 
     upright = ImageOps.exif_transpose(image)
@@ -164,7 +284,7 @@ def _pdf_pages(source_name: str, data: bytes) -> Iterator[PageImage]:
             try:
                 yield _positioned(
                     _page_name(source_name, index + 1, total),
-                    _encode_png(image),
+                    encode_page_png(image),
                     source_digest=source_digest,
                     index=index + 1,
                 )
@@ -204,36 +324,25 @@ def _frames(
     for index, frame in enumerate(ImageSequence.Iterator(image), start=1):
         yield _positioned(
             _page_name(source_name, index, total),
-            _encode_png(frame),
+            encode_page_png(frame),
             source_digest=source_digest,
             index=index,
         )
 
 
-def expand_upload(source_name: str, data: bytes) -> list[PageImage]:
-    """Return every page inside one uploaded file, in order.
+def _open_image(data: bytes):
+    """Open one image the way every MDCS upload is opened.
 
-    A single photograph comes back unchanged — byte for byte, so a file
-    uploaded twice is still recognised as the same file. A PDF or a
-    multi-page scan comes back as one image per page.
+    The HEIF/AVIF opener registration is what lets an iPhone photograph and
+    a modern Android screenshot open at all, and it is idempotent, so it is
+    done here rather than remembered somewhere.
 
-    Raises :class:`UnreadableUpload` when the file holds no pages at all.
+    Pillow only warns about a decompression bomb by default. A picture whose
+    header claims billions of pixels is refused rather than allowed to
+    allocate its way through the server's memory.
     """
-    if not data:
-        raise UnreadableUpload("This file is empty.")
+    from PIL import Image
 
-    if looks_like_pdf(data):
-        return list(_pdf_pages(source_name, data))
-
-    try:
-        from PIL import Image
-    except ImportError as exc:  # pragma: no cover - dependency is pinned
-        raise UnreadableUpload(
-            "Image support is not installed on this server."
-        ) from exc
-
-    # Registering the HEIF/AVIF opener is what lets an iPhone photograph and
-    # a modern Android screenshot open at all. It is idempotent.
     try:
         from pillow_heif import register_heif_opener
 
@@ -241,29 +350,150 @@ def expand_upload(source_name: str, data: bytes) -> list[PageImage]:
     except ImportError:
         pass
 
-    # Pillow only warns about a decompression bomb by default. A picture
-    # whose header claims billions of pixels is refused here rather than
-    # allowed to allocate its way through the server's memory.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Image.DecompressionBombWarning)
+        return Image.open(io.BytesIO(data))
+
+
+def _container_members(
+    data: bytes, source_name: str = "This file"
+) -> Iterator[tuple[str, bytes]]:
+    """Yield the members of a zip-shaped upload that could hold pages.
+
+    In archive-name order, because that is the only order the archive has
+    and because Word writes its media as ``image1``, ``image2``, and so on
+    in the order they were put into the document.
+
+    A member is kept when it is a PDF, or an image large enough to be a
+    photograph of a page. Everything else — the XML that describes the
+    document, the fonts, the bullets and rules and logos that Word supplies
+    itself — is passed over silently: naming them would turn one upload into
+    a page of complaints about files the person never chose.
+    """
+    import zipfile
+
+    label = Path(source_name).name or "This file"
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", Image.DecompressionBombWarning)
-            image = Image.open(io.BytesIO(data))
-    except Image.DecompressionBombError as exc:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except Exception as exc:
         raise UnreadableUpload(
-            f"{Path(source_name).name or 'This file'} claims to be far "
-            "larger than any page photograph. It was not opened."
+            f"{label} looks like an archive and could not be opened. If it "
+            "is password protected, remove the password and upload it again."
         ) from exc
-    except Image.DecompressionBombWarning as exc:
+
+    with archive:
+        entries = [
+            info
+            for info in sorted(archive.infolist(), key=lambda item: item.filename)
+            if not info.is_dir() and info.file_size > 0
+        ]
+        if len(entries) > MAX_CONTAINER_MEMBERS:
+            raise UnreadableUpload(
+                f"{label} holds {len(entries):,} files, which is beyond what "
+                "one upload can hold. Split it into smaller files."
+            )
+        if sum(info.file_size for info in entries) > MAX_CONTAINER_BYTES:
+            raise UnreadableUpload(
+                f"{label} expands to more than one upload can hold. Split it "
+                "into smaller files."
+            )
+        for info in entries:
+            if info.file_size > MAX_CONTAINER_MEMBER_BYTES:
+                continue
+            try:
+                member = archive.read(info)
+            except Exception:
+                continue
+            if not member:
+                continue
+            if member_holds_pages(member):
+                yield info.filename, member
+
+
+def member_holds_pages(member: bytes) -> bool:
+    """Whether one file inside a document or archive could be book pages.
+
+    Shared with the cloud worker, which walks the same archive from disk:
+    the two must agree on which members are pages, or a book would be
+    planned with one set and read with another.
+    """
+    if looks_like_pdf(member):
+        return True
+    try:
+        with _open_image(member) as image:
+            return max(image.size) >= MIN_CONTAINER_IMAGE_EDGE
+    except Exception:
+        return False
+
+
+def _container_pages(source_name: str, data: bytes) -> list[PageImage]:
+    """Every page inside a Word file, an EPUB, or a plain zip of photographs."""
+    stem = Path(source_name).stem or source_name
+    source_digest = hashlib.sha256(data).hexdigest()
+    pages: list[PageImage] = []
+    for member_name, member in _container_members(data, source_name):
+        label = f"{stem} \u00b7 {Path(member_name).name}"
+        try:
+            inner = _pages_from_file(label, member)
+        except UnreadableUpload:
+            # A member that looked like a page and then would not open is
+            # one file among many. The rest of the archive still imports.
+            continue
+        for page in inner:
+            if len(pages) >= MAX_PAGES_PER_FILE:
+                raise UnreadableUpload(
+                    f"{Path(source_name).name or 'This file'} holds more "
+                    f"than {MAX_PAGES_PER_FILE:,} pages. Split it into "
+                    "separate uploads."
+                )
+            # Identity is re-derived from the archive and the page's place in
+            # it, so uploading the same archive twice deduplicates exactly
+            # and two identical photographs inside it stay two pages.
+            pages.append(
+                _positioned(
+                    page.name,
+                    page.data,
+                    source_digest=source_digest,
+                    index=len(pages) + 1,
+                )
+            )
+    if not pages:
+        raise UnreadableUpload(
+            f"{Path(source_name).name or 'This file'} is an archive or a "
+            "document, and there were no pictures of pages inside it. If the "
+            "pages are in there as text rather than photographs, they do not "
+            "need to be read."
+        )
+    return pages
+
+
+def _image_pages(source_name: str, data: bytes) -> list[PageImage]:
+    """Every page inside one picture file, whatever kind of picture it is."""
+    from PIL import Image
+
+    try:
+        image = _open_image(data)
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
         raise UnreadableUpload(
             f"{Path(source_name).name or 'This file'} claims to be far "
             "larger than any page photograph. It was not opened."
         ) from exc
     except Exception as exc:
+        # Nothing installed here can open the file. Before refusing it,
+        # look for the photograph a camera's raw file carries inside it.
+        rescued = embedded_photograph(data)
+        if rescued is not None:
+            return _rescued_page(source_name, data, rescued)
         raise UnreadableUpload(_unreadable_message(source_name, data)) from exc
 
     try:
-        frames = int(getattr(image, "n_frames", 1))
+        frames = page_frames(image)
         if frames <= 1:
+            if not _decodes(image):
+                rescued = embedded_photograph(data)
+                if rescued is not None:
+                    return _rescued_page(source_name, data, rescued)
+                raise UnreadableUpload(_unreadable_message(source_name, data))
             # The overwhelming majority: one photograph, one page. The bytes
             # are handed on untouched so the existing duplicate check, which
             # hashes the uploaded file, keeps working exactly as before.
@@ -283,6 +513,68 @@ def expand_upload(source_name: str, data: bytes) -> list[PageImage]:
         )
     finally:
         image.close()
+
+
+def _decodes(image) -> bool:
+    """Whether this image's pixels can actually be produced, not just read.
+
+    A camera's raw file is often a TIFF with a compression scheme no library
+    here implements: it opens, reports a size, and only fails when something
+    asks for the picture — which, without this check, would be the paid
+    reading step, one page at a time, long after the upload was accepted.
+    Only single-sheet files reach here, so this decodes one picture.
+    """
+    if (getattr(image, "format", "") or "").upper() not in ("TIFF", "DCX"):
+        return True
+    try:
+        image.load()
+    except Exception:
+        return False
+    return True
+
+
+def _rescued_page(source_name: str, data: bytes, photograph: bytes) -> list[PageImage]:
+    """One page, read out of a file whose own encoding could not be opened.
+
+    The page is the photograph that was found; its identity stays that of
+    the file the person uploaded, so uploading the same raw file twice is
+    still recognised as the same file.
+    """
+    return [
+        PageImage(source_name, photograph, hashlib.sha256(data).hexdigest())
+    ]
+
+
+def _pages_from_file(source_name: str, data: bytes) -> list[PageImage]:
+    """Expand one file that is known not to be an archive."""
+    if looks_like_pdf(data):
+        return list(_pdf_pages(source_name, data))
+    return _image_pages(source_name, data)
+
+
+def expand_upload(source_name: str, data: bytes) -> list[PageImage]:
+    """Return every page inside one uploaded file, in order.
+
+    A single photograph comes back unchanged — byte for byte, so a file
+    uploaded twice is still recognised as the same file. A PDF, a multi-page
+    scan, a Word file or a zip of photographs comes back as one image per
+    page.
+
+    Raises :class:`UnreadableUpload` when the file holds no pages at all.
+    """
+    if not data:
+        raise UnreadableUpload("This file is empty.")
+
+    try:
+        from PIL import Image  # noqa: F401
+    except ImportError as exc:  # pragma: no cover - dependency is pinned
+        raise UnreadableUpload(
+            "Image support is not installed on this server."
+        ) from exc
+
+    if looks_like_zip(data):
+        return _container_pages(source_name, data)
+    return _pages_from_file(source_name, data)
 
 
 def count_pages(source_name: str, data: bytes) -> int:
@@ -307,18 +599,20 @@ def count_pages(source_name: str, data: bytes) -> int:
             return max(1, len(document))
         finally:
             document.close()
-    try:
-        from PIL import Image
-
+    if looks_like_zip(data):
         try:
-            from pillow_heif import register_heif_opener
-
-            register_heif_opener()
-        except ImportError:
-            pass
-
-        with Image.open(io.BytesIO(data)) as image:
-            return max(1, int(getattr(image, "n_frames", 1)))
+            return max(
+                0,
+                sum(
+                    count_pages(name, member)
+                    for name, member in _container_members(data, source_name)
+                ),
+            )
+        except Exception:
+            return 0
+    try:
+        with _open_image(data) as image:
+            return page_frames(image)
     except Exception:
         return 1
 
@@ -332,10 +626,11 @@ def _unreadable_message(source_name: str, data: bytes) -> str:
     """
     name = Path(source_name).name or "This file"
 
-    if data[:2] == b"PK" and data[2:4] in (b"\x03\x04", b"\x05\x06"):
+    if looks_like_svg(data):
         return (
-            f"{name} is a zip archive or an Office document, not pages. "
-            "Unzip it and upload the page images inside."
+            f"{name} is a drawing described in text rather than a picture "
+            "of a page. Open it and export it as a picture, then upload "
+            "that."
         )
     if data[:4] in (b"\x1a\x45\xdf\xa3",) or data[4:8] in (b"ftyp",):
         return (

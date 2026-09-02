@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-08-30 (Africa/Accra)**
+Last reviewed: **2026-08-31 (Africa/Accra)**
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -1730,3 +1730,808 @@ close-up-check failure.
   and sign-out to the tokens in that visitor's `st.session_state`. Add a
   two-visitor interleaving test proving that one visitor cannot update or
   revoke the other's session before calling the gate multi-user safe.
+
+## EL-068 — Planning a book from the first files to arrive would have lost the rest
+
+- **Date:** 2026-08-30
+- **Status:** Resolved
+- **Area:** Cloud pipeline ingestion
+- **Observation:** The offloaded upload path discovers what arrived by
+  listing the bucket. The obvious trigger — "objects exist under this book's
+  prefix, so start the inspection task" — is wrong, and wrong in the way that
+  produces a plausible book rather than an error.
+- **Cause:** A book photographed page by page arrives as four hundred
+  separate PUTs, a few at a time, over minutes. The first listing sees
+  whatever had landed by then. Inspection would have written the page stubs
+  for those files, set `total_pages` to that count, and moved the book to
+  `ready`. Every file still uploading would then have a stored object that no
+  page stub points at, and nobody would be told: the book would simply be
+  shorter than the book.
+- **Correction:** `uploads_have_settled()` requires the newest object in the
+  prefix to be at least `UPLOAD_SETTLE_SECONDS` old before a page plan is
+  made from it. An object with an unreadable timestamp counts as old, because
+  the opposite default would hold a finished book at "waiting" forever.
+- **Lesson:** "The work has arrived" and "the work has stopped arriving" are
+  different questions, and a system that discovers work by polling can only
+  answer the first one directly. Where the difference matters, wait for the
+  set to stop changing rather than for it to become non-empty. Note also
+  which way the unknown case should fail: here, treating an unknown timestamp
+  as *new* would have been a permanent hang, and treating it as *old* is at
+  worst one early plan.
+
+## EL-069 — The upload callback that cannot be relied on, and the one that can
+
+- **Date:** 2026-08-30
+- **Status:** Resolved
+- **Area:** Cloud pipeline ingestion / Streamlit boundaries
+- **Observation:** The browser-side uploader needs to tell the server that a
+  file landed. The natural design is a callback from the JavaScript. Every
+  available mechanism for that turned out to be unsound.
+- **Cause:** `st.components.v1.html` renders a plain sandboxed iframe with no
+  supported channel back to Python — `setComponentValue` belongs to built
+  bidirectional components, not to this one. The workarounds are worse than
+  absent: writing to `window.top.location` depends on sandbox flags, and
+  every variant of "tell the server when the upload finishes" is lost by
+  exactly the events a long upload invites — a refresh, a closed tab, a
+  redeploy mid-transfer.
+- **Correction:** There is no callback. The server lists the bucket prefix.
+  The object is the notification.
+- **Lesson:** When an event and its evidence both exist, subscribe to the
+  evidence. A message is lost by everything that can interrupt the sender; a
+  stored object is lost by nothing. This is worth reaching for before the
+  event channel is built, not after it is found to be unreliable — the
+  polling design here is *simpler* than the callback it replaced, not a
+  fallback from it.
+
+## EL-070 — A cache that is meant to outlive an invocation also outlives a test
+
+- **Date:** 2026-08-30
+- **Status:** Resolved
+- **Area:** Testing / worker design
+- **Observation:** Three tests of the page worker failed with an empty list of
+  downloads. The code was correct; the tests were watching a download that had
+  already happened in a previous test.
+- **Cause:** A Modal container reads many pages, so `tasks.local_source()`
+  caches the downloaded source on the container's disk on purpose, keyed by
+  the object key. `forget_cached_sources()` clears the in-memory dictionary
+  but not the file, and every test used the same book id and therefore the
+  same key, so the second test onwards found the first test's file already
+  sitting in the shared temporary directory.
+- **Correction:** Each test gets its own `MDCS_WORKER_CACHE_DIR`. One test
+  now also deletes the files explicitly to assert that a *cold* container
+  fetches the source for itself.
+- **Lesson:** Deliberate persistence across invocations is deliberate
+  persistence across tests. Any cache whose whole point is to survive the
+  call needs an addressable location, and the test needs to set it — clearing
+  the in-memory half is not isolation, and the failure it causes looks like a
+  bug in the code under test rather than in the fixture.
+
+## EL-071 — In a mapped fan-out, a refused page must be a result and not an exception
+
+- **Date:** 2026-08-30
+- **Status:** Resolved
+- **Area:** Cloud pipeline workers / provider cost
+- **Observation:** `process_page` runs under `process_page.map()` with
+  `retries` configured. Raising on a page the vision service refused would
+  have been the ordinary Python thing to do and would have spent money for
+  nothing.
+- **Cause:** A raised exception inside a mapped function is a failed
+  *invocation*, and the platform's retry policy applies to invocations. A
+  page whose image is unreadable, or whose account has been rejected, fails
+  identically on every attempt — so each configured retry is another
+  container, another download, another provider call, and another failure.
+- **Correction:** An ordinary page failure is recorded in the row and
+  returned as `{"ok": False, ...}`. Only trouble that retrying can actually
+  fix — the object store or the database being unreachable — is allowed to
+  propagate.
+- **Lesson:** Where a platform retries on exceptions, the exception type
+  stops being a matter of style and becomes a spending decision. Ask of every
+  raise inside a mapped function: would running this again produce a
+  different answer? If not, it is a result, not an error.
+
+## EL-072 — A deprecation notice named a replacement that is not one
+
+- **Date:** 2026-08-30
+- **Status:** Mitigated
+- **Area:** Streamlit dependencies
+- **Observation:** Streamlit 1.60 logs "Please replace `st.components.v1.html`
+  with `st.iframe`. `st.components.v1.html` will be removed after
+  2026-06-01" — a date already past. Following it verbatim failed
+  immediately: `st.iframe()` rejected `scrolling`, and its signature is
+  `(src: str | Path, ...)`.
+- **Cause:** The two are not the same call. `components.html` takes *markup*
+  and renders it inline in a sandboxed frame; `st.iframe` takes a *source* to
+  load. Migrating the upload panel means serving it from a URL of its own,
+  which Streamlit has no supported route for.
+- **Correction:** `components.html` is kept, with a comment recording what
+  migrating actually requires. The deprecation is real and this will need
+  doing; it is a piece of work, not a rename.
+- **Lesson:** Read a deprecation message's replacement for its *signature*
+  before scheduling it as a rename. "Replace A with B" from a framework often
+  means "A's use case is going away", and the cost is in the part the message
+  does not mention. Note also that a stated removal date can pass without the
+  removal happening — plan for it anyway, but do not treat the date as
+  evidence about what the installed version does.
+
+## EL-073 — "Every completed page" would have shortened the book without saying so
+
+- **Date:** 2026-08-30
+- **Status:** Resolved
+- **Area:** Cloud pipeline export / silent text loss
+- **Observation:** The adapter that reads a cloud-read book back for export
+  was specified as querying the completed pages. Written that way it produces
+  a book that looks finished and is not.
+- **Cause:** A book's pages are numbered by position. Filter page 412 out
+  because it failed, and page 413 becomes 412, 414 becomes 413, and every
+  page after the gap is renumbered. The export succeeds, the contents page
+  agrees with itself, and nothing anywhere says a leaf is missing. The reader
+  finds out when a sentence does not continue.
+- **Correction:** Every page of the book is loaded in page order, and a page
+  with no reading arrives as a page with no reading — which
+  `mdcs.complete_book` already renders as a visible gap. The narrower
+  behaviour is still available as `include_unread=False`, so it is a
+  deliberate choice rather than the default.
+- **Lesson:** A filter in a read path is a decision about what the artifact
+  claims to be. Where positions carry meaning — pages, verses, lines,
+  footnotes — dropping a row silently re-labels every row after it, so the
+  question is never "do I need this row?" but "does anything downstream count
+  from here?". This is the same failure EL-060 found between two passes of
+  the contents page, arriving from the other direction.
+
+## EL-074 — A fallback nobody could name discarded the title the owner typed
+
+- **Date:** 2026-08-30
+- **Status:** Resolved
+- **Area:** E-book assembly
+- **Observation:** A cloud-read book whose pages carry no printed title page
+  exported as "Complete Book", throwing away the name the owner typed when
+  they created it — even though that name was sitting in the book record two
+  function calls away.
+- **Cause:** `build_book_draft` resolves a title as *typed title, then
+  detected title, then a literal `"Complete Book"` inlined at the point of
+  use*. That order is right. But because the last term was a bare string
+  inside one expression, a caller that knew a better name had no way to tell
+  "the pages had no title" from "the pages said Complete Book", short of
+  comparing against a duplicated literal.
+- **Correction:** The fallback is now the named constant
+  `complete_book.UNTITLED_BOOK`, and `store_adapter.book_draft()` substitutes
+  the book record's title only when the draft came back holding it. The
+  precedence still respects the book itself: a title printed on the page
+  outranks one typed into a form.
+- **Lesson:** A default that another layer might want to override is part of
+  the interface, not an implementation detail. Give it a name. An inlined
+  fallback is indistinguishable from a real value to every caller, which
+  turns "use a better one if you have it" into string matching.
+
+## EL-075 — A row-level policy that cannot govern the connection carrying the data
+
+- **Date:** 2026-08-30
+- **Status:** Resolved
+- **Area:** Cloud pipeline database / access control
+- **Observation:** The pipeline's two tables were reachable by anyone holding
+  the Supabase anon key. The proposed fix — `enable row level security` plus
+  policies matching `auth.uid() = owner_id` — protects the right surface, but
+  the accompanying advice to run the workers as a "scoped, non-owner database
+  user" would have taken the pipeline offline in the quietest possible way.
+- **Cause:** Two access paths, one policy language. PostgREST connects as
+  `anon`/`authenticated` and sets `request.jwt.claims`, which is what
+  `auth.uid()` reads; RLS policies work there. `mdcs/cloud/db.py` connects to
+  Postgres directly with psycopg and carries no JWT at all, so `auth.uid()`
+  is null and `auth.uid() = owner_id` is null — never true. Today that is
+  harmless only because the connection role owns the tables, and a table
+  owner bypasses RLS. Move it to a non-owner role and every read returns
+  nothing while every write matches no row.
+- **Correction:** The REST surface is removed rather than policed — all
+  privileges revoked from both roles, RLS enabled with no permissive policy,
+  which denies every non-owner role. The per-user policy form is kept in
+  `schema.sql` as a comment, written as a subquery against `mdcs_books`
+  rather than requiring an owner column denormalised onto every page.
+- **Lesson:** Before writing an access policy, name the connection it will be
+  evaluated on. A policy expressed in terms a request context supplies —
+  `auth.uid()`, `current_setting(...)`, anything derived from a JWT — is
+  inert on a connection that has no such context, and "inert" reads as
+  either "no protection" or "total denial" depending on one property of the
+  role that nothing in the policy mentions. Where a surface is not used at
+  all, revoking it is stronger and simpler than governing it.
+
+## EL-076 — An UPDATE that changed nothing is a success
+
+- **Date:** 2026-08-30
+- **Status:** Resolved
+- **Area:** Cloud pipeline database / silent data loss
+- **Observation:** `write_page_result` and its neighbours issue an `UPDATE …
+  WHERE book_id = %s AND page_number = %s` and never look at how many rows it
+  touched. Postgres does not consider a zero-row UPDATE an error.
+- **Cause:** Two quite different faults produce it and neither raises: a page
+  id that is not in the table, and a connection that cannot see the row it is
+  addressing — which is exactly what RLS does to a role with no matching
+  policy (EL-075). A fan-out could therefore read four hundred pages, pay the
+  provider for every one, report `ok: True` for every one, and store nothing.
+  The only symptom would be a progress bar that never moves.
+- **Correction:** `_execute` takes `must_change`, naming what the statement
+  was meant to write, and raises when the count is zero. The five writes that
+  address a row which must already exist use it. `create_page_stubs` cannot —
+  its `on conflict do nothing` makes zero legitimate on a re-run — so the
+  inspection task reads the stored page count back instead and refuses a book
+  whose plan did not reach the database.
+- **Lesson:** For a statement whose purpose is to change a specific known row,
+  the row count is part of the result, not diagnostics. Check it. The general
+  form: any operation that can fail by *doing nothing* needs an explicit
+  success condition, because the absence of an exception is not one.
+
+## EL-077 — Prepared statements are per session, and a pooler has no sessions
+
+- **Date:** 2026-08-30
+- **Status:** Resolved
+- **Area:** Cloud pipeline database / connection pooling
+- **Observation:** The design deliberately opens a connection per statement so
+  that hundreds of Modal workers do not exhaust a connection limit, and is
+  therefore pointed at a transaction-mode pooler. That combination breaks
+  psycopg's default behaviour, and breaks it late.
+- **Cause:** psycopg promotes a query to a *server-side* prepared statement
+  after it has run about five times. A transaction-mode pooler gives each
+  transaction whichever backend is free, so the statement the client believes
+  it prepared lives in another client's session — `prepared statement
+  "_pg3_0" already exists`. Nothing fails during development, or in the first
+  pages of a run: it needs the threshold to be crossed, which takes a few
+  hundred pages. It then looks like a problem with scale rather than a
+  setting.
+- **Correction:** `_connect` passes `prepare_threshold=None`, with a test
+  asserting it, since the failure it prevents cannot be reproduced without a
+  live pooler.
+- **Lesson:** A client-side optimisation that caches state on the server is
+  incompatible with anything that multiplexes sessions. When adopting a
+  pooler, enumerate what the driver keeps server-side — prepared statements,
+  session settings, temporary tables, advisory locks, `LISTEN` — and turn off
+  or avoid each one. Note the shape of the failure too: an optimisation with
+  a warm-up threshold fails *after* a period of apparent success, which is
+  the hardest kind of failure to attribute correctly.
+
+## EL-078 — Supabase's direct database host is IPv6-only, and reads as a typo
+
+- **Date:** 2026-08-30
+- **Status:** Resolved
+- **Area:** Cloud pipeline database / deployment configuration
+- **Observation:** The E-Book Studio cloud page failed on its first real
+  connection attempt with `The pipeline could not be reached: failed to
+  resolve host 'db.<project ref>.supabase.co': [Errno 8] nodename nor
+  servname provided, or not known`. The project ref in the message was
+  correct — it matched `SUPABASE_URL`, and the project's REST API answered
+  `401` rather than a DNS error — so the message pointed at the one thing
+  that was not wrong.
+- **Cause:** `MDCS_DATABASE_URL` held Supabase's *direct* connection string,
+  `postgresql://postgres:…@db.<ref>.supabase.co:5432/postgres`. That host
+  publishes an `AAAA` record and no `A` record unless the project buys the
+  IPv4 add-on. The machine had no global IPv6 address, so `getaddrinfo`
+  returned no usable family at all and Python surfaced it as a name
+  resolution failure rather than a routing one. `.env.example` had invited
+  the mistake: it said to use "the pooler for an application, the direct
+  connection for a worker fan-out", contradicting `docs/DEPLOYMENT.md`, which
+  says to use the transaction pooler for both.
+- **Correction:** `MDCS_DATABASE_URL` now points at the transaction pooler,
+  `postgresql://postgres.<ref>:…@aws-1-eu-west-1.pooler.supabase.com:6543/postgres`.
+  Verified live: the pooler accepted the connection, `mdcs_books` and
+  `mdcs_pages` were already present, and `db.list_books()` returned `0`
+  books through the app's own code path. `.env.example` and
+  `docs/DEPLOYMENT.md` were corrected so the next setup is told the same
+  thing twice instead of two different things.
+- **Lesson:** Two lessons, and the second is the reusable one. First,
+  a DNS-shaped error is not evidence of a wrong name; a host with only an
+  `AAAA` record on an IPv4-only network fails identically to a host that does
+  not exist. Separate the two before editing the name — resolve `A` and
+  `AAAA` separately, and check whether the service answers on another
+  hostname. Second, the pooler host cannot be derived from the project ref:
+  its region and generation number (`aws-1-eu-west-1`, not `aws-0-`) are
+  assigned, and its user is `postgres.<ref>`, not `postgres`. It has to be
+  copied from the dashboard, so any documentation that describes it in prose
+  rather than telling the reader where to copy it from will be guessed at.
+  When two setup documents disagree about a value the owner must paste, the
+  disagreement is the defect, whichever one is right.
+- **Follow-up (2026-08-30, same day):** the identical error reappeared after
+  the fix, from a `.env` that was already correct. Two Streamlit servers were
+  running — port 8501 started the previous night, port 8502 started eight
+  minutes before the file was rewritten — and `load_project_environment` calls
+  `load_dotenv(override=False)` once at import. A Streamlit rerun re-executes
+  the script but not the interpreter, so `os.environ` keeps the value the
+  process started with for its whole life, and the app goes on dialling a host
+  that is no longer written down anywhere. Restarting the server resolved it;
+  verified with `env -i` so nothing was inherited. **Lesson:** editing `.env`
+  changes nothing about a process already running, and the resulting error
+  names the *old* value, which makes a corrected file look uncorrected — the
+  most confusing possible symptom, because the evidence on disk contradicts
+  the evidence on screen. Before re-diagnosing a config error, compare the
+  file's mtime against the server's start time; if the process is older, the
+  only finding is that it needs a restart. Check for more than one server, too:
+  a stale instance on another port serves a stale environment indefinitely.
+
+## EL-079 — The error named a value the configuration file no longer held
+
+- **Date:** 2026-08-30
+- **Status:** Resolved
+- **Area:** Configuration / operator experience
+- **Observation:** During the first live setup, the application reported
+  `failed to resolve host 'db.<ref>.supabase.co'`. The `.env` file on disk
+  contained no such host — it held the correct pooler string, verified by
+  parsing it. Roughly ten minutes went into looking at a file that was
+  already right.
+- **Cause:** Two things compounding. `mdcs.config.load_project_environment`
+  loads the file once at process start with `override=False`, so a running
+  Streamlit process keeps the values it began with — an edit to `.env` is
+  invisible to it, and a Streamlit *rerun* is not a restart. And the raw
+  driver error names a host without saying which of the several connection
+  strings Supabase offers that host belongs to, so it reads as a network
+  problem rather than as a stale process holding a superseded setting.
+- **Correction:** `mdcs/cloud/db.py` now diagnoses a connection failure
+  before raising it: it recognises the direct-connection host, an unreplaced
+  `[YOUR-PASSWORD]` placeholder, and session mode on the pooler, and in every
+  case adds that a host which does not match the configuration means the
+  process is still running with what it started with. Any credential-bearing
+  URL in the driver's own message is redacted first, and a test asserts a
+  password cannot reach the message. `scripts/mdcs_doctor.py` reports the
+  same state from a fresh process, which is what settles the question.
+- **Lesson:** When configuration is read once at startup, an error message is
+  evidence about the *process*, not about the file — and the two diverge
+  exactly when somebody is midway through fixing something. Any error that
+  quotes a configured value should say where that value came from, or at
+  minimum that a restart is what makes the file and the process agree. The
+  general form: a diagnostic that reports state without reporting its
+  vintage sends people to edit something that is already correct.
+
+## EL-080 — A read-only token, reported to the browser as a CORS failure
+
+- **Date:** 2026-08-30
+- **Status:** Resolved
+- **Area:** Cloud storage / diagnosis
+- **Observation:** The first real browser upload failed on all three files.
+  The console said only this, three times: *Access to XMLHttpRequest at
+  'https://<account>.r2.cloudflarestorage.com/mdcs-manuscripts…' from origin
+  'http://localhost:8501' has been blocked by CORS policy: No
+  'Access-Control-Allow-Origin' header is present on the requested resource*,
+  followed by `net::ERR_FAILED`. The uploader showed `failed` with no status
+  code, because `XMLHttpRequest` reports a CORS block through `onerror`,
+  which has no status to show. `scripts/mdcs_doctor.py --check-connections`
+  had reported the bucket green minutes earlier. Everything pointed at the
+  bucket's CORS rule — the failure this repository had already predicted, in
+  writing, as the most likely one.
+- **Cause:** The CORS rule was correct and had been all along. Sending the
+  browser's own preflight from Python — `OPTIONS` on a pre-signed URL, with
+  `Origin: http://localhost:8501` — returned `204` and
+  `access-control-allow-origin: http://localhost:8501`,
+  `access-control-allow-methods: PUT, GET`. The `PUT` itself then returned
+  `403 AccessDenied`, and `PutObject` through boto3 with the same credentials
+  failed identically while `list_objects_v2` succeeded. The R2 API token has
+  Object **Read**, not Object Read & Write. R2 does not attach
+  `Access-Control-Allow-Origin` to its error responses, so a 403 arrives at
+  the browser stripped of the header that makes it legible, and the browser
+  can only describe what it sees: a response it is not allowed to read. The
+  permissions failure was wearing the CORS failure's clothes.
+- **Why the doctor missed it:** `--check-connections` is documented as
+  reads-only and calls `list_objects`, which is precisely the one operation a
+  read-only token performs perfectly. It was answering "can this machine
+  reach the bucket", and it was believed to be answering "can this machine
+  use the bucket". Nothing in its output was false.
+- **Correction:** `scripts/mdcs_doctor.py --check-upload` now tests the thing
+  the uploader actually does: it writes a probe object, reads it back,
+  deletes it, and sends a real CORS preflight for a chosen `--origin`. It
+  reports the write and the CORS rule as two separate lines, so a token
+  problem cannot present as a bucket-rule problem again. On the configuration
+  that produced this entry it prints, correctly, that the token cannot write
+  and that the bucket allows `PUT` from `http://localhost:8501`. The owner
+  then set the token to Object Read & Write and all four lines went green.
+- **A second wrong belief, corrected by a screenshot:** the first version of
+  this entry, of the doctor's own hint, and of `docs/DEPLOYMENT.md` all said
+  an R2 token's permission cannot be changed after creation, so a read-only
+  token means minting a new one and replacing both key variables. That is
+  false. Cloudflare's *Edit Account API Token* screen carries the same
+  four-way permission radio group as the create screen, and editing the
+  permission does not roll the token — the access key ID and secret keep
+  working. The owner had already replaced the token once, needlessly, on that
+  advice. Both documents and the hint now say to edit the token instead.
+- **Restarting is still required.** Editing the permission changes what the
+  credentials are allowed to do, not what they are, so `.env` needs no edit —
+  but a process that already holds a client keeps using it, and the browser
+  keeps failing until Streamlit is restarted (EL-079 again, from the other
+  direction: there the file had changed and the process had not; here nothing
+  local changed at all and the process still had to restart).
+- **Lesson:** A predicted failure is a hypothesis with a head start, and a
+  head start is not evidence. This repository had named the CORS rule as the
+  most likely first failure, the browser's message named CORS, and the two
+  agreeing made a wrong answer feel confirmed twice over. What settled it was
+  reproducing the browser's two requests separately from Python: the
+  preflight passed, the PUT did not. The general form: when a client can only
+  report what it is *permitted* to see, its error names the permission, not
+  the fault — so re-run its individual requests from somewhere that sees the
+  whole response. And a health check earns trust only for the operation it
+  actually performs; a check that reads cannot vouch for a write.
+  The second lesson is narrower and sharper: this entry asserted a platform
+  limitation — "the permission cannot be changed" — that nobody had checked,
+  and it cost the owner a wasted token rotation. A screenshot of the actual
+  screen settled it in seconds. Claims about what a third-party console will
+  not let you do are the easiest kind to state confidently and the cheapest
+  kind to verify; write them down only after looking.
+
+## EL-081 — A limit that came from an encoding, not from a requirement
+
+- **Date:** 2026-08-30
+- **Status:** Resolved
+- **Area:** Cloud upload / browser payload
+- **Observation:** The first upload of a real book was met with *"This panel
+  can take 60 files at a time. Add the first 60, then add the rest the same
+  way."* The books this product exists for run to hundreds of pages, and the
+  700-page book is the one the whole cloud pipeline was built for. The panel
+  was not merely awkward at that size, it refused the entire selection: more
+  files than slots sent **nothing**, so a person who chose a whole book got
+  no upload at all and no partial progress.
+- **Cause:** The pool of pre-signed destinations is inlined into the page as
+  JSON, one complete URL per slot, at roughly 550 bytes each. Sixty was the
+  number where that stayed small, so the payload encoding — not storage, not
+  signing, not any external limit — set the maximum size of a book. Signing
+  is local arithmetic at about 0.12 ms per URL, so the cost that appeared to
+  justify the cap was never the cost that mattered.
+- **Correction:** `objects.compact_upload_pool` factors the pool into what
+  the slots share and what varies. Every URL in one pool is signed for the
+  same bucket, credential and expiry, and differs in exactly two places: the
+  slot's key and the signature. Sending the shared part once takes a slot
+  from ~550 bytes to ~83. The default pool is now 1200 (cap 5000), and the
+  payload for 1200 slots is 98 KB — a third of what 60 uncompacted slots
+  would have cost had they been 622 KB, and smaller in absolute terms than
+  the old encoding at a twentieth of the capacity. Overflow now uploads what
+  there is room for and says what is left, instead of refusing everything.
+- **Two things the change dragged into view.** Which parameters vary is
+  *discovered*, not assumed: `X-Amz-Date` also varies whenever minting a long
+  pool crosses a one-second boundary, which happens by luck rather than by
+  size. The first version of the encoder assumed only the signature varied
+  and silently fell back to the fat form when it did not — a 1500-slot pool
+  worked or did not work depending on when it was run. And the upload URL
+  TTL was one hour, which is shorter than a 1.4 GB book takes on a 2 Mbps
+  connection (93 minutes): the newly-permitted upload would have outlived its
+  own URLs. It is now six hours.
+- **How it is verified:** `compact_upload_pool` reconstructs every URL from
+  its own template and compares it with the original before returning, and
+  returns `None` rather than an approximation if any differs — correct or
+  nothing. Beyond that, `tests/test_cloud_uploader.py` lifts the panel's
+  actual `expand()` source out of the HTML it ships in, runs it under `node`
+  on a Python-built payload, and requires the URLs back byte-for-byte. That
+  test was confirmed to fail when the JavaScript is wrong, and skips where
+  `node` is absent.
+- **Lesson:** A limit expressed to the user as a rule about their work
+  ("60 files at a time") deserves tracing back to what actually imposes it.
+  This one was a property of a wire format nobody had looked at twice, and it
+  had quietly redefined the product's central case — the long book — as the
+  unsupported one. The tell was the mismatch in kind: the constraint was
+  stated in files, the cause was in bytes, and nothing connected them but the
+  assumption that one URL per slot was the only way to send a pool. Also:
+  refusing an oversized request entirely is almost never better than doing
+  the part that fits and saying what is left.
+
+## EL-082 — A frame is not a page, and three formats disagreed about it
+
+- **Date:** 2026-08-31
+- **Status:** Resolved
+- **Area:** Upload intake (`mdcs/intake.py`, `mdcs/cloud/documents.py`)
+- **Observation:** Asked whether a book upload failed because its file was
+  not a PDF, a format matrix was run through `expand_upload` instead of
+  reasoned about. The extension theory was wrong — nothing in the intake or
+  the cloud upload path consults an extension — but the matrix exposed three
+  real defects, none of which anyone had reported:
+  1. A dual-camera phone photograph (an MPO — what Samsung, Fujifilm and
+     several Android cameras write for a single shutter press) has
+     `n_frames == 2`, so one photograph of one page became **two pages**.
+     The second is the other lens. In the cloud pipeline that is a paid read
+     of a duplicate, and a sheet in the book that was never in the book.
+  2. An animated GIF or WEBP, and a Photoshop file, split the same way — by
+     motion frames and by layers respectively.
+  3. A camera raw file (CR2, NEF, ARW, DNG) was refused outright with
+     "export it as an ordinary photo", although every one of them carries a
+     full-size JPEG of the same picture inside it.
+  A fourth was a product decision rather than a bug: a Word file, EPUB or
+  zip of page photographs — which is how people who do not use PDF actually
+  send a book — was refused with "unzip it and upload the page images
+  inside", making the person do by hand what the code could do exactly.
+- **Evidence:** A 26-format probe through `expand_upload` and
+  `count_pages`. Before: `MPO-real → pages=2`, `GIF-animated → pages=2`,
+  `CR2-shaped → REFUSED`, `word.docx → REFUSED`. After:
+  `MPO → 1`, `GIF-animated → 1`, multi-page TIFF still `→ 4`,
+  `CR2-shaped → 1`, `word.docx → 2`. Both pipelines agree on every count;
+  `tests/test_cloud_documents.py::ArchiveAgreementTests` holds that.
+- **Learning:** `n_frames` answers "how many images are in this file", which
+  is not the question the pipeline is asking. The question is "how many
+  sheets of paper are in this file", and only a document scanner's formats
+  (TIFF, DCX) answer it the same way. Frame-splitting is now allowed for
+  those two and nothing else. The general shape: a library's count and the
+  product's count can have the same type and different meanings, and the
+  cost of confusing them is paid silently, in the middle of somebody's book.
+- **A second lesson about diagnosis.** "The extension was wrong" was
+  checkable in three greps (`source_key` writes no extension, the picker has
+  no `accept`, `looks_like_pdf` reads bytes). Running the format matrix cost
+  little more and found four things the theory would never have reached.
+  When the question is "does this input class work", enumerate the class.
+- **Prevention / next check:** `page_frames` is the single shared rule and
+  both readers call it; `member_holds_pages` is the single shared archive
+  rule and both readers call it. `tests/test_intake.py::FrameMeaningTests`
+  fails if a frame is ever treated as a sheet again. Still unhandled by
+  choice, each with an accurate message rather than a silent failure: SVG
+  (a drawing in text form, no rasteriser installed), video, and a raw file
+  with no embedded preview.
+
+## EL-083 — A finished polling fragment still looks like unfinished work
+
+- **Date:** 2026-08-31
+- **Status:** Resolved
+- **Area:** Cloud progress / Streamlit fragments
+- **Observation:** The `LORD` run showed 3/3 pages read, zero running and zero
+  failed, yet Streamlit kept displaying activity and the page kept refreshing
+  every three seconds. Browser-console errors pointed at extensions and iframe
+  permission warnings, but none described the database or reading path; the
+  successful terminal counts were the decisive evidence.
+- **Cause:** `render_book_dashboard` was always decorated with
+  `st.fragment(run_every=3.0)`. `run_every` belongs to the fragment definition,
+  not to the book state, so reaching `complete` changed the text inside the
+  panel but never removed its timer.
+- **Correction:** The dashboard reads the current book before defining the
+  fragment and uses `run_every=None` for `complete`, `failed`, or missing
+  books. If an active poll advances the book across that boundary, it makes
+  one app-scoped rerun; the new definition is static. Finished download
+  controls are also above the page preview, so a long viewer cannot hide the
+  action that completion unlocks.
+- **Verification / lesson:**
+  `tests/test_cloud_progress.py::DashboardTests::test_a_finished_book_renders_as_a_static_fragment`
+  records the actual interval passed to Streamlit and requires `None`.
+  Extension console noise is not evidence of an application loop; read the
+  product state first, then find the code that schedules its next run.
+
+## EL-084 — The first title block is not necessarily the book title
+
+- **Date:** 2026-08-31
+- **Status:** Resolved
+- **Area:** Complete-book assembly / publication metadata
+- **Observation:** Both live `LORD` files opened correctly, but their document
+  title was `GYANDOH AND GRIFFITHS’`. The photographed book prints the full
+  title `GYANDOH & GRIFFITHS’ SOURCEBOOK OF THE CONSTITUTIONAL LAW OF GHANA`.
+  Page 2 had been accurately represented as several ordered `title` blocks;
+  the assembly code retained only the first.
+- **Cause:** `_detect_book_title` assumed one title block contained the whole
+  title. That held for synthetic fixtures and failed on an ordinary multi-line
+  title page. The preceding front-cover reading already carried the complete
+  title in one block but was excluded from title inference.
+- **Correction:** Title inference considers printed chapter/title candidates
+  from both the detected title page and front cover and selects the most
+  complete candidate. The user-entered title still overrides detection. This
+  is deliberately narrower than guessing how to join arbitrary lines such as
+  edition, volume, editor, citation, and publisher metadata.
+- **Verification / lesson:** A regression fixture reproduces the real cover,
+  split title page, and edition line. The live book was rebuilt after the fix:
+  Word and PDF both validated and used the full printed title. Synthetic
+  exporter success proves file mechanics, not the correctness of publication
+  metadata; always inspect at least the title and page count from a real book.
+
+## EL-085 — A structurally valid export can still look unlike a book
+
+- **Date:** 2026-08-31
+- **Status:** Resolved
+- **Area:** Complete-book typography / front matter
+- **Observation:** The real `LORD` Word and PDF files were valid and carried
+  the right text, but a rendered-page inspection exposed two publication
+  defects that byte, XML and reopen tests could not see. Every title-page
+  line—title, edition, volume, editor, citation and publisher—had the same
+  chapter-heading weight. The copyright leaf carried the book title as a
+  running head and an invented page 1. PDF bookmarks also treated title-page
+  metadata as chapters.
+- **Cause:** Structured `page_header` blocks with role `title` had been mapped
+  mechanically to `CHAPTER`, and furniture knew about covers, title pages,
+  contents and blanks but not photographed copyright/publication leaves. The
+  renderer was internally consistent with a classification that was too
+  coarse for book design.
+- **Correction:** Both exporters share a restrained title-page hierarchy:
+  primary title, edition/volume, credit and imprint. Title-page lines no
+  longer create chapter outline entries. Early unnumbered publication leaves
+  are detected from copyright/rights/ISBN/publisher/typesetter evidence and
+  rendered as bare front matter; reviewers can also set that page kind
+  manually. The cloud completion screen separately reports unclear spans so
+  “book-ready layout” cannot be mistaken for “every word verified.”
+- **Verification / lesson:** Four regression tests cover automatic and manual
+  publication-page classification, furniture mode, Word font hierarchy and
+  PDF outline contents. The real three-page PDF was rendered again and its
+  cover, title page and copyright page inspected visually. Document validity
+  is necessary but cannot prove publication design: render representative
+  pages, and keep layout readiness separate from transcription certainty.
+
+## EL-086 — A review-block count is not an unclear-word count
+
+- **Date:** 2026-08-31
+- **Status:** Resolved
+- **Area:** Cloud completion quality wording
+- **Observation:** The first completion warning described
+  `sum(unclear_count)` as a number of “unclear places.” On the live `LORD`
+  copyright page, one stored count can cover a block containing more than one
+  uncertainty marker, so that wording understated the visible gaps.
+- **Cause:** `tasks.process_page` stores the number of layout blocks whose
+  `needs_review` flag is true. The column's old name sounds more granular than
+  its actual producer, and the UI inherited that implication without tracing
+  how the value was calculated.
+- **Correction / lesson:** The aggregate and UI now call the value
+  `review_blocks` and “text sections for review”; the count of affected pages
+  is reported separately. A metric must be named for the unit its producer
+  counts, not the unit a downstream screen wishes it counted.
+
+## EL-087 — A database socket wait can look like an app loading loop
+
+- **Date:** 2026-08-31
+- **Status:** Mitigated; external cause unconfirmed
+- **Area:** Cloud progress / Supabase transaction pooler
+- **Observation:** During the final live check, `list_books()` returned the
+  real `LORD` row, then `book_progress()` opened a fresh connection and waited
+  beyond a 12-second diagnostic alarm. The local Streamlit health endpoint
+  still returned `ok`. With no driver connection timeout, the same condition
+  can hold a page request indefinitely and present as Streamlit “still
+  loading.”
+- **Cause:** The precise external cause was not established; evidence only
+  proves that a fresh psycopg connection to the configured transaction pooler
+  did not complete during that interval. It must not be relabelled as a CORS,
+  formatter, or authentication problem without further evidence.
+- **Correction:** `_connect` now passes a ten-second `connect_timeout`. The
+  cloud shell, progress viewer and finished-file panel catch the resulting
+  database error and show a retryable **book library did not answer** message
+  instead of a redacted exception or unbounded spinner. Tests pin both the
+  driver setting and the page-level recovery behavior.
+- **Lesson:** Application health and dependency health are different facts.
+  Bound every external connection wait, surface which dependency did not
+  answer, and do not let a healthy web process turn a dead socket into an
+  endless product state.
+
+## EL-090 — A freshly signed URL is a fresh download
+
+> Renumbered from EL-086 on 2026-08-31. Two entries were written with that
+> number on the same day by different sessions; this is the later of the two.
+> Nothing about the entry itself changed.
+
+- **Date:** 2026-08-31
+- **Status:** Resolved
+- **Area:** Cloud pipeline / live page viewer
+- **Observation:** Choosing a page in the live viewer took seconds to show
+  anything, and a page already on screen visibly reloaded while the book was
+  being read.
+- **Cause:** `render_page_preview` called `objects.presigned_download` on every
+  render, and the panel re-renders every three seconds. Signing is local and
+  cheap, so it looked free — but the signature is part of the URL, so each
+  render handed the browser a *different* address for the same photograph.
+  The browser cache never applied and Streamlit replaced the image element
+  each time. Every click also waited on a full `ingest.advance_book` pass,
+  because the pipeline's clock was tied to the render rather than to the poll.
+- **Correction:** One signed URL per image key is held in session state and
+  re-used for half the signature's life, so the address is stable and the
+  browser keeps the picture; the pages either side of the one on screen are
+  fetched at zero size so an arrow lands on an image already in hand. The
+  book is advanced at most once per poll interval, never on a click. The
+  page list became two arrows whose move is made in the click's callback, so
+  a step costs the one rerun the click already caused.
+- **Verification / lesson:** `tests/test_cloud_progress.py` asserts the same
+  key is signed once across two renders, that different keys differ, and that
+  the arrows step and stop at the ends; 734 tests green. Cheapness in the
+  server is not cheapness in the browser: a value that identifies a cached
+  resource must be stable, or the cache does not exist.
+
+## EL-088 — An inferred folio must not look printed
+
+- **Date:** 2026-08-31
+- **Status:** Resolved
+- **Area:** Complete-book numbering / finished Word and PDF
+- **Observation:** The assembly already distinguished a printed page number
+  from one estimated between neighbouring numbered sheets, and the studio
+  warned about the estimate. The finished files nevertheless printed both in
+  exactly the same way. Once detached from the studio, page `11` looked like
+  direct evidence from the original even when the original folio was
+  unreadable.
+- **Cause:** `display_number` served two different jobs: the numeric value used
+  by ordering and review controls, and the publication label shown to a
+  reader. The exporter used that internal value without carrying its
+  `number_source` provenance into page furniture or contents.
+- **Correction:** The internal number stays unchanged, while `folio_label`
+  marks an estimate as `11?`. `folio_note` says the original page number is
+  unclear and records whether sequence alone supplied the position or a
+  sentence continuing across the page break independently confirmed it. Word
+  and PDF use both values, and generated contents use the marked label.
+- **Verification / lesson:** A three-sheet regression has printed anchors 10
+  and 12, no readable folio on the middle sheet, and a sentence running from
+  sheet 10 onto it. The draft records estimated 11 plus continuity evidence;
+  both exported formats contain `11?` and the continuing-sentence note.
+  Continuity can strengthen page placement, but it must not silently convert
+  an inference into a printed fact or reorder source sheets by itself.
+
+## EL-089 — Review photographs and a finished e-book are different outputs
+
+- **Date:** 2026-08-31
+- **Status:** Resolved
+- **Area:** Complete-book export / cloud download
+- **Observation:** Finished Word/PDF downloads could include cover photographs
+  even when the per-page image option was off, and both local and cloud screens
+  exposed ways to append source photographs. That produced proof copies rather
+  than the clean, ready-to-read e-book the owner asked to download.
+- **Cause:** Covers were treated as photographs unconditionally, while body
+  images were controlled separately. The same exporter API was serving both a
+  review-proof use case and the product's finished-edition use case without an
+  explicit boundary.
+- **Correction:** Both product screens now produce clean typeset files only and
+  invalidate older prepared session files from the photo-bearing edition.
+  Cloud export does not download image objects by default. Exporters gate
+  covers as well as body images; readable cover wording is typeset, and an
+  artwork-only front cover uses the detected title and author rather than
+  becoming blank. Source photographs remain in the studio as review evidence.
+  An explicit programmatic image mode remains separate for internal proofs.
+- **Verification / lesson:** Tests require no Word media parts, no PDF page
+  images, no object-store image downloads from the finished cloud path, and a
+  visible title on an artwork-only cover. The focused suite passed 88 tests;
+  the canonical command `.venv/bin/python -m pytest tests -q` passed 737 tests
+  plus 24 subtests. A finished publication and its evidence bundle should not
+  be the same artifact merely because both can be built from the same pages.
+
+## EL-091 — An interrupted session leaves no account of its own work
+
+> Written as EL-090 and renumbered minutes later: a concurrent session had
+> already claimed that number. Two assistants appending to the same ledger can
+> pick the same next identifier; check the tail again immediately before
+> writing.
+
+- **Date:** 2026-08-31
+- **Status:** Mitigated
+- **Area:** Continuity between Claude, Codex, and future context windows
+- **Observation:** The handoff records describe the system and its failures but
+  not the sequence of work. When a session ends early — a dropped connection, a
+  closed window, a context window that filled — whatever it had done since the
+  last document update existed only in chat. The working tree today shows the
+  shape of this: fifteen modified files and fifteen untracked ones, correct and
+  described in `BUILD_STATUS.md`, but with no record of which session produced
+  which part or what was in flight when it stopped.
+- **Evidence:** `git status --porcelain` against `4599786`; `BUILD_STATUS.md`
+  documents the cloud pipeline's state without attributing any of it to a
+  session, and the owner reported losing work context across disconnects.
+- **Cause:** Both existing records are written at the *end* of a task. An
+  interruption is precisely the case where that end never arrives, so the
+  interrupted work is the work least likely to be written down.
+- **Correction:** `docs/SESSION_LOG.md` plus `scripts/mdcs_session_log.py`. The
+  log is read at the start of a session (`brief`, run automatically for Claude
+  by a `SessionStart` hook) and written at the end of one — and, crucially,
+  again *on resuming after a break, before the new request is started*, so the
+  interrupted session's work is recorded by the session that follows it rather
+  than by the one that was cut off. `brief` also compares the newest entry's
+  commit against `HEAD` and names commits that arrived after it, which surfaces
+  work that was done but never logged.
+- **Verification / lesson:** `python3 scripts/mdcs_session_log.py brief`,
+  `facts` and `append` all run; the canonical suite passed 737 tests plus 24
+  subtests afterwards. The lesson is that a record written only at the end of a
+  task cannot describe a task that was interrupted; recovery has to be the
+  responsibility of the next session, and it has to happen before that session
+  starts anything new.
+
+## EL-092 — Deployed to Modal, and still running everything locally
+
+> Renumbered from EL-091 on 2026-08-31, minutes after it was written: another
+> session appended its own EL-091 while this one was being composed. Second
+> occurrence of the same collision today — see the note under EL-090.
+
+- **Date:** 2026-08-31
+- **Status:** Resolved
+- **Area:** Cloud pipeline / environment
+- **Observation:** The Modal app deployed successfully, the secret was
+  created, and the pipeline went on doing every page on the owner's machine.
+  Nothing reported a problem, because from the pipeline's point of view
+  nothing was wrong: it had simply never been told Modal existed.
+- **Cause:** Two independent gaps, each silent. `MDCS_MODAL_APP` was still
+  blank, and `ingest.modal_configured()` requires it. And `modal` was
+  installed under the pyenv interpreter that ran `modal deploy`, not in
+  `.venv` — the application imports `modal` from `.venv`, so even with the
+  variable set the import would have failed and the function would have
+  returned False. `modal_configured()` returning False is not an error
+  condition; it is the documented signal to use the detached local process,
+  so both faults expressed themselves as "it works, slowly".
+- **Correction:** `modal` installed into `.venv` via `requirements-cloud.txt`,
+  `MDCS_MODAL_APP=mdcs` set, and a remote call made to prove the path — the
+  first one, since `modal secret list` showed the secret had never been used.
+  `scripts/mdcs_doctor.py` already lists `MDCS_MODAL_APP` under *Parallel
+  workers*, which is where this would have been visible.
+- **Lesson:** A capability that degrades gracefully cannot report its own
+  absence, so "deployed" and "in use" are separate facts and have to be
+  checked separately. Two questions settle it: does the *application's*
+  interpreter import the client, and has the remote side any record of ever
+  being called? `modal secret list` showing **Last used at: –** was the
+  decisive evidence here and cost nothing to look at.

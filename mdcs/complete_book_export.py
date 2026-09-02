@@ -2,9 +2,10 @@
 
 The Word and PDF exports follow the render plan the engine builds
 (:func:`mdcs.complete_book.build_render_plan`), which sequences the e-book
-the way books are made: the front cover photograph first, then every
-photographed sheet in order — title page, blank leaves, contents, body —
-and the back cover last.
+the way books are made: a clean typeset cover first, then every source sheet
+in order — title page, blank leaves, contents, body — and the back cover
+last. Source photographs remain review evidence and are not part of the
+finished edition.
 
 Both files follow the conventions professional book interiors follow
 (Chicago Manual of Style structure; trade-press layout practice):
@@ -161,6 +162,46 @@ def _edition_notice_lines(draft: BookDraft) -> list[str]:
 #: Superscript digits come first because that is what the reader carries.
 _FOOTNOTE_MARKS = "¹²³⁴⁵⁶⁷⁸⁹⁰*†‡§¶"
 
+_TITLE_PAGE_EDITION = re.compile(
+    r"^(?:(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|"
+    r"tenth|\d+(?:st|nd|rd|th))\s+edition\b|(?:volume|vol\.?|part)\b)",
+    re.IGNORECASE,
+)
+_TITLE_PAGE_CREDIT = re.compile(
+    r"^(?:edited|translated|compiled|revised)\s+by\b|^by\b",
+    re.IGNORECASE,
+)
+_TITLE_PAGE_IMPRINT = re.compile(
+    r"^(?:this book may be cited|published by|printed by|isbn\b|copyright\b)"
+    r"|\b(?:ltd\.?|limited|press|publishers?)\b.*\b(?:19|20)\d{2}\b",
+    re.IGNORECASE,
+)
+
+
+def _title_page_line_roles(items: list) -> list[str]:
+    """Give a photographed title page a restrained typographic hierarchy."""
+    roles: list[str] = []
+    metadata_started = False
+    for item in items:
+        text = " ".join(item.text.split())
+        if _TITLE_PAGE_EDITION.search(text):
+            role = "edition"
+            metadata_started = True
+        elif _TITLE_PAGE_CREDIT.search(text):
+            role = "credit"
+            metadata_started = True
+        elif _TITLE_PAGE_IMPRINT.search(text):
+            role = "imprint"
+            metadata_started = True
+        elif metadata_started:
+            role = "imprint"
+        elif item.kind in (CHAPTER, SECTION):
+            role = "title"
+        else:
+            role = "credit"
+        roles.append(role)
+    return roles
+
 
 def _split_footnote_marker(footnote: str) -> tuple[str, str]:
     """Separate a note's printed marker from the note itself.
@@ -203,6 +244,8 @@ def _draft_characters(draft: BookDraft) -> set[str]:
     for entry in draft.entries:
         pieces.append(entry.name)
         pieces.append(entry.display_number)
+        pieces.append(entry.folio_label)
+        pieces.append(entry.folio_note)
         pieces.extend(item.text for item in entry.items)
         pieces.extend(entry.footnotes)
     for toc_entry in draft.toc:
@@ -223,6 +266,7 @@ class _Furniture:
 
     mode: str = _MODE_NORMAL
     folio: str = ""
+    folio_note: str = ""
     chapter: str = ""  # the chapter a recto running head shows
     vertical: str = "top"  # "top" | "center" | "bottom"
 
@@ -262,11 +306,15 @@ def _furniture_plan(
         if entry.is_title_page:
             furniture.append(_Furniture(_MODE_DISPLAY, vertical="center"))
             continue
+        if entry.is_copyright_page:
+            furniture.append(_Furniture(_MODE_DISPLAY))
+            continue
         if opener or entry.is_toc_page or not entry.display_number:
             furniture.append(
                 _Furniture(
                     _MODE_OPENER,
-                    folio=entry.display_number,
+                    folio=entry.folio_label,
+                    folio_note=entry.folio_note,
                     chapter=current_chapter,
                 )
             )
@@ -274,7 +322,8 @@ def _furniture_plan(
         furniture.append(
             _Furniture(
                 _MODE_NORMAL,
-                folio=entry.display_number,
+                folio=entry.folio_label,
+                folio_note=entry.folio_note,
                 chapter=current_chapter,
             )
         )
@@ -417,7 +466,13 @@ def complete_book_docx_bytes(
             v_align.set(qn("w:val"), value)
             sect_pr.append(v_align)
 
-    def write_strip(container, text: str, *, small_caps: bool = False):
+    def write_strip(
+        container,
+        text: str,
+        *,
+        small_caps: bool = False,
+        note: str = "",
+    ):
         paragraph = container.paragraphs[0]
         paragraph.text = ""
         paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -429,6 +484,13 @@ def complete_book_docx_bytes(
             run.font.size = Pt(8 if small_caps else 9)
             run.font.color.rgb = muted
             run.font.small_caps = small_caps
+        if note:
+            paragraph.add_run().add_break()
+            note_run = paragraph.add_run(note)
+            note_run.font.name = _SANS_FONT_NAME
+            note_run.font.size = Pt(7)
+            note_run.font.italic = True
+            note_run.font.color.rgb = muted
 
     book_head = " ".join(draft.title.split())
 
@@ -449,18 +511,18 @@ def complete_book_docx_bytes(
         else:  # display and blank pages stay completely bare
             odd_head = even_head = ""
             folio = ""
-        for strip, text, caps in (
-            (section.header, odd_head, True),
-            (section.even_page_header, even_head, True),
-            (section.footer, folio, False),
-            (section.even_page_footer, folio, False),
+        for strip, text, caps, note in (
+            (section.header, odd_head, True, ""),
+            (section.even_page_header, even_head, True, ""),
+            (section.footer, folio, False, spec.folio_note),
+            (section.even_page_footer, folio, False, spec.folio_note),
         ):
             # A freshly added section clones the previous one's strips;
             # relink and unlink so this page gets strips of its own
             # instead of overwriting the shared ones.
             strip.is_linked_to_previous = True
             strip.is_linked_to_previous = False
-            write_strip(strip, text, small_caps=caps)
+            write_strip(strip, text, small_caps=caps, note=note)
 
     def styled_heading(text: str, level: int, *, center: bool = False):
         heading = document.add_heading(text, level=level)
@@ -499,6 +561,7 @@ def complete_book_docx_bytes(
         *,
         size: float,
         bold: bool = False,
+        italic: bool = False,
         color=None,
         space_before: float = 0,
     ):
@@ -510,6 +573,7 @@ def complete_book_docx_bytes(
         run.font.name = serif_name
         run.font.size = Pt(size)
         run.font.bold = bold
+        run.font.italic = italic
         run.font.color.rgb = color if color is not None else ink
         return paragraph
 
@@ -561,14 +625,14 @@ def complete_book_docx_bytes(
     def render_page(entry: BookPageEntry) -> None:
         # A photographed title page keeps its own wording, centred the way
         # title pages are set.
-        center = entry.is_title_page
+        center = entry.is_title_page or entry.is_cover
         # The paragraph that opens a page (often a continuation) or
         # follows a heading starts flush, the way books set openings.
         flush_next = True
         opens_with_chapter = bool(
             entry.items and entry.items[0].kind == CHAPTER
         )
-        if opens_with_chapter:
+        if opens_with_chapter and not center:
             # A chapter opening takes a drop of white space before the
             # title, the way printed chapters open partway down the page.
             drop = document.add_paragraph()
@@ -579,7 +643,26 @@ def complete_book_docx_bytes(
             run = placeholder.add_run(_unread_placeholder(entry))
             run.font.italic = True
             run.font.color.rgb = muted
-        for item in entry.items:
+        title_roles = _title_page_line_roles(entry.items) if center else []
+        for item_index, item in enumerate(entry.items):
+            if center:
+                role = title_roles[item_index]
+                if role == "title":
+                    centered_line(
+                        item.text,
+                        size=19,
+                        bold=True,
+                        space_before=8 if item_index else 0,
+                    )
+                elif role == "edition":
+                    centered_line(
+                        item.text, size=12.5, bold=True, space_before=10
+                    )
+                elif role == "credit":
+                    centered_line(item.text, size=11, space_before=9)
+                else:
+                    centered_line(item.text, size=9.5, space_before=7)
+                continue
             if item.kind == CHAPTER:
                 styled_heading(item.text, 1, center=True)
                 flush_next = True
@@ -676,9 +759,21 @@ def complete_book_docx_bytes(
             # chapter falls on a recto however the preceding text reflows.
             start_on_recto(section)
         if page.kind == RENDER_COVER and page.entry is not None:
-            photo = _resolve_image(image_path_for, page.entry.page_id)
+            photo = (
+                _resolve_image(image_path_for, page.entry.page_id)
+                if include_images
+                else None
+            )
             if photo is not None:
                 add_photo(photo, None)
+            elif (
+                not page.entry.items
+                and page.entry.cover_side != "back"
+            ):
+                # Artwork-only covers have no readable wording of their
+                # own. Removing the source photograph must not turn the
+                # finished book's first page into an unexplained blank.
+                render_generated_title()
             else:
                 # No usable photograph: fall back to the cover's own text
                 # so the page is never silently empty.
@@ -829,6 +924,39 @@ def complete_book_pdf_bytes(
         alignment=TA_CENTER,
         textColor=ink,
     )
+    title_page_primary_style = ParagraphStyle(
+        "BookTitlePagePrimary",
+        parent=title_style,
+        fontSize=19,
+        leading=24,
+        spaceBefore=6,
+        spaceAfter=4,
+    )
+    title_page_edition_style = ParagraphStyle(
+        "BookTitlePageEdition",
+        parent=author_style,
+        fontName=bold_font,
+        fontSize=12.5,
+        leading=17,
+        spaceBefore=10,
+        spaceAfter=2,
+    )
+    title_page_credit_style = ParagraphStyle(
+        "BookTitlePageCredit",
+        parent=author_style,
+        fontSize=11,
+        leading=15,
+        spaceBefore=8,
+        spaceAfter=1,
+    )
+    title_page_imprint_style = ParagraphStyle(
+        "BookTitlePageImprint",
+        parent=author_style,
+        fontSize=9.5,
+        leading=13,
+        spaceBefore=6,
+        spaceAfter=0,
+    )
     caption_style = ParagraphStyle(
         "BookCaption",
         fontName=body_font,
@@ -931,7 +1059,12 @@ def complete_book_pdf_bytes(
     # page that overflows keeps its furniture on the continuation, which
     # is exactly what a reader expects.
     book_head = " ".join(draft.title.split())
-    state = {"mode": _MODE_DISPLAY, "folio": "", "chapter": ""}
+    state = {
+        "mode": _MODE_DISPLAY,
+        "folio": "",
+        "folio_note": "",
+        "chapter": "",
+    }
 
     class SetFurniture(Flowable):
         def __init__(self, spec: _Furniture):
@@ -944,6 +1077,7 @@ def complete_book_pdf_bytes(
         def draw(self):
             state["mode"] = self.spec.mode
             state["folio"] = self.spec.folio
+            state["folio_note"] = self.spec.folio_note
             state["chapter"] = self.spec.chapter
 
     class Anchor(Flowable):
@@ -972,11 +1106,17 @@ def complete_book_pdf_bytes(
         canvas.saveState()
         canvas.setFillColor(muted)
         folio = state["folio"]
+        folio_note = state["folio_note"]
         if mode == _MODE_OPENER:
             # A chapter opening carries only a centred drop folio.
             if folio:
                 canvas.setFont(body_font, 9)
                 canvas.drawCentredString(page_width / 2, 0.45 * inch, folio)
+            if folio_note:
+                canvas.setFont(italic_font, 7)
+                canvas.drawCentredString(
+                    page_width / 2, 0.24 * inch, folio_note
+                )
             canvas.restoreState()
             return
         # Normal pages: the running head sits at the top — the book
@@ -1004,6 +1144,11 @@ def complete_book_pdf_bytes(
                 )
             else:
                 canvas.drawString(margin_outer, head_y, folio)
+        if folio_note:
+            canvas.setFont(italic_font, 7)
+            canvas.drawCentredString(
+                page_width / 2, 0.32 * inch, folio_note
+            )
         canvas.restoreState()
 
     def photo_flowable(path: Path) -> PdfImage | None:
@@ -1027,10 +1172,14 @@ def complete_book_pdf_bytes(
 
     def render_page(entry: BookPageEntry) -> list:
         nonlocal outline_ready
-        center = entry.is_title_page
+        center = entry.is_title_page or entry.is_cover
         flowables: list = [Anchor(f"pg-{entry.page_id}")]
         flush_next = True
-        if entry.items and entry.items[0].kind == CHAPTER:
+        if (
+            entry.items
+            and entry.items[0].kind == CHAPTER
+            and not center
+        ):
             # A chapter opening takes a drop of white space before the
             # title, the way printed chapters open partway down the page.
             flowables.append(Spacer(1, 1.1 * inch))
@@ -1040,7 +1189,20 @@ def complete_book_pdf_bytes(
                     escaped(_unread_placeholder(entry)), footnote_style
                 )
             )
-        for item in entry.items:
+        title_roles = _title_page_line_roles(entry.items) if center else []
+        if center:
+            flowables.append(Spacer(1, 0.65 * inch))
+        for item_index, item in enumerate(entry.items):
+            if center:
+                role = title_roles[item_index]
+                style = {
+                    "title": title_page_primary_style,
+                    "edition": title_page_edition_style,
+                    "credit": title_page_credit_style,
+                    "imprint": title_page_imprint_style,
+                }[role]
+                flowables.append(Paragraph(escaped(item.text), style))
+                continue
             if item.kind == CHAPTER:
                 title = " ".join(item.text.split())
                 flowables.append(
@@ -1111,7 +1273,11 @@ def complete_book_pdf_bytes(
     for index, (page, spec) in enumerate(zip(plan, furniture)):
         story.append(SetFurniture(spec))
         if page.kind == RENDER_COVER and page.entry is not None:
-            photo = _resolve_image(image_path_for, page.entry.page_id)
+            photo = (
+                _resolve_image(image_path_for, page.entry.page_id)
+                if include_images
+                else None
+            )
             image = photo_flowable(photo) if photo is not None else None
             if image is not None:
                 side = page.entry.cover_side or "front"
@@ -1119,6 +1285,21 @@ def complete_book_pdf_bytes(
                     Anchor(f"cover-{side}", f"{side.title()} cover")
                 )
                 story.append(image)
+            elif (
+                not page.entry.items
+                and page.entry.cover_side != "back"
+            ):
+                side = page.entry.cover_side or "front"
+                story.append(
+                    Anchor(f"cover-{side}", f"{side.title()} cover")
+                )
+                story.append(Spacer(1, 2.3 * inch))
+                story.append(Paragraph(escaped(draft.title), title_style))
+                if draft.author:
+                    story.append(Spacer(1, 0.25 * inch))
+                    story.append(
+                        Paragraph(escaped(draft.author), author_style)
+                    )
             else:
                 story.extend(render_page(page.entry))
         elif page.kind == RENDER_GENERATED_TITLE:

@@ -22,7 +22,7 @@ from mdcs.complete_book import (
     new_book_name,
 )
 from mdcs.core import PRODUCT_EBOOK, ProjectDataError, ProjectStore
-from mdcs.pages import complete_book_page
+from mdcs.pages import cloud_pipeline, complete_book_page
 from mdcs.session import clear_batch_session, leave_for_home
 
 
@@ -41,23 +41,51 @@ def _brand() -> None:
     )
 
 
-def render(store: ProjectStore) -> None:
-    """Draw the whole E-Book Studio for this run."""
-    _brand()
+#: The two ways this product can take a book in. They are not two
+#: products: the same e-books come out of either. One does the work on this
+#: server, the other sends the files straight to storage and reads the pages
+#: on separate workers.
+_VIEW_STUDIO = "studio"
+_VIEW_CLOUD = "cloud"
+_VIEW_LABELS = {
+    _VIEW_STUDIO: "On this server",
+    _VIEW_CLOUD: "In the cloud",
+}
 
-    if st.sidebar.button(
-        "← MDCS home",
-        key="ebook_leave_for_home",
-        width="stretch",
+
+def _select_view() -> str:
+    """Ask which way of working the person wants, when there is a choice.
+
+    Where the cloud pipeline is not configured there is no choice and no
+    control: the studio is drawn exactly as it always was, and a deployment
+    that never sets a bucket sees nothing new anywhere.
+    """
+    from mdcs.cloud import cloud_pipeline_configured
+
+    if not cloud_pipeline_configured():
+        return _VIEW_STUDIO
+    return st.sidebar.radio(
+        "Where should this book be read?",
+        (_VIEW_STUDIO, _VIEW_CLOUD),
+        format_func=lambda key: _VIEW_LABELS[key],
+        key="ebook_view",
         help=(
-            "Leave the E-Book Studio and go back to the MDCS home page, "
-            "where the two products are listed."
+            "On this server the files are uploaded through the app and the "
+            "pages are read a few at a time. In the cloud they go straight "
+            "to storage and the pages are read many at once, and you can "
+            "close the tab while it happens."
         ),
-    ):
-        leave_for_home()
-        st.rerun()
-    st.sidebar.divider()
+    )
 
+
+def _render_studio_sidebar(store: ProjectStore) -> list[dict]:
+    """Draw the studio's own book list and controls, and return the books.
+
+    Only the studio view has books in the project store. The cloud view's
+    books live in the pipeline database and are listed on its own page,
+    so drawing this list there would offer a person two lists of
+    different books under one heading.
+    """
     # Only this product's batches, ever.
     books = store.batches_for_product(PRODUCT_EBOOK)
     book_ids = {batch["id"] for batch in books}
@@ -176,6 +204,35 @@ def render(store: ProjectStore) -> None:
         else:
             st.sidebar.error(notice["message"], icon="⚠️")
 
+    return books
+
+
+def render(store: ProjectStore) -> None:
+    """Draw the whole E-Book Studio for this run."""
+    _brand()
+
+    if st.sidebar.button(
+        "← MDCS home",
+        key="ebook_leave_for_home",
+        width="stretch",
+        help=(
+            "Leave the E-Book Studio and go back to the MDCS home page, "
+            "where the two products are listed."
+        ),
+    ):
+        leave_for_home()
+        st.rerun()
+    st.sidebar.divider()
+
+    view = _select_view()
+    if view == _VIEW_CLOUD:
+        st.sidebar.divider()
+
+    # The studio's book list belongs to the studio's own storage. The cloud
+    # view lists its own books on its own page, and showing both at once
+    # would be two lists of different books under one heading.
+    books = _render_studio_sidebar(store) if view == _VIEW_STUDIO else []
+
     st.sidebar.divider()
     st.sidebar.toggle(
         "Dark mode",
@@ -186,9 +243,14 @@ def render(store: ProjectStore) -> None:
         ),
     )
     st.sidebar.divider()
-    book_word = "e-book" if len(books) == 1 else "e-books"
-    st.sidebar.caption(f"{len(books)} {book_word} in the studio")
+    if view == _VIEW_STUDIO:
+        book_word = "e-book" if len(books) == 1 else "e-books"
+        st.sidebar.caption(f"{len(books)} {book_word} in the studio")
     render_account_controls()
+
+    if view == _VIEW_CLOUD:
+        cloud_pipeline.render(store)
+        return
 
     try:
         complete_book_page.render(store)

@@ -1,0 +1,150 @@
+# MDCS Session Log
+
+This is the shared working log between Claude and Codex. `BUILD_STATUS.md` says
+what the system *is*; `ERROR_LEARNING.md` says what went *wrong*; this file says
+what *happened*, session by session, in the order it happened. Either assistant
+writes here, and both read it before touching anything.
+
+It exists because chat history is not a handoff. A context window ends, a
+connection drops, the owner switches assistants — and the work already done
+becomes invisible unless it was written down here.
+
+## Read it at the start
+
+    python3 scripts/mdcs_session_log.py brief
+
+That prints the newest entries, the current branch, commit and working-tree
+state, and — if commits landed after the newest entry was written — says so, so
+unlogged work is visible instead of assumed.
+
+A `SessionStart` hook in `.claude/settings.json` runs this automatically for
+Claude, on a fresh start and on every resume. Codex runs the command.
+
+## Write it at the end, and after a break
+
+Append an entry in three situations:
+
+1. **At the end of a session.** Before finishing, read back over the whole
+   session and record what was actually done, what was verified with which
+   command, and what was left open.
+2. **On reconnecting after the internet or the session dropped.** Do this
+   *before* starting the new request. Read back over everything in the context
+   window, compare it against `git status`, `git log`, and the timestamps of
+   changed files, and log what had been done up to the break — including work
+   that was in flight when the connection died. Then start the new work.
+3. **Before handing over** to the other assistant, or before a long task that
+   could be interrupted.
+
+Write it with:
+
+    python3 scripts/mdcs_session_log.py append \
+      --assistant Claude --trigger session-end \
+      --done "what changed, in a sentence" \
+      --verified ".venv/bin/python -m pytest tests -q → 737 passed" \
+      --open "what is unfinished and what comes next" \
+      --records "BUILD_STATUS work-in-flight table, EL-090"
+
+`--done`, `--verified`, `--open` and `--records` repeat. The command stamps the
+entry with the time, branch, commit and working-tree state read from git, so
+those facts are never remembered incorrectly. Add `--dry-run` to see the entry
+without writing it.
+
+## Rules for an entry
+
+- Newest first. Entries are append-only: correct an old one with a new entry
+  that says what changed, never by rewriting history.
+- Say what was done, not what was intended. Unfinished work belongs under
+  **Open / next**, named as unfinished.
+- A verification is a command and its result. "Tests pass" is not a record.
+- Never write a credential value, a manuscript excerpt, or a provider response.
+  A variable name and whether it was present is enough.
+- Keep it short. This is a timeline, not a report — the detail belongs in
+  `BUILD_STATUS.md` and `ERROR_LEARNING.md`, and an entry may point at them.
+
+<!-- entries below, newest first -->
+
+## S-006 — 2026-09-02 03:28 GMT — Codex — session-end
+
+- **Repository:** `main` at `4599786` ("Record post-release auth and handoff audit"), working tree 17 modified, 18 untracked
+- **Done:**
+  - Deployed the mdcs Modal app with inspect_book, process_page, and read_book and created the nine-setting mdcs-secrets worker secret without exposing values.
+  - Ran a disposable one-page synthetic image through ingest.start_reading() and Modal spawn_map; it moved pending -> running -> done, returned 13 words from openai/gpt-5.6-terra, and all temporary R2/Postgres records were deleted.
+  - Corrected BUILD_STATUS so the shared Claude/Codex handoff distinguishes live Modal workers from the still-local Streamlit UI and gates the 700-page pilot on a 20-page close-tab test.
+- **Verified:**
+  - Disposable .venv/bin/python ingest.start_reading() smoke -> dispatch modal; pending -> running -> done; 13 words; approximately 43 seconds including cold start and polling; cleanup complete.
+  - .venv/bin/python -m pytest tests -q -> 737 passed, 5 warnings, 24 subtests passed in 24.12s.
+  - curl --max-time 5 --silent --show-error http://127.0.0.1:8501/_stcore/health -> ok.
+  - .venv/bin/python scripts/mdcs_doctor.py -> page-reading providers, auth, object storage, database, and MDCS_MODAL_APP present; ready to read pages in the cloud.
+  - git diff --check -> clean.
+- **Open / next:**
+  - Run a disposable 20-page close-tab pilot and verify ordering, continuation, Word/PDF output, timing, and provider cost before a 700-page upload.
+  - Deploy the Streamlit web service to Render and configure its Modal identity securely if the whole application, not only its workers, must leave this computer.
+- **Records updated:** Updated docs/BUILD_STATUS.md. No new ERROR_LEARNING entry: the remote smoke exposed no new failure.
+
+## S-005 — 2026-09-02 03:23 GMT — Codex — reconnect
+
+- **Repository:** `main` at `4599786` ("Record post-release auth and handoff audit"), working tree 17 modified, 18 untracked
+- **Done:**
+  - Before the interruption, authenticated Modal under rose-scottman, created the least-privilege mdcs-secrets secret without exposing values, and deployed the mdcs app with inspect_book, process_page, and read_book.
+  - On reconnect, found Claude's S-004 handoff: Claude completed the local MDCS_MODAL_APP/modal-library wiring, ran the first safe remote invocation, and updated BUILD_STATUS/EL-091.
+- **Verified:** modal deploy mdcs/cloud/modal_app.py → app deployed in 37.323s
+- **Open / next:** Confirm the current repository/runtime evidence, then decide whether a safe spawn_map smoke can avoid paid manuscript processing. Render MODAL_TOKEN_ID/MODAL_TOKEN_SECRET remain outside the local Modal-worker deployment.
+- **Records updated:** This reconnect entry only; BUILD_STATUS and ERROR_LEARNING were already updated by Claude in S-004.
+
+## S-004 — 2026-08-31 19:34 GMT — Claude — handoff
+
+- **Repository:** `main` at `4599786` ("Record post-release auth and handoff audit"), working tree 17 modified, 18 untracked
+- **Done:**
+  - Wired the app to the Modal deployment Codex made: installed modal into .venv (it was only under pyenv, so the app could not import it), set MDCS_MODAL_APP=mdcs, and confirmed ingest.modal_configured() is now True.
+  - Verified the calling APIs against modal 1.5.5 before trusting them — Function.from_name, spawn_map(*input_iterators), map(return_exceptions=), spawn, Retries, Secret.from_name all present and matching how mdcs/cloud/ingest.py and modal_app.py use them.
+  - Made the first remote invocation: read_book against the completed book, which returns before any read or write. 8.4 s, correct shape — proves container start, image, secret delivery and Postgres reachability from inside Modal.
+- **Verified:**
+  - .venv/bin/python -m pytest tests -q → 737 passed, 24 subtests, with modal installed and MDCS_MODAL_APP set
+  - modal app list → mdcs deployed; modal secret list → mdcs-secrets, Last used at '-' before the smoke call
+- **Open / next:**
+  - spawn_map is still unexercised. start_reading() now takes the Modal branch, so the next real reading run is its first — that is the thing to watch.
+  - MODAL_TOKEN_ID / MODAL_TOKEN_SECRET on Render are still outstanding; they matter only for the deployed service, not for local runs.
+- **Records updated:** BUILD_STATUS work-in-flight step 4 and a new Modal paragraph, EL-091
+
+## S-003 — 2026-08-31 19:28 GMT — Claude — session-end
+
+- **Repository:** `main` at `4599786` ("Record post-release auth and handoff audit"), working tree 17 modified, 18 untracked
+- **Done:**
+  - Created docs/SESSION_LOG.md, the shared Claude/Codex timeline, with its rules in the file itself.
+  - Added scripts/mdcs_session_log.py: 'brief' prints the newest entries plus git's account of branch, commit and working tree and names commits that landed after the newest entry; 'facts' prints the repository state; 'append' writes a stamped entry. Stdlib only, no network, no credential or manuscript access.
+  - Added a SessionStart hook in .claude/settings.json so the brief loads at every Claude start and resume; Codex runs the command.
+  - Wrote the protocol into AGENTS.md (new 'The session log' section, plus the start and close checklists), CLAUDE.md, and the shared-working section of BUILD_STATUS.md.
+- **Verified:**
+  - .venv/bin/python -m pytest tests -q → 737 passed, 24 subtests passed, 5 warnings, 31.24s
+  - brief, brief --json, facts and append all run; jq validates the hook JSON. The hook itself fires outside this turn and has not been observed firing.
+- **Open / next:**
+  - The hook needs /hooks opened once, or a restart, before Claude Code picks it up — .claude/ held no settings file when this session started.
+  - The pre-existing cloud-pipeline work in the tree is still uncommitted and untouched; see S-001.
+- **Records updated:** New docs/SESSION_LOG.md; EL-091 (written as EL-090, renumbered — S-002's session had claimed that number concurrently); BUILD_STATUS 'Shared working and release rule'
+
+## S-002 — 2026-08-31 19:28 GMT — Claude — session-end
+
+- **Repository:** `main` at `4599786` ("Record post-release auth and handoff audit"), working tree 17 modified, 18 untracked
+- **Done:**
+  - Audited project state after the hand-off: smoke test 1 confirmed complete against live infrastructure (book 'LORD', 3/3 pages read, 0 failed; 6 objects in R2 under one book prefix).
+  - Repaired a duplicate identifier in the error ledger: two distinct entries were written as EL-086 on 2026-08-31 by different sessions, and both were referenced from BUILD_STATUS, so each reference was ambiguous. The later entry (signed-URL reuse) is renumbered EL-090 with a note saying why, and its BUILD_STATUS reference updated. The EL-042 pair is not a duplicate — it is an entry plus its resolution note, which is the prescribed append-only pattern.
+- **Verified:**
+  - .venv/bin/python -m pytest tests -q → 737 passed, 24 subtests
+  - .venv/bin/python scripts/mdcs_doctor.py --check-connections → bucket, database and both tables all answer
+  - grep -o '^## EL-[0-9]*' docs/ERROR_LEARNING.md | sort | uniq -d → EL-042 only (entry + resolution note, expected)
+- **Open / next:**
+  - Step 4 (Modal deploy + mdcs-secrets + MODAL_TOKEN_* on Render) is the next owner task. Smoke test 2's close-the-tab continuation cannot be tested until it is done — without Modal the reading is a detached local process, which does survive a closed tab but does not exercise the fan-out.
+  - Nothing is committed. 30 working-tree entries across the cloud pipeline, the export work, and the docs.
+- **Records updated:** docs/ERROR_LEARNING.md EL-090 (renumbered), docs/BUILD_STATUS.md reference at line 434
+
+## S-001 — 2026-08-31 19:27 GMT — Claude — checkpoint
+
+- **Repository:** `main` at `4599786` ("Record post-release auth and handoff audit"), working tree 17 modified, 18 untracked
+- **Done:**
+  - Founding entry. The work sitting in the working tree predates this log and is reconstructed from the repository's own records, not from an observed session: the cloud pipeline (mdcs/cloud/, mdcs/pages/cloud_pipeline.py, ten cloud test modules, scripts/mdcs_doctor.py, scripts/mdcs_inspect_upload.py) plus uncommitted changes to intake, the complete-book export, render.yaml and the three docs.
+  - Per docs/BUILD_STATUS.md, smoke test 1 ran end to end on 2026-08-31: browser upload, R2 storage, local reader, Postgres results and Word/PDF export, 3/3 pages read.
+- **Verified:** Not verified in this session; the statements above are quoted from docs/BUILD_STATUS.md and git, and carry that file's dates.
+- **Open / next:**
+  - Steps 4-7 of the BUILD_STATUS work-in-flight table: modal deploy and the Render secrets (owner), then smoke tests 2 and 3.
+  - Everything above is uncommitted. Nothing here stages, commits or pushes it.
+- **Records updated:** docs/BUILD_STATUS.md work-in-flight table; EL-078 to EL-089

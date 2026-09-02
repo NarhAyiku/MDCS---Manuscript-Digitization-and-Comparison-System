@@ -1,0 +1,491 @@
+"""Watching a book being read, live, from any browser.
+
+The local pipeline's progress is a log file and a page count read back out
+of a JSON manifest on one machine's disk. This one is a query, which means
+the person waiting for the book does not have to be at the machine doing the
+work — or even the person who started it.
+
+Two things are drawn, and the second is the point.
+
+**The count.** ``X / total`` with a bar, plus how many pages are being read
+right now and how many could not be read. It comes from one aggregate query
+per poll rather than from fetching the rows and counting them here, because
+a thousand-page book polled every three seconds would otherwise be the most
+expensive thing in the pipeline.
+
+**The pages themselves, as they land.** Not at the end — as each page's row
+appears. The photograph on the left, what the model read on the right, so
+the first page of a long run can be checked against its original while the
+seven hundredth is still being read. If the reading is wrong, that is worth
+knowing four minutes in rather than forty.
+
+Moving between those pages is two arrows, not a list to open and search: one
+click, one draw, the page beside the one being looked at. What makes that
+click feel like a page turn rather than a load is that each image keeps its
+signed URL for half the signature's life. A URL re-signed on every render is
+a different URL every three seconds, which throws away the browser's copy of
+the photograph and downloads the whole thing again; a steady one is served
+from the browser, and the neighbouring pages are fetched before they are
+asked for.
+
+Only the polling fragment reruns, so the surrounding page — its controls,
+its uploader, anything the person has typed — is left alone while the count
+climbs.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Callable, Mapping, Sequence
+
+import streamlit as st
+
+from mdcs.cloud import db, ingest, objects
+
+#: How often the live panel asks the database what has changed. Fast enough
+#: that a page appears while a person is still looking at the previous one,
+#: slow enough that a book being watched by several people is a handful of
+#: cheap queries a second rather than a load problem of its own.
+DEFAULT_POLL_SECONDS = 3.0
+
+#: How many finished pages the strip under the viewer offers. The full book
+#: is not listed: a seven-hundred-entry control is not a control.
+RECENT_PAGE_LIMIT = 24
+
+#: How long a minted image URL is handed out again before a fresh one is
+#: signed. A URL re-signed on every render is a *different* URL every three
+#: seconds, so the browser throws its copy of the photograph away and
+#: downloads the whole thing again — which is why a page used to take so
+#: long to appear. Holding the URL steady lets the browser keep the image,
+#: and lets Streamlit leave the <img> element alone across a poll.
+_URL_REUSE_FRACTION = 0.5
+_URL_REUSE_FLOOR_SECONDS = 30.0
+
+#: Read at import from the real store, so the term is right even where the
+#: store itself is stood in for.
+_DEFAULT_URL_TTL_SECONDS = objects.DEFAULT_DOWNLOAD_TTL_SECONDS
+
+#: Session keys for the two things the viewer remembers between reruns.
+_URL_CACHE_KEY = "_cloud_image_urls"
+_LAST_ADVANCE_KEY = "_cloud_last_advance"
+
+#: The most minted URLs kept per session before the oldest are dropped.
+_URL_CACHE_LIMIT = 64
+
+# A terminal book is a snapshot, not a live feed. Leaving the fragment on a
+# three-second timer after it reaches either state keeps Streamlit's running
+# indicator alive forever and also reruns controls placed around the viewer.
+_TERMINAL_BOOK_STATUSES = frozenset({"complete", "failed"})
+
+_STATUS_WORDS = {
+    "awaiting_upload": "Waiting for the files to arrive in storage",
+    "inspecting": "Working out how many pages this book has",
+    "ready": "Ready to read",
+    "reading": "Reading the pages",
+    "complete": "Finished",
+    "failed": "Stopped",
+}
+
+
+def status_line(book: Mapping[str, Any], progress: db.BookProgress) -> str:
+    """One sentence saying where this book has got to.
+
+    Written for the person who owns the book, not for the pipeline: it never
+    names a table, a worker, or a status value, and when something has gone
+    wrong it says what to do rather than what happened.
+    """
+    status = str(book.get("status") or "")
+    if status == "failed":
+        reason = str(book.get("error") or "").strip()
+        return (
+            "This book stopped before it finished. "
+            + (reason if reason else "No reason was recorded.")
+        )
+    if status == "complete" and progress.failed:
+        return (
+            f"All {progress.total:,} pages were attempted. "
+            f"{progress.failed:,} could not be read and can be tried again."
+        )
+    if status == "complete":
+        return f"All {progress.total:,} pages were read."
+    if status == "reading":
+        return (
+            f"{progress.done:,} of {progress.total:,} pages read"
+            + (f", {progress.running:,} being read now" if progress.running else "")
+            + (f", {progress.failed:,} failed" if progress.failed else "")
+            + "."
+        )
+    return _STATUS_WORDS.get(status, "Working") + "."
+
+
+def _page_caption(page: Mapping[str, Any]) -> str:
+    number = int(page.get("page_number") or 0)
+    if page.get("status") == "failed":
+        return f"Page {number} · could not be read"
+    words = page.get("word_count")
+    unclear = page.get("unclear_count") or 0
+    parts = [f"Page {number}"]
+    if words:
+        parts.append(f"{int(words):,} words")
+    if unclear:
+        parts.append(f"{int(unclear):,} unclear")
+    return " · ".join(parts)
+
+
+def _url_reuse_seconds() -> float:
+    """How long one minted URL may be handed out again.
+
+    Half its own life, so a URL the browser is given always has minutes of
+    validity left on it, whatever the deployment sets the signature's term
+    to.
+    """
+    settings = getattr(objects, "object_store_settings", None)
+    ttl = float(_DEFAULT_URL_TTL_SECONDS)
+    if settings is not None:
+        try:
+            resolved = settings()
+        except Exception:
+            resolved = None
+        if resolved is not None:
+            ttl = float(getattr(resolved, "download_ttl_seconds", ttl) or ttl)
+    return max(_URL_REUSE_FLOOR_SECONDS, float(ttl) * _URL_REUSE_FRACTION)
+
+
+def image_url(key: str) -> str:
+    """A signed URL for one stored page image, steady between reruns.
+
+    The signature is re-used until it is halfway through its life. That is
+    the whole trick behind the viewer feeling immediate: the same ``src``
+    means the browser serves the photograph out of its own cache, and
+    Streamlit does not replace the image element on a poll.
+    """
+    cache = st.session_state.get(_URL_CACHE_KEY)
+    if not isinstance(cache, dict):
+        cache = {}
+        st.session_state[_URL_CACHE_KEY] = cache
+    now = time.monotonic()
+    held = cache.get(key)
+    if held is not None and now < held[1]:
+        return str(held[0])
+    url = objects.presigned_download(key)
+    if len(cache) >= _URL_CACHE_LIMIT:
+        for stale in sorted(cache, key=lambda item: cache[item][1])[
+            : len(cache) - _URL_CACHE_LIMIT + 1
+        ]:
+            cache.pop(stale, None)
+    cache[key] = (url, now + _url_reuse_seconds())
+    return url
+
+
+def _preload_images(pages: Sequence[Mapping[str, Any]]) -> None:
+    """Ask the browser for the neighbouring pages before they are asked for.
+
+    An arrow only feels like an arrow if the next photograph is already in
+    the browser when it is clicked. These images are fetched at zero size,
+    so they cost nothing on the page but everything is warm when the person
+    moves.
+    """
+    tags = []
+    for page in pages:
+        key = page.get("image_key")
+        if not key:
+            continue
+        try:
+            tags.append(
+                f'<img src="{image_url(str(key))}" alt="" '
+                'width="0" height="0" loading="eager" '
+                'style="position:absolute;opacity:0;pointer-events:none">'
+            )
+        except objects.ObjectStoreError:
+            continue
+    if tags:
+        st.markdown("".join(tags), unsafe_allow_html=True)
+
+
+def render_page_preview(
+    page: Mapping[str, Any],
+    *,
+    preload: Sequence[Mapping[str, Any]] = (),
+) -> None:
+    """Draw one finished page: the photograph beside what was read from it.
+
+    The image comes from a short-lived signed URL, so the picture is never
+    copied through the application and a URL scraped out of the page stops
+    working within the quarter hour. ``preload`` names the pages a person is
+    one click away from, and their images are fetched now rather than then.
+    """
+    image_column, text_column = st.columns(2, gap="medium")
+    with image_column:
+        image_key = page.get("image_key")
+        if image_key:
+            try:
+                st.image(
+                    image_url(str(image_key)),
+                    caption=_page_caption(page),
+                    width="stretch",
+                )
+            except objects.ObjectStoreError:
+                st.caption(
+                    "The stored image of this page could not be reached "
+                    "just now."
+                )
+        else:
+            st.caption("No image was stored for this page.")
+        if preload:
+            _preload_images(preload)
+    with text_column:
+        if page.get("status") == "failed":
+            st.warning(
+                "This page could not be read. "
+                + str(page.get("error") or "No reason was recorded.")
+            )
+            st.caption(
+                "Nothing was written over it — it can be read again once "
+                "the reason is cleared."
+            )
+            return
+        text = str(page.get("text") or "").strip()
+        if not text:
+            st.caption("This page was read as blank.")
+            return
+        st.text_area(
+            f"Page {int(page.get('page_number') or 0)}",
+            value=text,
+            height=380,
+            disabled=True,
+            label_visibility="collapsed",
+            key=f"cloud_page_text_{page.get('book_id')}_{page.get('page_number')}",
+        )
+        source = " · ".join(
+            part
+            for part in (page.get("provider"), page.get("model"))
+            if part
+        )
+        if source:
+            st.caption(f"Read by {source}")
+
+
+def render_progress(book: Mapping[str, Any], progress: db.BookProgress) -> None:
+    """The bar and the counts."""
+    total = int(book.get("total_pages") or progress.total or 0)
+    finished = progress.finished
+    label = (
+        f"{finished:,} / {total:,} pages"
+        if total
+        else "Counting the pages…"
+    )
+    st.progress(progress.fraction if total else 0.0, text=label)
+    read_column, reading_column, failed_column = st.columns(3)
+    read_column.metric("Read", f"{progress.done:,}")
+    reading_column.metric("Being read", f"{progress.running:,}")
+    failed_column.metric("Could not be read", f"{progress.failed:,}")
+
+
+def _advance_is_due(book_id: str, poll_seconds: float) -> bool:
+    """Whether this run of the panel should also push the book along.
+
+    The pipeline's clock is the poll, not the person. Without this, every
+    arrow click waited on a full pass of :func:`ingest.advance_book` — a
+    round trip to the database and the object store — before it was allowed
+    to draw the page that was already in hand.
+    """
+    due = st.session_state.get(_LAST_ADVANCE_KEY)
+    if not isinstance(due, dict):
+        due = {}
+        st.session_state[_LAST_ADVANCE_KEY] = due
+    now = time.monotonic()
+    if now < float(due.get(book_id, 0.0)):
+        return False
+    # Three quarters of the interval, not all of it: a poll that arrives a
+    # hair early must still count as the clock ticking, or the book would
+    # advance every second poll instead of every one.
+    due[book_id] = now + max(0.0, float(poll_seconds) * 0.75)
+    return True
+
+
+def render_book_dashboard(
+    book_id: str,
+    *,
+    poll_seconds: float = DEFAULT_POLL_SECONDS,
+    advance: bool = True,
+    on_missing: Callable[[], None] | None = None,
+) -> None:
+    """Watch one book, live, and keep it moving while anyone is watching.
+
+    ``advance`` is what makes the upload panel's "you can close this tab"
+    promise true in a deployment with no Modal and no cron: each poll asks
+    :func:`mdcs.cloud.ingest.advance_book` whether the book is due for its
+    next stage. That call is a no-op unless the book's own recorded state
+    says otherwise, so several people watching the same book do not start
+    the same work several times.
+
+    Only this fragment reruns on the poll. Anything else on the page — a
+    half-typed title, an open uploader — is untouched.
+    """
+
+    try:
+        initial_book = db.get_book(book_id)
+    except Exception as exc:
+        st.error(f"The book library did not answer: {exc}")
+        return
+    run_every = (
+        None
+        if initial_book is None
+        or str(initial_book.get("status") or "") in _TERMINAL_BOOK_STATUSES
+        else poll_seconds
+    )
+
+    @st.fragment(run_every=run_every)
+    def _panel() -> None:
+        try:
+            book = db.get_book(book_id)
+        except Exception as exc:
+            st.caption(f"Waiting for the book library: {exc}")
+            return
+        if book is None:
+            if on_missing is not None:
+                on_missing()
+            else:
+                st.info("This book is no longer in the pipeline.")
+            return
+
+        if advance and run_every is not None and _advance_is_due(
+            book_id, poll_seconds
+        ):
+            try:
+                ingest.advance_book(book_id)
+                book = db.get_book(book_id) or book
+            except Exception as exc:
+                # A book that cannot be advanced is still a book that can be
+                # watched. The reason is shown and the panel keeps polling,
+                # because the usual cause — the object store or Modal being
+                # briefly unreachable — clears itself.
+                st.caption(f"Waiting: {exc}")
+
+        # The interval belongs to the fragment definition, so it cannot be
+        # changed from three seconds to ``None`` in place. Cross the terminal
+        # boundary with one full rerun; the next definition sees the finished
+        # status and becomes a static fragment. Without this handoff the app
+        # appears to be loading even though every page is already present.
+        if (
+            run_every is not None
+            and str(book.get("status") or "") in _TERMINAL_BOOK_STATUSES
+        ):
+            st.rerun(scope="app")
+
+        progress = db.book_progress(book_id)
+        st.markdown(f"#### {book.get('title') or 'Untitled book'}")
+        st.caption(status_line(book, progress))
+        render_progress(book, progress)
+
+        finished = db.completed_pages(book_id, limit=RECENT_PAGE_LIMIT)
+        if not finished:
+            st.caption(
+                "The first page will appear here as soon as it has been "
+                "read — you do not have to wait for the whole book."
+            )
+            return
+
+        st.divider()
+        pages_by_number = {
+            int(page["page_number"]): page for page in finished
+        }
+        # ``finished`` is newest-first; the arrows walk the book, so they
+        # walk page numbers.
+        numbers = sorted(pages_by_number)
+        newest = int(finished[0]["page_number"])
+        choice_key = f"cloud_page_choice_{book_id}"
+        chosen = st.session_state.get(choice_key)
+        if not isinstance(chosen, int) or chosen not in pages_by_number:
+            chosen = newest
+        position = numbers.index(chosen)
+
+        # The move is made in the click's own callback, which Streamlit runs
+        # before the panel is drawn again. So the single rerun a click
+        # already costs is the one that draws the new page — there is no
+        # second pass, and both arrows are drawn knowing where they now are.
+        def step(offset: int, order: Sequence[int] = tuple(numbers)) -> None:
+            here = st.session_state.get(choice_key)
+            index = order.index(here) if here in order else len(order) - 1
+            st.session_state[choice_key] = order[
+                max(0, min(len(order) - 1, index + offset))
+            ]
+
+        st.session_state[choice_key] = numbers[position]
+        back_column, label_column, forward_column = st.columns(
+            (1, 6, 1), vertical_alignment="center"
+        )
+        back_column.button(
+            "◀",
+            key=f"cloud_page_back_{book_id}",
+            disabled=position == 0,
+            width="stretch",
+            help="The page before this one",
+            on_click=step,
+            args=(-1,),
+        )
+        forward_column.button(
+            "▶",
+            key=f"cloud_page_forward_{book_id}",
+            disabled=position >= len(numbers) - 1,
+            width="stretch",
+            help="The page after this one",
+            on_click=step,
+            args=(1,),
+        )
+        label_column.markdown(
+            f"<div style='text-align:center'>Page {numbers[position]:,}"
+            f"<span style='opacity:0.55'> · {position + 1} of "
+            f"{len(numbers)} read</span></div>",
+            unsafe_allow_html=True,
+        )
+        if len(numbers) >= RECENT_PAGE_LIMIT:
+            st.caption(
+                "The arrows walk the pages that finished most recently; "
+                "the whole book is in the finished copy."
+            )
+        render_page_preview(
+            pages_by_number[numbers[position]],
+            preload=[
+                pages_by_number[numbers[offset]]
+                for offset in (position - 1, position + 1)
+                if 0 <= offset < len(numbers)
+            ],
+        )
+
+    _panel()
+
+
+def render_book_list(
+    books: Sequence[Mapping[str, Any]],
+    *,
+    on_open: Callable[[str], None],
+    key_prefix: str = "cloud_book",
+) -> None:
+    """List the books in the pipeline, newest first."""
+    if not books:
+        st.caption("No books have been sent to the pipeline yet.")
+        return
+    for book in books:
+        book_id = str(book["id"])
+        total = int(book.get("total_pages") or 0)
+        state = _STATUS_WORDS.get(str(book.get("status") or ""), "Working")
+        summary = f"{state}" + (f" · {total:,} pages" if total else "")
+        if st.button(
+            f"{book.get('title') or 'Untitled book'} — {summary}",
+            key=f"{key_prefix}_open_{book_id}",
+            width="stretch",
+        ):
+            on_open(book_id)
+
+
+__all__ = [
+    "DEFAULT_POLL_SECONDS",
+    "RECENT_PAGE_LIMIT",
+    "image_url",
+    "render_book_dashboard",
+    "render_book_list",
+    "render_page_preview",
+    "render_progress",
+    "status_line",
+]

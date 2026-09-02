@@ -70,3 +70,32 @@ services:
       # rather than leaving it open.
       - key: MDCS_REQUIRE_AUTH
         value: "1"
+
+      # --- Cloud pipeline (optional) ---------------------------------------
+      # Set the bucket and the database together to move uploads and page
+      # reading off this service: the browser PUTs straight to storage, and
+      # pages are read on Modal instead of here. Left unset, the app behaves
+      # exactly as the rest of this file describes, and the disk above stays
+      # the store. Adopting it is also what makes the Standard plan and the
+      # 10 GB disk above negotiable, since neither the upload nor the page
+      # images pass through this service any more.
+      - key: MDCS_OBJECT_STORE_BUCKET
+        sync: false
+      - key: MDCS_OBJECT_STORE_ENDPOINT
+        sync: false
+      - key: MDCS_OBJECT_STORE_ACCESS_KEY_ID
+        sync: false
+      - key: MDCS_OBJECT_STORE_SECRET_ACCESS_KEY
+        sync: false
+      - key: MDCS_DATABASE_URL
+        sync: false
+      # Naming a deployed Modal app moves the fan-out there. Unset, the
+      # reading runs as a detached process on this service instead. The
+      # token pair is what lets this service spawn the deployed functions;
+      # without it the app is found and nothing can be started on it.
+      - key: MDCS_MODAL_APP
+        sync: false
+      - key: MODAL_TOKEN_ID
+        sync: false
+      - key: MODAL_TOKEN_SECRET
+        sync: false

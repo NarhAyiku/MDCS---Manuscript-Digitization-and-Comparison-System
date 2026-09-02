@@ -1,0 +1,323 @@
+from __future__ import annotations
+
+import json
+import re
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from mdcs.cloud import uploader
+
+
+def a_payload(slots: int = 3) -> dict:
+    return {
+        "book_id": "book-1",
+        "upload_batch": "batch",
+        "slots": [
+            {
+                "key": f"books/book-1/source/batch/{slot:04d}-upload",
+                "url": f"https://storage.invalid/slot-{slot}?signature=abc",
+                "method": "PUT",
+                "headers": {"Content-Type": "application/octet-stream"},
+            }
+            for slot in range(slots)
+        ],
+    }
+
+
+def a_compact_payload(slots: int = 3) -> dict:
+    """The encoding a real pool is sent in: shared parts once, rest per slot."""
+    from mdcs.cloud import objects
+
+    tickets = [
+        objects.PresignedUpload(
+            key=f"books/book-1/source/batch/{slot:04d}-upload",
+            url=(
+                f"https://storage.invalid/bucket/books/book-1/source/batch/"
+                f"{slot:04d}-upload?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+                f"&X-Amz-Date=20260830T000000Z&X-Amz-Signature={slot:064d}"
+            ),
+            method="PUT",
+            headers={"Content-Type": "application/octet-stream"},
+            expires_at="2026-01-01T00:00:00+00:00",
+        )
+        for slot in range(slots)
+    ]
+    pool = objects.compact_upload_pool(tickets)
+    assert pool is not None
+    return {"book_id": "book-1", "upload_batch": "batch", "pool": pool}
+
+
+def _panel_script(html: str) -> str:
+    """The panel's whole script element, as the browser receives it."""
+    opening = html.index("<script>\n(function ()")
+    start = opening + len("<script>")
+    return html[start : html.index("</script>", start)]
+
+
+def _function_source(html: str, signature: str) -> str:
+    """Lift one of the panel's own functions out of the HTML it ships in.
+
+    Not a copy of it — the actual source text — so a test cannot pass while
+    the shipped panel says something else.
+    """
+    start = html.index(signature)
+    depth = 0
+    for index in range(start, len(html)):
+        if html[index] == "{":
+            depth += 1
+        elif html[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return html[start : index + 1]
+    raise AssertionError(f"{signature} is not brace-balanced in the panel")
+
+
+@unittest.skipIf(shutil.which("node") is None, "node is not installed")
+class BrowserReconstructionTests(unittest.TestCase):
+    """The compact pool is only safe if the browser rebuilds it exactly.
+
+    Everything else about the encoding is checked in Python against Python.
+    This is the one test that runs the JavaScript the browser will run, on a
+    payload Python produced, and insists the URLs come back byte-identical.
+    A signature that is one character out is a 403, and a 403 from R2 has no
+    CORS header, so the browser reports it as a CORS failure and the hunt
+    starts in the wrong place entirely (EL-080).
+    """
+
+    def _rebuilt(self, tickets: list) -> list[str]:
+        from mdcs.cloud import objects
+
+        pool = objects.compact_upload_pool(tickets)
+        self.assertIsNotNone(pool)
+        source = _function_source(
+            uploader.panel_html({"pool": pool}), "function expand(pool) {"
+        )
+        script = (
+            source
+            + "\nconst pool = "
+            + json.dumps(pool)
+            + ";\nconsole.log(JSON.stringify(expand(pool).map((s) => s.url)));"
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "expand.mjs"
+            path.write_text(script, encoding="utf-8")
+            output = subprocess.run(
+                ["node", str(path)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=True,
+            )
+        return json.loads(output.stdout)
+
+    def test_the_browser_rebuilds_every_url_byte_for_byte(self) -> None:
+        from mdcs.cloud import objects
+
+        tickets = [
+            objects.PresignedUpload(
+                key=f"books/b/source/x/{slot:04d}-upload",
+                url=(
+                    f"https://s.invalid/bucket/books/b/source/x/{slot:04d}-upload"
+                    "?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+                    "&X-Amz-Credential=k%2F20260830%2Fauto%2Fs3%2Faws4_request"
+                    "&X-Amz-Date=20260830T000000Z&X-Amz-Expires=3600"
+                    "&X-Amz-SignedHeaders=content-type%3Bhost"
+                    f"&X-Amz-Signature={slot:064x}"
+                ),
+                method="PUT",
+                headers={"Content-Type": "application/octet-stream"},
+                expires_at="2026-01-01T00:00:00+00:00",
+            )
+            for slot in range(250)
+        ]
+        self.assertEqual(self._rebuilt(tickets), [t.url for t in tickets])
+
+    def test_it_rebuilds_a_pool_whose_date_ticked_over_mid_minting(self) -> None:
+        # Minting a long pool can cross a one-second boundary, so X-Amz-Date
+        # varies as well as the signature. That happens by luck rather than
+        # by size, which is the worst way for an encoding to be wrong.
+        from mdcs.cloud import objects
+
+        tickets = [
+            objects.PresignedUpload(
+                key=f"books/b/source/x/{slot:04d}-upload",
+                url=(
+                    f"https://s.invalid/bucket/books/b/source/x/{slot:04d}-upload"
+                    "?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+                    f"&X-Amz-Date=20260830T00000{slot % 2}Z"
+                    f"&X-Amz-Signature={slot:064x}"
+                ),
+                method="PUT",
+                headers={"Content-Type": "application/octet-stream"},
+                expires_at="2026-01-01T00:00:00+00:00",
+            )
+            for slot in range(20)
+        ]
+        self.assertEqual(self._rebuilt(tickets), [t.url for t in tickets])
+
+
+@unittest.skipIf(shutil.which("node") is None, "node is not installed")
+class PanelScriptTests(unittest.TestCase):
+    """Checks that need the panel's JavaScript actually parsed and run."""
+
+    def _run(self, script: str) -> str:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "panel.mjs"
+            path.write_text(script, encoding="utf-8")
+            return subprocess.run(
+                ["node", str(path)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=True,
+            ).stdout
+
+    def test_the_shipped_panel_is_valid_javascript(self) -> None:
+        # Python can assert on the template as text all day and never notice
+        # a missing bracket. The browser is the only thing that runs it, and
+        # when it fails there it fails silently inside an iframe.
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "panel.js"
+            path.write_text(
+                _panel_script(uploader.panel_html(a_compact_payload())),
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                ["node", "--check", str(path)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_only_failures_worth_repeating_are_retried(self) -> None:
+        source = _function_source(
+            uploader.panel_html(a_compact_payload()), "function retryable(status) {"
+        )
+        script = (
+            source
+            + "\nconsole.log(JSON.stringify("
+            + "[0, 429, 500, 503, 403, 404, 400, 200].map(retryable)));"
+        )
+        self.assertEqual(
+            json.loads(self._run(script)),
+            # dropped, rate-limited, server error, server error,
+            # then: denied, missing, bad request, fine — none worth repeating.
+            [True, True, True, True, False, False, False, False],
+        )
+
+    def test_the_connection_decides_how_many_run_at_once(self) -> None:
+        source = _function_source(
+            uploader.panel_html(a_compact_payload()), "function concurrency() {"
+        )
+        # node's own `navigator` is read-only, so the panel's function is
+        # given one as a local binding rather than a global.
+        script = (
+            "function under(navigator) {\n"
+            + source
+            + "\n  return concurrency();\n}\n"
+            + """
+const cases = [
+  undefined,
+  { downlink: 25 },
+  { downlink: 12 },
+  { downlink: 6 },
+  { downlink: 1.0 },
+  { downlink: 25, saveData: true },
+];
+console.log(
+  JSON.stringify(cases.map((link) => under({ connection: link })))
+);
+"""
+        )
+        unknown, fast, quick, middling, weak, thrifty = json.loads(
+            self._run(script)
+        )
+        self.assertEqual(unknown, uploader._PARALLEL_UPLOADS)
+        self.assertEqual(fast, uploader._PARALLEL_UPLOADS_MAX)
+        self.assertEqual(quick, uploader._PARALLEL_UPLOADS_MAX)
+        self.assertEqual(middling, uploader._PARALLEL_UPLOADS)
+        self.assertLess(weak, uploader._PARALLEL_UPLOADS)
+        self.assertLess(thrifty, weak)
+
+    def test_a_file_is_retried_more_than_once_before_it_is_given_up_on(
+        self,
+    ) -> None:
+        self.assertGreaterEqual(uploader._UPLOAD_RETRIES, 2)
+        self.assertIn("_UPLOAD_RETRIES", uploader.__dict__)
+
+
+class PanelTests(unittest.TestCase):
+    """The panel is the only part of MDCS a browser executes."""
+
+    def test_the_destinations_reach_the_browser_intact(self) -> None:
+        payload = a_payload()
+        html = uploader.panel_html(payload)
+        embedded = re.search(
+            r'<script id="mdcs-upload-payload" type="application/json">'
+            r"(.*?)</script>",
+            html,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(embedded)
+        self.assertEqual(json.loads(embedded.group(1)), payload)
+
+    def test_a_less_than_sign_cannot_close_the_script_element_early(
+        self,
+    ) -> None:
+        """The one character that could turn data into markup."""
+        payload = a_payload(1)
+        payload["slots"][0]["url"] = "https://x/y?a=</script><img src=x>"
+        html = uploader.panel_html(payload)
+        body = html.split('type="application/json">', 1)[1].split(
+            "</script>", 1
+        )[0]
+        self.assertNotIn("<", body)
+        self.assertEqual(
+            json.loads(body)["slots"][0]["url"],
+            "https://x/y?a=</script><img src=x>",
+        )
+
+    def test_the_panel_sends_with_the_method_and_headers_it_was_given(
+        self,
+    ) -> None:
+        html = uploader.panel_html(a_payload())
+        self.assertIn('slot.method || "PUT"', html)
+        self.assertIn("setRequestHeader", html)
+
+    def test_nothing_is_posted_back_to_the_application(self) -> None:
+        """The bucket is the handoff; there is no callback to lose."""
+        html = uploader.panel_html(a_payload())
+        for channel in ("postMessage", "window.parent", "window.top", "fetch("):
+            self.assertNotIn(channel, html)
+
+    def test_more_files_than_slots_sends_what_there_is_room_for(self) -> None:
+        # It used to refuse the whole selection, which for a book longer
+        # than the pool meant being told to count out sixty files by hand.
+        html = uploader.panel_html(a_payload())
+        self.assertIn("chosen.slice(0, slots.length)", html)
+        self.assertIn("overflow", html)
+        self.assertNotIn("files.length > slots.length", html)
+
+    def test_the_panel_reads_the_compact_pool(self) -> None:
+        html = uploader.panel_html(a_compact_payload())
+        self.assertIn("payload.pool ? expand(payload.pool)", html)
+
+    def test_the_wording_can_be_set_by_the_caller(self) -> None:
+        html = uploader.panel_html(
+            a_payload(), headline="Add the sheets", subline="They go straight up."
+        )
+        self.assertIn("Add the sheets", html)
+        self.assertIn("They go straight up.", html)
+
+    def test_the_panel_reads_in_both_themes(self) -> None:
+        html = uploader.panel_html(a_payload())
+        self.assertIn("prefers-color-scheme: dark", html)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()
