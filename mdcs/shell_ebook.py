@@ -53,12 +53,27 @@ _VIEW_LABELS = {
 }
 
 
+#: The order the two choices are offered in. The cloud comes second so the
+#: familiar studio stays where people who know it expect to find it, but it
+#: is what a configured deployment starts on — see ``_select_view``.
+_VIEW_ORDER = (_VIEW_STUDIO, _VIEW_CLOUD)
+
+
 def _select_view() -> str:
     """Ask which way of working the person wants, when there is a choice.
 
     Where the cloud pipeline is not configured there is no choice and no
     control: the studio is drawn exactly as it always was, and a deployment
     that never sets a bucket sees nothing new anywhere.
+
+    Where it *is* configured, the cloud is the opening position. A deployment
+    only has a bucket, a database and workers because someone went to the
+    trouble of giving it them, and the studio's one-container reading is the
+    thing they were bought to replace. Defaulting to the studio meant a long
+    book could be halfway through the slow path before anyone noticed the
+    radio, and nothing about that view announces which one it is. Streamlit
+    honours ``ebook_view`` in session state ahead of ``index``, so this
+    chooses the starting point only and never overrides a person's own pick.
     """
     from mdcs.cloud import cloud_pipeline_configured
 
@@ -66,14 +81,15 @@ def _select_view() -> str:
         return _VIEW_STUDIO
     return st.sidebar.radio(
         "Where should this book be read?",
-        (_VIEW_STUDIO, _VIEW_CLOUD),
+        _VIEW_ORDER,
+        index=_VIEW_ORDER.index(_VIEW_CLOUD),
         format_func=lambda key: _VIEW_LABELS[key],
         key="ebook_view",
         help=(
-            "On this server the files are uploaded through the app and the "
-            "pages are read a few at a time. In the cloud they go straight "
-            "to storage and the pages are read many at once, and you can "
-            "close the tab while it happens."
+            "In the cloud the files go straight to storage and the pages are "
+            "read many at once, and you can close the tab while it happens. "
+            "On this server they are uploaded through the app instead and "
+            "read a few at a time."
         ),
     )
 

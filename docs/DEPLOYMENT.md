@@ -322,9 +322,10 @@ switch that off. It would otherwise surface a few hundred pages into a run
 and read like a scaling problem rather than a setting.
 
 At this point the pipeline works. The E-Book Studio grows a "Where should
-this book be read?" choice in its sidebar, and the cloud side reads pages in
-a detached process on the same service — better than before, because the
-upload no longer passes through it, but still one machine.
+this book be read?" choice in its sidebar and opens on the cloud side, which
+reads pages in a detached process on the same service — better than before,
+because the upload no longer passes through it, but still one machine. Modal,
+next, is what makes it many.
 
 ### 3 · Modal (what makes it fast)
 

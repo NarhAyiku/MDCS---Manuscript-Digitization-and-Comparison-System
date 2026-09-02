@@ -178,5 +178,53 @@ class EbookReadingStartTests(unittest.TestCase):
         )
 
 
+class ReadingLocationDefaultTests(unittest.TestCase):
+    """A deployment that can read in the cloud opens on the cloud.
+
+    The studio and the cloud produce the same e-book, so the choice is only
+    ever about where the work happens — and a person who has not touched the
+    radio cannot tell from the page which one they are on. That makes the
+    default the whole of the decision for most books.
+    """
+
+    def test_the_cloud_is_the_opening_choice_when_it_is_configured(self) -> None:
+        from mdcs import shell_ebook
+
+        recorded: dict = {}
+
+        def radio(label, options, **kwargs):
+            recorded["label"] = label
+            recorded["options"] = tuple(options)
+            recorded["index"] = kwargs.get("index")
+            return tuple(options)[kwargs.get("index", 0)]
+
+        fake_st = SimpleNamespace(sidebar=SimpleNamespace(radio=radio))
+        with patch.object(shell_ebook, "st", fake_st), patch(
+            "mdcs.cloud.cloud_pipeline_configured", return_value=True
+        ):
+            self.assertEqual(shell_ebook._select_view(), shell_ebook._VIEW_CLOUD)
+
+        self.assertEqual(
+            recorded["options"],
+            (shell_ebook._VIEW_STUDIO, shell_ebook._VIEW_CLOUD),
+        )
+        self.assertEqual(
+            recorded["index"],
+            recorded["options"].index(shell_ebook._VIEW_CLOUD),
+        )
+
+    def test_without_the_cloud_there_is_no_choice_to_make(self) -> None:
+        from mdcs import shell_ebook
+
+        def radio(*args, **kwargs):  # pragma: no cover - must never run
+            raise AssertionError("a deployment without a bucket drew a radio")
+
+        fake_st = SimpleNamespace(sidebar=SimpleNamespace(radio=radio))
+        with patch.object(shell_ebook, "st", fake_st), patch(
+            "mdcs.cloud.cloud_pipeline_configured", return_value=False
+        ):
+            self.assertEqual(shell_ebook._select_view(), shell_ebook._VIEW_STUDIO)
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

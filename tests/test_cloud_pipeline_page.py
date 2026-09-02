@@ -295,8 +295,14 @@ class StudioIsUnchangedTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.project.cleanup()
 
-    def _app(self, environment: dict) -> AppTest:
-        with patch.dict(
+    def _environment(self, environment: dict):
+        """The deployment's whole environment, for as long as it is needed.
+
+        Every run of the app has to happen inside this: leaving it between
+        runs silently changes the deployment out from under the person, and
+        the second run answers a different question from the first.
+        """
+        return patch.dict(
             os.environ,
             {
                 "MDCS_LOAD_DOTENV": "0",
@@ -305,7 +311,10 @@ class StudioIsUnchangedTests(unittest.TestCase):
                 **environment,
             },
             clear=True,
-        ):
+        )
+
+    def _app(self, environment: dict) -> AppTest:
+        with self._environment(environment):
             app = AppTest.from_file("app.py", default_timeout=60)
             app.query_params["app"] = "ebook"
             return app.run()
@@ -327,8 +336,25 @@ class StudioIsUnchangedTests(unittest.TestCase):
             "Where should this book be read?",
             [radio.label for radio in app.radio],
         )
-        # The default is unchanged: the studio, on this server.
-        self.assertEqual(app.title[0].value, "E-Book Studio")
+        # And opens on it. A deployment has a bucket, a database and workers
+        # because someone configured them; the studio's one-container reading
+        # is what they were bought to replace. Nothing on the page announces
+        # which view is showing, so a studio default meant a long book could
+        # be well into the slow path before the radio was noticed.
+        self.assertEqual(app.title[0].value, "Cloud reading")
+
+    def test_the_studio_is_still_one_click_away(self) -> None:
+        # Both runs stay inside the environment: a second run outside it is a
+        # differently configured deployment, not the same person clicking.
+        with self._environment(CLOUD_ENVIRONMENT):
+            app = AppTest.from_file("app.py", default_timeout=60)
+            app.query_params["app"] = "ebook"
+            app.run()
+            self.assertEqual(app.title[0].value, "Cloud reading")
+
+            app.radio[0].set_value("studio").run()
+            self.assertEqual(list(app.exception), [])
+            self.assertEqual(app.title[0].value, "E-Book Studio")
 
 
 if __name__ == "__main__":  # pragma: no cover
