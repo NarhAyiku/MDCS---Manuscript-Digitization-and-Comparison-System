@@ -90,9 +90,25 @@ def main(argv: list[str] | None = None) -> int:
 
     jobs = tasks.page_jobs_for_book(arguments.book)
     if not jobs:
-        print("Nothing left to read.")
+        print(f"Nothing left to read. The book is {tasks.finish_book(arguments.book)}.")
         return 0
-    db.set_book_status(arguments.book, "reading")
+
+    # Claim the book rather than announcing it. This process is one of
+    # several things that may reach a `ready` book at the same moment — a
+    # browser poll, a sweep, a second copy of this command — and each of
+    # them would otherwise fan the same pages out and pay to read them all
+    # again. A book already at `reading` is the deliberate exception: that
+    # is the recovery case, where the fan-out was lost and these pages are
+    # outstanding precisely because nothing is working on them.
+    if not db.claim_book_status(arguments.book, expected="ready", new="reading"):
+        current = str((db.get_book(arguments.book) or {}).get("status") or "")
+        if current != "reading":
+            print(
+                f"This book is {current or 'unknown'}, not ready to read. "
+                "Something else is already handling it.",
+                file=sys.stderr,
+            )
+            return 0
     print(f"Reading {len(jobs)} page(s) with {arguments.workers} worker(s)…")
     outcomes = tasks.process_pages_locally(jobs, workers=arguments.workers)
     read = sum(1 for outcome in outcomes if outcome["ok"])

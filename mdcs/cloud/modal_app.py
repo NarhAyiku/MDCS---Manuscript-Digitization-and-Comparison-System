@@ -4,12 +4,16 @@ Deploy with::
 
     modal deploy mdcs/cloud/modal_app.py
 
-That publishes two functions. ``inspect_book`` is the ingestion task from
-:mod:`mdcs.cloud.ingest` — one short call per book. ``process_page`` is the
-unit from :mod:`mdcs.cloud.tasks`, and it is the one that matters: mapping it
-over a book's page stubs is what turns a reading run from "seven hundred
-pages, one after another, for most of a day" into "seven hundred pages, as
-many at once as the vision service will answer".
+``inspect_book`` is the ingestion task from :mod:`mdcs.cloud.ingest` — one
+short call per book, which goes on to start the reading it just made
+possible. ``process_page`` is the unit from :mod:`mdcs.cloud.tasks`, and it
+is the one that matters: mapping it over a book's page stubs is what turns a
+reading run from "seven hundred pages, one after another, for most of a day"
+into "seven hundred pages, as many at once as the vision service will
+answer". ``read_book`` is that mapping as one call. And ``sweep`` runs every
+two minutes on Modal's own schedule, so that a book left alone still
+finishes — which is what the upload panel has always promised and, until
+this function, could not deliver.
 
 This file is deliberately thin. It contains no reading logic at all — only
 the image, the secrets, the concurrency limits, and the mapping. Everything
@@ -95,20 +99,64 @@ def process_page(job: dict) -> dict:
     image=image,
     secrets=secrets,
     # Inspection downloads the upload and reads its page tree. It is bounded
-    # by transfer, not by model time.
+    # by transfer, not by model time — and it now does that transfer many
+    # files at a time, so this ceiling is far further away than it was.
     timeout=1800,
 )
 def inspect_book(book_id: str) -> dict:
-    """Count the pages that were uploaded and write their task stubs."""
-    from mdcs.cloud import ingest
+    """Count the pages that were uploaded, then start reading them.
+
+    The second half is the important half. Inspection used to end by setting
+    the book to ``ready`` and returning to nobody: the only thing in MDCS
+    that moved a book from ``ready`` to ``reading`` was a browser poll, and
+    the upload panel — correctly, because the bytes were already in the
+    bucket — told the person they could close the tab. Closing it while the
+    pages were being counted left a fully planned book that nothing would
+    ever read.
+
+    The claim is what makes this safe to do here as well as from a watching
+    browser: whichever of them gets there first moves the book, and the
+    other is told it has already moved and does nothing.
+    """
+    from mdcs.cloud import db, ingest
 
     result = ingest.inspect_uploads(book_id)
+    reading = db.claim_book_status(book_id, expected="ready", new="reading")
+    if reading:
+        read_book.spawn(book_id)
     return {
         "book_id": result.book_id,
         "source_count": result.source_count,
         "total_pages": result.total_pages,
         "skipped": result.skipped,
+        "reading_started": reading,
     }
+
+
+@app.function(
+    image=image,
+    secrets=secrets,
+    schedule=modal.Period(minutes=2),
+    timeout=600,
+)
+def sweep() -> dict:
+    """Push every part-finished book along, whether or not anyone is looking.
+
+    This is the pipeline's clock, and until it existed there was not one.
+    ``advance_book`` had a single caller in the entire repository — the
+    dashboard's polling fragment — so a book progressed for exactly as long
+    as a browser tab stayed open on it. Everything else was already durable:
+    the objects survive a closed tab, the rows survive a redeploy, and the
+    task stubs survive both. Only the thing that noticed was not.
+
+    Two minutes rather than ten because the cost of a pass is a handful of
+    queries against books that are, by definition, few — and because the
+    gap between an upload settling and its first page being read is time a
+    person spends watching a bar that has not moved.
+    """
+    from mdcs.cloud import ingest
+
+    return ingest.sweep_books()
 
 
 @app.function(image=image, secrets=secrets, timeout=3600)
@@ -123,7 +171,16 @@ def read_book(book_id: str) -> dict:
 
     jobs = tasks.page_jobs_for_book(book_id)
     if not jobs:
-        return {"book_id": book_id, "pages": 0, "read": 0, "failed": 0}
+        # Nothing outstanding still needs a verdict written: a book claimed
+        # for reading whose pages were all read by an earlier run would
+        # otherwise stay at `reading` for ever on a technicality.
+        return {
+            "book_id": book_id,
+            "pages": 0,
+            "read": 0,
+            "failed": 0,
+            "status": tasks.finish_book(book_id),
+        }
     db.set_book_status(book_id, "reading")
     read = failed = 0
     for outcome in process_page.map(jobs, return_exceptions=True):

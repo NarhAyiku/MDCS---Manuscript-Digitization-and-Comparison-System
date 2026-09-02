@@ -302,6 +302,8 @@ def _execute(
                 return cursor.fetchone()
             if fetch == "all":
                 return list(cursor.fetchall())
+            if fetch == "rowcount":
+                return int(cursor.rowcount)
             return None
 
 
@@ -392,6 +394,149 @@ def set_book_status(
         (status, total_pages, error, book_id),
         must_change=f"Book {book_id}",
     )
+
+
+def claim_book_status(
+    book_id: str,
+    *,
+    expected: str,
+    new: str,
+    total_pages: int | None = None,
+    error: str | None = None,
+) -> bool:
+    """Move a book on **only if** it is still where the caller last saw it.
+
+    This is the difference between a status change and a claim, and the
+    difference costs money. :func:`set_book_status` writes unconditionally,
+    so two pollers that both read ``ready`` a millisecond apart both believe
+    they are the one starting the reading, and both fan seven hundred pages
+    out to the workers. Every page is then read twice, paid for twice, and
+    the second reading overwrites the first with an identical row — so
+    nothing in the database ever shows that it happened.
+
+    The ``where`` clause is the lock. Postgres serialises the two updates on
+    the row, the first changes ``status`` out from under the second, and the
+    second matches nothing and returns ``False``. The loser does not spawn.
+
+    Returns ``True`` when this caller made the transition, ``False`` when
+    somebody else already had.
+    """
+    if new not in BOOK_STATUSES:
+        raise ValueError(f"Unknown book status: {new}")
+    if expected not in BOOK_STATUSES:
+        raise ValueError(f"Unknown book status: {expected}")
+    changed = _execute(
+        """
+        update mdcs_books
+           set status = %s,
+               total_pages = coalesce(%s, total_pages),
+               error = %s,
+               updated_at = now()
+         where id = %s and status = %s
+        """,
+        (new, total_pages, error, book_id, expected),
+        fetch="rowcount",
+    )
+    return bool(changed)
+
+
+def claim_stalled_book(
+    book_id: str,
+    *,
+    expected: str,
+    new: str,
+    older_than_seconds: float,
+) -> bool:
+    """Claim a book whose task appears to have died, and only then.
+
+    Both halves of the condition are evaluated by Postgres on one row, which
+    is what makes this safe to call from a sweeper, a browser poll, and a
+    command at the same moment. The age is measured against the database's
+    own clock rather than the caller's: a container whose clock is a minute
+    fast would otherwise declare every book stalled.
+
+    ``expected`` and ``new`` are usually the same status. Restarting a lost
+    inspection does not move the book anywhere — it moves the *work* — and
+    the update's only other effect, refreshing ``updated_at``, is precisely
+    what stops the next caller a second later from restarting it again.
+    """
+    if new not in BOOK_STATUSES or expected not in BOOK_STATUSES:
+        raise ValueError(f"Unknown book status: {expected} -> {new}")
+    changed = _execute(
+        """
+        update mdcs_books
+           set status = %s, updated_at = now()
+         where id = %s
+           and status = %s
+           and updated_at < now() - make_interval(secs => %s)
+        """,
+        (new, book_id, expected, float(older_than_seconds)),
+        fetch="rowcount",
+    )
+    return bool(changed)
+
+
+def touch_book(book_id: str) -> None:
+    """Mark a book as looked at, without changing where it has got to.
+
+    The age of ``updated_at`` is what the recovery paths read to decide that
+    a task has died. A retry that did not also refresh it would be started
+    again by the very next caller, and then by the one after that.
+    """
+    _execute(
+        "update mdcs_books set updated_at = now() where id = %s",
+        (book_id,),
+    )
+
+
+def books_in_flight(*, limit: int = 200) -> list[dict[str, Any]]:
+    """Every book that is part-way through, oldest attention first.
+
+    This is what a sweeper walks. A book reaches a terminal state on its
+    own only while somebody has its page open, so without a caller for this
+    the pipeline's clock is a browser tab — and the upload panel tells the
+    person they may close it.
+
+    Terminal books are excluded deliberately: a finished book is swept only
+    by the person opening it, because the sweep for late arrivals costs a
+    listing of the whole prefix and a finished book is the common case.
+    """
+    return _execute(
+        """
+        select id, owner_id, product, title, upload_batch, total_pages,
+               status, error, language, created_at, updated_at
+          from mdcs_books
+         where status in ('awaiting_upload', 'inspecting', 'ready', 'reading')
+         order by updated_at asc
+         limit %s
+        """,
+        (max(1, int(limit)),),
+        fetch="all",
+    ) or []
+
+
+def last_page_activity(book_id: str) -> datetime | None:
+    """When any page of this book last changed, or ``None`` if none has.
+
+    A book at ``reading`` whose pages have all stopped moving is a book
+    whose fan-out was lost — the spawn never landed, or the containers were
+    taken away. Nothing else can tell that apart from a book that is simply
+    slow, because both look like "not finished yet" in every count the
+    pipeline keeps.
+    """
+    row = _execute(
+        """
+        select max(updated_at) as latest
+          from mdcs_pages
+         where book_id = %s
+        """,
+        (book_id,),
+        fetch="one",
+    )
+    if not row:
+        return None
+    latest = row["latest"] if isinstance(row, dict) else row[0]
+    return latest if isinstance(latest, datetime) else None
 
 
 def get_book(book_id: str) -> dict[str, Any] | None:
@@ -750,6 +895,9 @@ __all__ = [
     "STALE_RUNNING_MINUTES",
     "apply_schema",
     "book_progress",
+    "books_in_flight",
+    "claim_book_status",
+    "claim_stalled_book",
     "completed_pages",
     "connection",
     "create_book",
@@ -760,6 +908,7 @@ __all__ = [
     "delete_book",
     "get_book",
     "get_page",
+    "last_page_activity",
     "list_books",
     "mark_page_running",
     "pages_in_order",
@@ -767,6 +916,7 @@ __all__ = [
     "pending_page_jobs",
     "set_book_sources",
     "set_book_status",
+    "touch_book",
     "write_page_failure",
     "write_page_result",
 ]

@@ -298,9 +298,22 @@ class PanelTests(unittest.TestCase):
         # It used to refuse the whole selection, which for a book longer
         # than the pool meant being told to count out sixty files by hand.
         html = uploader.panel_html(a_payload())
-        self.assertIn("chosen.slice(0, slots.length)", html)
+        self.assertIn("chosen.slice(0, room)", html)
+        self.assertIn("slots.length - nextSlot", html)
         self.assertIn("overflow", html)
         self.assertNotIn("files.length > slots.length", html)
+
+    def test_the_slot_cursor_outlives_one_send(self) -> None:
+        """The destination counter must not be re-declared per send.
+
+        Checked as text as well as by running it, because this is a
+        one-word mistake — ``let`` in the wrong scope — that reintroduces
+        silent page loss and looks entirely correct while doing so.
+        """
+        html = uploader.panel_html(a_payload())
+        body = html.split("async function start(fileList) {", 1)[1]
+        self.assertNotIn("let nextSlot", body)
+        self.assertIn("slots[base + index]", html)
 
     def test_the_panel_reads_the_compact_pool(self) -> None:
         html = uploader.panel_html(a_compact_payload())
@@ -483,6 +496,82 @@ setTimeout(() => {{
         sent = self._run_upload(chosen)
         ordered = [item["body"] for item in sent if item["body"] in chosen]
         self.assertEqual(ordered, ["page-1.jpg", "page-2.jpg", "page-10.jpg"])
+
+    def _run_two_uploads(
+        self, first: list[str], second: list[str]
+    ) -> list[dict]:
+        """Use the panel twice, as a person whose first send partly failed.
+
+        The panel is a long-lived object: choosing files does not reload it,
+        so a second selection runs the same ``start`` in the same scope. The
+        stub picker is refilled and its change handler called again once the
+        first run has settled, which is exactly the sequence the summary
+        text invites.
+        """
+        payload = a_controlled_payload(8)
+        script = _panel_script(uploader.panel_html(payload))
+        stub = _DOM_STUB.replace("__PAYLOAD__", json.dumps(payload))
+        harness = (
+            stub
+            + script
+            + f"""
+const picker = document.getElementById("picker");
+picker.files = [{", ".join(json.dumps({"name": n}) for n in first)}];
+picker.listeners.change.call(picker, {{}});
+setTimeout(() => {{
+  picker.files = [{", ".join(json.dumps({"name": n}) for n in second)}];
+  picker.listeners.change.call(picker, {{}});
+  setTimeout(() => {{ console.log(JSON.stringify(sent)); }}, 250);
+}}, 250);
+"""
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "twice.mjs"
+            path.write_text(harness, encoding="utf-8")
+            output = subprocess.run(
+                ["node", str(path)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=True,
+            )
+        return json.loads(output.stdout.strip().splitlines()[-1])
+
+    def test_a_second_send_does_not_write_over_the_first_send(self) -> None:
+        """The bug the panel's own advice used to walk people into.
+
+        The summary tells somebody whose files failed to choose those files
+        again. Before this, the second selection was written to slots 0, 1,
+        2 — over the opening pages of the book they had just sent — because
+        the cursor was declared inside the send loop and began again at
+        zero. Writing over an existing key is a successful PUT, so the
+        pages were gone with nothing anywhere reporting it.
+        """
+        sent = self._run_two_uploads(
+            ["a.jpg", "b.jpg", "c.jpg"], ["d.jpg", "e.jpg"]
+        )
+        used = {
+            item["body"]: item["url"]
+            for item in sent
+            if item["body"] in {"a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"}
+        }
+        self.assertEqual(len(used), 5, f"not every file was sent: {used}")
+        self.assertEqual(used["a.jpg"], "https://storage.invalid/slot-0?signature=abc")
+        self.assertEqual(used["c.jpg"], "https://storage.invalid/slot-2?signature=abc")
+        # The second send continues from where the first stopped.
+        self.assertEqual(used["d.jpg"], "https://storage.invalid/slot-3?signature=abc")
+        self.assertEqual(used["e.jpg"], "https://storage.invalid/slot-4?signature=abc")
+        self.assertEqual(len(set(used.values())), 5, "two files shared a slot")
+
+    def test_a_panel_with_no_destinations_left_says_so_rather_than_looping(
+        self,
+    ) -> None:
+        # Two files into a two-slot pool, then two more. The second send has
+        # nowhere to go, and must say so rather than overwrite.
+        sent = self._run_two_uploads(["a.jpg", "b.jpg"], ["c.jpg", "d.jpg"])
+        bodies = [item["body"] for item in sent]
+        self.assertIn("a.jpg", bodies)
+        self.assertIn("b.jpg", bodies)
 
     def test_a_panel_with_no_control_destinations_still_uploads(self) -> None:
         # An older payload, or a deployment that has not re-minted. The

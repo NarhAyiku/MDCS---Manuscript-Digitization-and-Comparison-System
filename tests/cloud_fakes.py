@@ -146,6 +146,7 @@ class FakeDatabase:
             "status": "awaiting_upload",
             "error": None,
             "language": language,
+            "created_at": datetime.now(timezone.utc),
             "updated_at": datetime.now(timezone.utc),
         }
         return book_id
@@ -187,6 +188,83 @@ class FakeDatabase:
         if total_pages is not None:
             book["total_pages"] = total_pages
 
+    def claim_book_status(
+        self,
+        book_id: str,
+        *,
+        expected: str,
+        new: str,
+        total_pages: int | None = None,
+        error: str | None = None,
+    ) -> bool:
+        """The conditional transition, with the condition actually checked.
+
+        The real one is a single ``update ... where status = %s``, which
+        Postgres serialises on the row. A fake that ignored ``expected``
+        would let every test pass while the thing the claim exists to
+        prevent — two callers both believing they started the reading —
+        went on happening in production.
+        """
+        if new not in real_db.BOOK_STATUSES or expected not in real_db.BOOK_STATUSES:
+            raise ValueError(f"Unknown book status: {expected} -> {new}")
+        book = self.books.get(book_id)
+        if book is None or str(book.get("status") or "") != expected:
+            return False
+        self.set_book_status(
+            book_id, new, total_pages=total_pages, error=error
+        )
+        return True
+
+    def claim_stalled_book(
+        self,
+        book_id: str,
+        *,
+        expected: str,
+        new: str,
+        older_than_seconds: float,
+    ) -> bool:
+        if new not in real_db.BOOK_STATUSES or expected not in real_db.BOOK_STATUSES:
+            raise ValueError(f"Unknown book status: {expected} -> {new}")
+        book = self.books.get(book_id)
+        if book is None or str(book.get("status") or "") != expected:
+            return False
+        updated = book.get("updated_at")
+        if not isinstance(updated, datetime):
+            return False
+        age = (datetime.now(timezone.utc) - updated).total_seconds()
+        if age < float(older_than_seconds):
+            return False
+        book["status"] = new
+        book["updated_at"] = datetime.now(timezone.utc)
+        return True
+
+    def touch_book(self, book_id: str) -> None:
+        book = self.books.get(book_id)
+        if book is not None:
+            book["updated_at"] = datetime.now(timezone.utc)
+
+    def books_in_flight(self, *, limit: int = 200) -> list[dict[str, Any]]:
+        live = [
+            dict(book)
+            for book in self.books.values()
+            if str(book.get("status") or "")
+            in {"awaiting_upload", "inspecting", "ready", "reading"}
+        ]
+        live.sort(
+            key=lambda book: book.get("updated_at") or datetime.min.replace(
+                tzinfo=timezone.utc
+            )
+        )
+        return live[: max(1, int(limit))]
+
+    def last_page_activity(self, book_id: str) -> datetime | None:
+        moments = [
+            page["updated_at"]
+            for key, page in self.pages.items()
+            if key[0] == book_id and isinstance(page.get("updated_at"), datetime)
+        ]
+        return max(moments) if moments else None
+
     def delete_book(self, book_id: str) -> None:
         self.books.pop(book_id, None)
         for key in [key for key in self.pages if key[0] == book_id]:
@@ -219,7 +297,13 @@ class FakeDatabase:
                 "unclear_count": None,
                 "attempts": 0,
                 "error": None,
+                "started_at": None,
                 "completed_at": None,
+                # The real column is `not null default now()`, and the
+                # stalled-fan-out check reads the newest of these to decide
+                # that every worker has gone. A fake without it would make
+                # that check untestable and, worse, make it look tested.
+                "updated_at": datetime.now(timezone.utc),
             }
         return written
 
@@ -235,10 +319,27 @@ class FakeDatabase:
         return highest
 
     def pending_page_jobs(self, book_id: str) -> list[dict[str, Any]]:
+        stale_before = datetime.now(timezone.utc) - timedelta(
+            minutes=real_db.STALE_RUNNING_MINUTES
+        )
+
+        def outstanding(page: dict[str, Any]) -> bool:
+            if page["status"] in {"pending", "failed"}:
+                return True
+            # A page whose worker died between claiming it and writing its
+            # row is claimed for ever otherwise, and the book stops one page
+            # short of its total with nothing to say why.
+            started = page.get("started_at")
+            return (
+                page["status"] == "running"
+                and isinstance(started, datetime)
+                and started < stale_before
+            )
+
         return [
             dict(page)
             for key, page in sorted(self.pages.items())
-            if key[0] == book_id and page["status"] in {"pending", "failed"}
+            if key[0] == book_id and outstanding(page)
         ]
 
     def mark_page_running(self, book_id: str, page_number: int) -> None:
@@ -246,6 +347,8 @@ class FakeDatabase:
         page["status"] = "running"
         page["attempts"] += 1
         page["error"] = None
+        page["started_at"] = datetime.now(timezone.utc)
+        page["updated_at"] = datetime.now(timezone.utc)
 
     def write_page_result(
         self,
@@ -273,6 +376,7 @@ class FakeDatabase:
                 "unclear_count": unclear_count,
                 "error": None,
                 "completed_at": datetime.now(timezone.utc).isoformat(),
+                "updated_at": datetime.now(timezone.utc),
             }
         )
 
@@ -286,6 +390,7 @@ class FakeDatabase:
                 "error": error[:2000],
                 "image_key": image_key or page["image_key"],
                 "completed_at": datetime.now(timezone.utc).isoformat(),
+                "updated_at": datetime.now(timezone.utc),
             }
         )
 

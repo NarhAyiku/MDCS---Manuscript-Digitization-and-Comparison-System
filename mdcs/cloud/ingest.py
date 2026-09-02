@@ -111,6 +111,45 @@ UPLOAD_HEARTBEAT_GRACE_SECONDS = 150.0
 #: transfer, and a slow download must never be mistaken for a dead task.
 INSPECTION_TIMEOUT_SECONDS = 1800.0
 
+#: How long a book may sit at ``reading`` with none of its pages moving
+#: before the fan-out is assumed lost and sent again.
+#:
+#: A book leaves ``reading`` only when its pages add up to its total, so a
+#: fan-out that never landed — a spawn that failed after the status was
+#: written, an outage that took the containers — left the book counting
+#: towards a total it could never reach, with no control anywhere in the
+#: interface that could restart it. The stale-page reclaim in
+#: ``db.pending_page_jobs`` was written for exactly this and could not be
+#: reached from this state.
+#:
+#: It has to clear the longest a single page may legitimately take without
+#: writing anything: three attempts at a five-minute timeout plus the
+#: backoff between them is a little under sixteen minutes.
+READING_STALL_SECONDS = 1800.0
+
+#: How long a book may wait for an upload that never comes before it is
+#: closed. Without this a book that was named and then abandoned is swept
+#: for ever, and every sweep costs a listing of an empty prefix.
+ABANDONED_UPLOAD_SECONDS = 86400.0
+
+#: How many uploaded files are downloaded and counted at once.
+#:
+#: Inspection is bounded by transfer and nothing else — it opens each file
+#: far enough to ask how many pages are in it and renders none of them — so
+#: it is the part of the pipeline with the most to gain from being done many
+#: at a time and the least to lose. Serially, seven hundred photographs is
+#: seven hundred round trips to the bucket one after another, under a task
+#: timeout that ends the whole run; the page numbers are assigned afterwards
+#: from the sorted slot order, so which file is counted first changes
+#: nothing about the book.
+INSPECT_WORKERS = 16
+
+#: How many task stubs are written per statement. Writing them in batches
+#: rather than in one is what makes a killed inspection cost only the part
+#: it had not reached: the rows already in are skipped by name on the next
+#: run, which continues the numbering rather than repeating it.
+STUB_WRITE_CHUNK = 250
+
 
 @dataclass(frozen=True)
 class UploadSession:
@@ -231,8 +270,8 @@ def upload_activity(
         return UploadActivity()
 
     # One visit's markers are `<visit>.active` and `<visit>.done`. Group them
-    # by visit and take the freshest visit: an earlier visit's "finished"
-    # marker must never answer for an upload that started after it.
+    # by visit, then ask the one question that matters: is *anybody* still
+    # sending?
     seen: dict[str, dict[str, float]] = {}
     for marker in markers:
         visit, _, kind = marker.key.rsplit("/", 1)[-1].rpartition(".")
@@ -244,26 +283,59 @@ def upload_activity(
     if not seen:
         return UploadActivity()
 
-    visit = min(seen, key=lambda name: min(seen[name].values()))
-    ages = seen[visit]
-    age = min(ages.values())
-    if "done" in ages:
+    live = [name for name, ages in seen.items() if _visit_is_live(ages, grace_seconds)]
+    if live:
+        # A live visit outranks every finished one, and it does so across
+        # visits as well as within them. Two tabs on the same book, or one
+        # panel used twice, both used to be read as "finished" — because the
+        # freshest *marker* was a `done` while the freshest *upload* was
+        # still going, and a `done` was believed whatever sat beside it.
+        visit = min(live, key=lambda name: seen[name]["active"])
+        return UploadActivity(
+            live=True,
+            seconds_since_seen=seen[visit]["active"],
+            **_marker_counts(
+                objects.upload_marker_key(book_id, visit, "active")
+            ),
+        )
+
+    finished = [name for name, ages in seen.items() if "done" in ages]
+    if finished:
+        visit = min(finished, key=lambda name: seen[name]["done"])
         return UploadActivity(
             finished=True,
-            seconds_since_seen=age,
+            seconds_since_seen=seen[visit]["done"],
             **_marker_counts(
                 objects.upload_marker_key(book_id, visit, "done")
             ),
         )
-    counts = _marker_counts(
-        objects.upload_marker_key(book_id, visit, "active")
+
+    # Every marker is a heartbeat that stopped without ever saying it had
+    # finished: the tab was closed, or the browser was. Nothing is live and
+    # nothing is finished, so the settle timer decides.
+    visit = min(seen, key=lambda name: seen[name]["active"])
+    return UploadActivity(
+        seconds_since_seen=seen[visit]["active"],
+        **_marker_counts(objects.upload_marker_key(book_id, visit, "active")),
     )
-    if age <= grace_seconds:
-        return UploadActivity(live=True, seconds_since_seen=age, **counts)
-    # The panel stopped writing without ever saying it had finished: the tab
-    # was closed, or the browser was. Nothing is live and nothing is
-    # finished, so the settle timer decides.
-    return UploadActivity(seconds_since_seen=age, **counts)
+
+
+def _visit_is_live(ages: dict[str, float], grace_seconds: float) -> bool:
+    """Whether one visit's markers say it is still sending.
+
+    Two conditions, and the second is the one that was missing. The
+    heartbeat must be fresh — that part was always checked. And it must not
+    have been overtaken by this visit's own finishing mark, because a panel
+    used a second time writes a new `active` while the first run's `done` is
+    still lying beside it. Reading the `done` first made the server plan the
+    book while the second batch was still going up, which is EL-097 wearing
+    a different hat.
+    """
+    active = ages.get("active")
+    if active is None or active > grace_seconds:
+        return False
+    done = ages.get("done")
+    return done is None or active < done
 
 
 def _marker_counts(key: str) -> dict[str, int | None]:
@@ -507,23 +579,23 @@ def inspect_uploads(
         skipped: list[str] = []
         root = Path(workdir) if workdir else Path(tempfile.mkdtemp(prefix="mdcs-inspect-"))
         root.mkdir(parents=True, exist_ok=True)
-        for item in found:
-            if item.key in planned:
-                continue
-            local = root / objects.safe_segment(
-                item.key.rsplit("/", 1)[-1], fallback="source"
-            )
-            try:
-                objects.download_to(item.key, local)
-                count = documents.count_pages_in_file(local)
-            except (objects.ObjectStoreError, UnreadableUpload) as exc:
+
+        # Counting happens many at a time; numbering happens once, in order.
+        # Keeping those apart is what lets the slow half be parallel without
+        # putting the book's page order at the mercy of which download
+        # finished first.
+        outstanding = [item for item in found if item.key not in planned]
+        counted = _count_pages(outstanding, root)
+
+        for item in outstanding:
+            outcome = counted.get(item.key)
+            if isinstance(outcome, str):
                 # One unreadable file must not cost the rest of the book.
                 # It is named in the result and left out of the page plan,
                 # so the pages that can be read still get read.
-                skipped.append(f"{item.key}: {exc}")
+                skipped.append(f"{item.key}: {outcome}")
                 continue
-            finally:
-                local.unlink(missing_ok=True)
+            count = int(outcome or 0)
             if count <= 0:
                 skipped.append(f"{item.key}: no pages could be found in it.")
                 continue
@@ -549,7 +621,11 @@ def inspect_uploads(
                 + (" ".join(skipped[:3]) if skipped else "")
             )
 
-        written = db.create_page_stubs(book_id, stubs)
+        written = 0
+        for start in range(0, len(stubs), STUB_WRITE_CHUNK):
+            written += db.create_page_stubs(
+                book_id, stubs[start : start + STUB_WRITE_CHUNK]
+            )
         # The stubs are written with "on conflict do nothing", so the driver
         # reporting zero is legitimate on a re-run and cannot be checked
         # directly. Reading the count back can: it is one query per book, and
@@ -579,6 +655,57 @@ def inspect_uploads(
         raise
 
 
+def _count_pages(
+    items: Sequence[objects.StoredObject],
+    root: Path,
+    *,
+    workers: int = INSPECT_WORKERS,
+) -> dict[str, int | str]:
+    """How many pages each uploaded object holds, counted many at a time.
+
+    Returns a page count per key, or a string saying why that file could not
+    be counted. A file nobody can open is a skipped file, not a failed book:
+    the same boundary the serial version kept, and the reason the return
+    type carries the failure rather than raising it.
+
+    Anything *else* going wrong still raises, and does so out of
+    :meth:`concurrent.futures.Future.result` in the calling thread — a
+    bucket that has stopped answering is not something to note against one
+    page and carry on from.
+    """
+    if not items:
+        return {}
+
+    def count_one(numbered: tuple[int, objects.StoredObject]) -> tuple[str, int | str]:
+        index, item = numbered
+        # Numbered rather than named after the key alone: two objects whose
+        # names reduce to the same safe segment would otherwise share a file
+        # on disk, and with several downloads in flight they would share it
+        # at the same moment.
+        local = root / (
+            f"{index:06d}-"
+            + objects.safe_segment(
+                item.key.rsplit("/", 1)[-1], fallback="source"
+            )
+        )
+        try:
+            objects.download_to(item.key, local)
+            return item.key, documents.count_pages_in_file(local)
+        except (objects.ObjectStoreError, UnreadableUpload) as exc:
+            return item.key, str(exc)
+        finally:
+            local.unlink(missing_ok=True)
+
+    lanes = max(1, min(int(workers), len(items)))
+    if lanes == 1:
+        return dict(count_one(pair) for pair in enumerate(items))
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=lanes) as pool:
+        return dict(pool.map(count_one, enumerate(items)))
+
+
 def modal_configured() -> bool:
     """True when this deployment can hand work to Modal.
 
@@ -602,6 +729,14 @@ def start_inspection(book_id: str) -> str:
     work runs as a detached local process, started in its own session so it
     outlives the Streamlit rerun that asked for it — the reason
     ``mdcs.background_reading`` exists, for the same reason.
+
+    **Both paths go on to read the book.** They did not, and that was the
+    hole under the upload panel's promise. Inspection ended by setting the
+    book to ``ready``, and the only thing in the whole repository that moved
+    a book from ``ready`` to ``reading`` was a browser poll — while the
+    panel, correctly, told the person they could close the tab. Close it
+    during inspection, as the wording invited, and the book stopped at
+    ``ready`` with every page planned, nothing wrong, and nothing coming.
     """
     if modal_configured():  # pragma: no cover - needs a live Modal app
         import modal
@@ -613,7 +748,9 @@ def start_inspection(book_id: str) -> str:
         return "modal"
 
     subprocess.Popen(
-        [sys.executable, str(INSPECTOR_SCRIPT), "--book", book_id],
+        # --read is the chain: inspect, then read what the inspection
+        # planned, in the one detached process.
+        [sys.executable, str(INSPECTOR_SCRIPT), "--book", book_id, "--read"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         stdin=subprocess.DEVNULL,
@@ -648,7 +785,10 @@ def start_reading(book_id: str) -> str:
         return "modal"
 
     subprocess.Popen(
-        [sys.executable, str(INSPECTOR_SCRIPT), "--book", book_id, "--read"],
+        # --read-only, not --read: the stubs this is about to read were
+        # written by the inspection that has already run, and re-inspecting
+        # would download the whole upload again to learn nothing new.
+        [sys.executable, str(INSPECTOR_SCRIPT), "--book", book_id, "--read-only"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         stdin=subprocess.DEVNULL,
@@ -740,10 +880,37 @@ def advance_book(book_id: str) -> str:
         if activity.live:
             return "upload-in-progress"
         if not found:
+            # A book that was named and then abandoned would otherwise wait
+            # for ever, and be swept for ever, at the cost of a listing of
+            # an empty prefix each time.
+            #
+            # The timestamp has to be *there* for this. `_seconds_since`
+            # reports a missing or unreadable moment as infinitely old,
+            # which is the right answer everywhere else it is used — a task
+            # that may be dead, a heartbeat that may have stopped — and the
+            # exactly wrong one here, where it would close a book that was
+            # made a second ago.
+            born = book.get("created_at")
+            if born and _seconds_since(born) >= ABANDONED_UPLOAD_SECONDS:
+                db.claim_book_status(
+                    book_id,
+                    expected="awaiting_upload",
+                    new="failed",
+                    error=(
+                        "No files ever arrived for this book. Start it "
+                        "again and send the pages."
+                    ),
+                )
+                return "abandoned"
             return "waiting-for-upload"
         if not uploads_have_settled(found, activity=activity):
             return "upload-in-progress"
-        db.set_book_status(book_id, "inspecting")
+        # Claim, do not merely announce. Two pollers reaching this line
+        # together used to both write the status and both spawn the task.
+        if not db.claim_book_status(
+            book_id, expected="awaiting_upload", new="inspecting"
+        ):
+            return "already-moving"
         try:
             start_inspection(book_id)
         except Exception as exc:
@@ -753,14 +920,22 @@ def advance_book(book_id: str) -> str:
 
     if status == "inspecting":
         # Nothing else will move this book if the task that was going to is
-        # gone, so the age of the record is the only evidence available.
-        if _seconds_since(book.get("updated_at")) < INSPECTION_TIMEOUT_SECONDS:
+        # gone, so the age of the record is the only evidence available —
+        # and the database's own clock reads it, so a container whose clock
+        # is fast cannot declare a healthy book dead.
+        if not db.claim_stalled_book(
+            book_id,
+            expected="inspecting",
+            new="inspecting",
+            older_than_seconds=INSPECTION_TIMEOUT_SECONDS,
+        ):
             return "inspecting"
-        db.set_book_status(book_id, "inspecting")
         start_inspection(book_id)
         return "inspecting-again"
 
     if status == "ready":
+        if not db.claim_book_status(book_id, expected="ready", new="reading"):
+            return "already-moving"
         try:
             where = start_reading(book_id)
         except Exception as exc:
@@ -771,13 +946,33 @@ def advance_book(book_id: str) -> str:
             return "complete"
         return "reading"
 
-    if status == "reading" and db.book_progress(book_id).complete:
-        from mdcs.cloud import tasks
+    if status == "reading":
+        if db.book_progress(book_id).complete:
+            from mdcs.cloud import tasks
 
-        moved = tasks.finish_book(book_id)
-        if moved != "complete" or not unplanned_sources(book_id):
-            return moved
-        status = "complete"
+            moved = tasks.finish_book(book_id)
+            if moved != "complete" or not unplanned_sources(book_id):
+                return moved
+            status = "complete"
+        elif _reading_has_stalled(book_id):
+            # The fan-out is gone and the pages it was going to read are
+            # still waiting. Nothing else in the pipeline can notice this:
+            # a book leaves `reading` only by reaching its total, so a lost
+            # fan-out leaves it counting towards a number it will never
+            # reach, with no control in the interface that can restart it.
+            #
+            # `start_reading` asks the database which pages are outstanding,
+            # and a page that already has a reading is not one of them, so
+            # this cannot read a page twice or write over one.
+            if db.claim_stalled_book(
+                book_id,
+                expected="reading",
+                new="reading",
+                older_than_seconds=READING_STALL_SECONDS,
+            ):
+                start_reading(book_id)
+                return "reading-again"
+            return "reading"
 
     # Past this point the book has been planned at least once. Anything that
     # reached the bucket afterwards — a file that arrived late, a second set
@@ -795,11 +990,67 @@ def advance_book(book_id: str) -> str:
         if late and uploads_have_settled(
             late, activity=upload_activity(book_id)
         ):
-            db.set_book_status(book_id, "inspecting")
+            if not db.claim_book_status(
+                book_id, expected=status, new="inspecting"
+            ):
+                return "already-moving"
             start_inspection(book_id)
             return "inspecting-late-arrivals"
 
     return status or "unknown"
+
+
+def _reading_has_stalled(
+    book_id: str, *, stall_seconds: float = READING_STALL_SECONDS
+) -> bool:
+    """Whether a book at ``reading`` has had nothing happen for too long.
+
+    Measured on the *pages*, not on the book: a book's own record is written
+    once when the reading starts and not again until it ends, so its age
+    grows steadily through a perfectly healthy run of seven hundred pages.
+    A page row, by contrast, is touched every time one is claimed, read, or
+    given up on — so if the newest of those is old, every worker is gone.
+
+    A book with no page rows at all falls back to the book's own age, which
+    is the only evidence there is.
+    """
+    try:
+        latest = db.last_page_activity(book_id)
+    except Exception:
+        return False
+    if latest is None:
+        book = db.get_book(book_id)
+        latest = (book or {}).get("updated_at")
+    return _seconds_since(latest) >= stall_seconds
+
+
+def sweep_books(*, limit: int = 200) -> dict[str, str]:
+    """Push every part-finished book along. The pipeline's clock.
+
+    Until this existed the only caller of :func:`advance_book` in the whole
+    repository was the dashboard's polling fragment, which means the
+    pipeline ran exactly as long as somebody had a browser tab open on it —
+    while the upload panel, in good faith, told them they could close it.
+
+    Deliberately cheap and deliberately dull: it walks the books that are
+    part-way through, oldest attention first, and calls the same function a
+    watching browser would. Every transition it can make is a claim, so
+    running this and a browser poll and a second sweeper at the same moment
+    produces the same book as running any one of them.
+
+    One book's failure is not allowed to end the sweep — the next book has
+    nothing to do with it — so each is caught and reported in the result.
+    """
+    outcomes: dict[str, str] = {}
+    for book in db.books_in_flight(limit=limit):
+        book_id = str(book.get("id") or "")
+        if not book_id:
+            continue
+        try:
+            outcomes[book_id] = advance_book(book_id)
+        except Exception as exc:
+            outcomes[book_id] = f"error: {str(exc)[:200]}"
+    return outcomes
 
 
 def unplanned_sources(book_id: str) -> list[objects.StoredObject]:
@@ -828,7 +1079,12 @@ __all__ = [
     "UPLOAD_CONTENT_TYPE",
     "UPLOAD_SETTLE_SECONDS",
     "INSPECTION_TIMEOUT_SECONDS",
+    "ABANDONED_UPLOAD_SECONDS",
+    "INSPECT_WORKERS",
+    "READING_STALL_SECONDS",
+    "STUB_WRITE_CHUNK",
     "advance_book",
+    "sweep_books",
     "UploadSession",
     "discover_uploads",
     "inspect_uploads",

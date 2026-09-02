@@ -32,6 +32,14 @@ rewritten every few seconds for as long as it is sending, and ``done``,
 written once when it stops. They travel by the same durable route as the
 pages and are subject to the same rule — an object that is not there means
 nothing is claimed, and the server falls back to the timer.
+
+**One panel, many sends.** The slot a file is written to becomes its page
+number, so the panel keeps its place in the pool across every send it makes
+rather than beginning again at the first destination. A person whose upload
+partly failed is told to choose those files again, and before this the
+second attempt landed on slots 0, 1, 2 — over the opening pages of the book
+they had just sent, silently, because writing over a key that already exists
+is a successful PUT.
 """
 
 from __future__ import annotations
@@ -243,6 +251,14 @@ _PANEL_TEMPLATE = """
   const sendingLabel = document.getElementById("sendingLabel");
   const failedLabel = document.getElementById("failedLabel");
   let running = false;
+  // Which destination the next file goes to, across *every* send this panel
+  // makes — not just the current one. It used to be declared inside the
+  // send loop, so a second use of the panel started again at slot 0. That
+  // matters because the slot number is the page number: the summary below
+  // tells a person whose files failed to "choose those files again", and
+  // doing so wrote them over the opening pages of their own book. A PUT on
+  // top of an existing key succeeds, so nothing anywhere reported it.
+  let nextSlot = 0;
 
   // The return channel. Everything the server needs to know about this
   // upload is written to two objects in the bucket: `active`, rewritten
@@ -434,9 +450,18 @@ _PANEL_TEMPLATE = """
 
     // More files than destinations should send the ones there is room for,
     // not refuse the lot. The pool is sized for the longest book anyone is
-    // expected to bring, so this is a guard rather than a workflow.
-    const files = chosen.slice(0, slots.length);
+    // expected to bring, so this is a guard rather than a workflow. What is
+    // left is what has not already been used by an earlier send.
+    const room = Math.max(0, slots.length - nextSlot);
+    const files = chosen.slice(0, room);
     const overflow = chosen.length - files.length;
+    if (!files.length) {
+      summary.className = "";
+      summary.textContent =
+        "This panel has no destinations left. Reload the page to add more " +
+        "pages to this book.";
+      return;
+    }
 
     running = true;
     choose.disabled = true;
@@ -495,13 +520,15 @@ _PANEL_TEMPLATE = """
     }
     tick();
 
+    const base = nextSlot;
+    nextSlot += files.length;
     let cursor = 0;
     async function worker() {
       while (cursor < files.length) {
         const index = cursor++;
         started += 1;
         tick();
-        if (await send(files[index], slots[index], row(files[index]))) {
+        if (await send(files[index], slots[base + index], row(files[index]))) {
           stored += 1;
         } else {
           failed += 1;
@@ -546,7 +573,8 @@ _PANEL_TEMPLATE = """
       summary.className = "";
       summary.textContent =
         stored + " of " + files.length + " file(s) stored. The ones named " +
-        "above were not: choose those files again and send them." + tail;
+        "above were not: choose those files again and send them — they are " +
+        "added after the pages already stored, never over them." + tail;
     }
   }
 

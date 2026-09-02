@@ -491,6 +491,9 @@ class SchemaAgreementTests(unittest.TestCase):
         "index", "primary", "key", "references", "cascade", "default",
         "text", "integer", "uuid", "timestamptz", "bigint", "sum",
         "interval", "minute", "max", "group",
+        # `make_interval(secs => ...)` is how a claim measures staleness
+        # against the database's own clock rather than the caller's.
+        "make_interval", "secs",
     }
     #: Aliases the aggregate query invents for its own output.
     ALIASES = {
@@ -502,6 +505,7 @@ class SchemaAgreementTests(unittest.TestCase):
         "review_blocks",
         "review_pages",
         "highest",
+        "latest",
     }
 
     def _identifiers(self, block: str) -> str:

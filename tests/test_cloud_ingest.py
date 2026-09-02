@@ -5,6 +5,7 @@ import sys
 import tempfile
 import json
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -445,6 +446,360 @@ class UploadActivityTests(IngestTestCase):
         activity = ingest.upload_activity(session.book_id)
         self.assertTrue(activity.live)
         self.assertIsNone(activity.expected)
+
+
+class TwoPanelsOnOneBookTests(IngestTestCase):
+    """A `done` marker must never speak for an upload that is still going.
+
+    Two ways this happens, and neither was caught. A person uses the panel
+    twice — the summary tells them to, when some files fail — and the second
+    send writes a fresh `active` beside the first send's `done`, in the same
+    visit. Or two tabs are open on one book, and one of them finishes while
+    the other is still sending. Both used to be read as "finished", and a
+    book read as finished mid-upload is planned from the part of itself that
+    happened to have arrived (EL-097).
+    """
+
+    def mark(self, book_id: str, visit: str, kind: str, body: dict, *, age: float) -> None:
+        self.store.put(
+            objects.upload_marker_key(book_id, visit, kind),
+            json.dumps(body).encode("utf-8"),
+            age_seconds=age,
+        )
+
+    def test_a_second_send_in_one_visit_is_not_read_as_finished(self) -> None:
+        session = self.a_book()
+        # The first send's finishing mark, then the second send's heartbeat.
+        self.mark(session.book_id, "v1", "done", {"stored": 3}, age=40.0)
+        self.mark(
+            session.book_id, "v1", "active",
+            {"expected": 8, "stored": 2}, age=3.0,
+        )
+        activity = ingest.upload_activity(session.book_id)
+        self.assertTrue(activity.live, "a live heartbeat lost to a stale done")
+        self.assertFalse(activity.finished)
+        self.assertEqual(activity.expected, 8)
+
+    def test_a_live_tab_outranks_another_tab_that_finished(self) -> None:
+        session = self.a_book()
+        # v2 finished three seconds ago; v1 is still going and its heartbeat
+        # is five seconds old. The freshest *marker* is v2's, and picking by
+        # that is what used to plan the book while v1 was still sending.
+        self.mark(session.book_id, "v1", "active", {"expected": 700, "stored": 90}, age=5.0)
+        self.mark(session.book_id, "v2", "done", {"stored": 4}, age=3.0)
+        activity = ingest.upload_activity(session.book_id)
+        self.assertTrue(activity.live)
+        self.assertFalse(activity.finished)
+        self.assertEqual(activity.expected, 700)
+
+    def test_a_book_with_a_live_panel_is_not_planned(self) -> None:
+        session = self.a_book()
+        self.upload(session, 0, b"page", age=600.0)
+        self.mark(session.book_id, "v1", "done", {"stored": 1}, age=60.0)
+        self.mark(session.book_id, "v1", "active", {"expected": 40}, age=2.0)
+        with patch.object(ingest, "start_inspection") as inspection:
+            self.assertEqual(
+                ingest.advance_book(session.book_id), "upload-in-progress"
+            )
+        inspection.assert_not_called()
+
+    def test_a_send_that_really_did_finish_is_still_believed(self) -> None:
+        # The fix must not turn every `done` into "maybe". One send, one
+        # heartbeat, one finishing mark written after it.
+        session = self.a_book()
+        self.mark(session.book_id, "v1", "active", {"expected": 4, "stored": 4}, age=12.0)
+        self.mark(session.book_id, "v1", "done", {"expected": 4, "stored": 4}, age=2.0)
+        activity = ingest.upload_activity(session.book_id)
+        self.assertTrue(activity.finished)
+        self.assertFalse(activity.live)
+
+
+class OnlyOneCallerStartsTheWorkTests(IngestTestCase):
+    """Two watchers of one book must not both spawn the same work.
+
+    Every transition used to be a plain write: read the status, write the
+    next one, spawn the task. Two browser polls a millisecond apart both
+    read `ready`, both wrote `reading`, and both fanned the same seven
+    hundred pages out — every page read twice, paid for twice, and the
+    second reading writing an identical row over the first, so nothing in
+    the database ever showed that it had happened.
+    """
+
+    def a_ready_book(self) -> str:
+        session = self.a_book()
+        self.upload(session, 0, b"page", age=600.0)
+        self.inspect(session.book_id)
+        return session.book_id
+
+    def test_only_one_of_two_pollers_starts_the_reading(self) -> None:
+        book_id = self.a_ready_book()
+        self.assertEqual(
+            self.database.get_book(book_id)["status"], "ready"
+        )
+        spawns: list[str] = []
+        with patch.object(
+            ingest,
+            "start_reading",
+            lambda book: (spawns.append(book), "modal")[1],
+        ):
+            first = ingest.advance_book(book_id)
+            second = ingest.advance_book(book_id)
+        self.assertEqual(first, "reading")
+        self.assertEqual(second, "reading")
+        self.assertEqual(
+            spawns, [book_id], "the pages were handed out twice"
+        )
+
+    def test_only_one_of_two_pollers_starts_the_inspection(self) -> None:
+        session = self.a_book()
+        self.upload(session, 0, b"page", age=600.0)
+        starts: list[str] = []
+        with patch.object(
+            ingest, "start_inspection", lambda book: starts.append(book)
+        ):
+            first = ingest.advance_book(session.book_id)
+            second = ingest.advance_book(session.book_id)
+        self.assertEqual(first, "inspecting")
+        self.assertEqual(second, "inspecting")
+        self.assertEqual(starts, [session.book_id])
+
+    def test_the_loser_does_not_report_that_it_moved_the_book(self) -> None:
+        book_id = self.a_ready_book()
+        self.database.set_book_status(book_id, "reading")
+        with patch.object(ingest, "start_reading") as reading:
+            self.assertEqual(ingest.advance_book(book_id), "reading")
+        reading.assert_not_called()
+
+
+class TheBookThatStoppedReadingTests(IngestTestCase):
+    """A lost fan-out used to leave a book counting towards a total for ever.
+
+    A book leaves `reading` only when its pages add up to its total, so a
+    spawn that never landed — or containers taken away mid-run — left the
+    book stuck with pages still pending, no worker anywhere, and no control
+    in the interface that could restart it. The stale-page reclaim in
+    `db.pending_page_jobs` was written for exactly this and could not be
+    reached from the state it was written for.
+    """
+
+    def a_reading_book(self, pages: int = 3) -> str:
+        session = self.a_book()
+        for slot in range(pages):
+            self.upload(session, slot, b"page", age=600.0)
+        self.inspect(session.book_id)
+        self.database.set_book_status(session.book_id, "reading")
+        return session.book_id
+
+    def age_everything(self, book_id: str, seconds: float) -> None:
+        """Push this book and its pages that far into the past."""
+        moment = datetime.now(timezone.utc) - timedelta(seconds=seconds)
+        self.database.books[book_id]["updated_at"] = moment
+        for key, page in self.database.pages.items():
+            if key[0] == book_id:
+                page["updated_at"] = moment
+
+    def test_a_book_whose_pages_stopped_moving_is_started_again(self) -> None:
+        book_id = self.a_reading_book()
+        self.age_everything(book_id, ingest.READING_STALL_SECONDS + 60)
+        with patch.object(
+            ingest, "start_reading", return_value="modal"
+        ) as reading:
+            self.assertEqual(ingest.advance_book(book_id), "reading-again")
+        reading.assert_called_once_with(book_id)
+
+    def test_a_book_that_is_merely_slow_is_left_alone(self) -> None:
+        book_id = self.a_reading_book()
+        self.age_everything(book_id, ingest.READING_STALL_SECONDS - 60)
+        with patch.object(ingest, "start_reading") as reading:
+            self.assertEqual(ingest.advance_book(book_id), "reading")
+        reading.assert_not_called()
+
+    def test_the_restart_happens_once_not_on_every_poll(self) -> None:
+        # The claim refreshes the book's own timestamp, so the next caller a
+        # second later finds a book that is no longer stale.
+        book_id = self.a_reading_book()
+        self.age_everything(book_id, ingest.READING_STALL_SECONDS + 60)
+        starts: list[str] = []
+        with patch.object(
+            ingest,
+            "start_reading",
+            lambda book: (starts.append(book), "modal")[1],
+        ):
+            ingest.advance_book(book_id)
+            ingest.advance_book(book_id)
+            ingest.advance_book(book_id)
+        self.assertEqual(starts, [book_id])
+
+    def test_a_finished_book_is_settled_rather_than_restarted(self) -> None:
+        book_id = self.a_reading_book(2)
+        for page in (1, 2):
+            self.database.write_page_result(
+                book_id=book_id, page_number=page, text="read"
+            )
+        self.age_everything(book_id, ingest.READING_STALL_SECONDS + 60)
+        with patch("mdcs.cloud.tasks.db", self.database):
+            with patch.object(ingest, "start_reading") as reading:
+                self.assertEqual(ingest.advance_book(book_id), "complete")
+        reading.assert_not_called()
+
+
+class TheSweepTests(IngestTestCase):
+    """The pipeline's clock, which for a long time was a browser tab.
+
+    `advance_book` had exactly one caller in the repository — the
+    dashboard's polling fragment — while the upload panel told the person
+    they could close the tab. Everything else in the pipeline is durable;
+    only the thing that noticed was not.
+    """
+
+    def test_it_advances_a_book_nobody_is_watching(self) -> None:
+        session = self.a_book()
+        self.upload(session, 0, b"page", age=600.0)
+        with patch.object(ingest, "start_inspection") as inspection:
+            outcomes = ingest.sweep_books()
+        self.assertEqual(outcomes.get(session.book_id), "inspecting")
+        inspection.assert_called_once_with(session.book_id)
+
+    def test_a_finished_book_is_not_swept(self) -> None:
+        session = self.a_book()
+        self.database.set_book_status(session.book_id, "complete")
+        self.assertEqual(ingest.sweep_books(), {})
+
+    def test_one_books_failure_does_not_end_the_sweep(self) -> None:
+        first = self.a_book()
+        self.upload(first, 0, b"page", age=600.0)
+        second = self.a_book()
+        self.upload(second, 0, b"page", age=600.0)
+        calls: list[str] = []
+
+        def explode_once(book_id: str) -> None:
+            calls.append(book_id)
+            if book_id == first.book_id:
+                raise RuntimeError("modal is unreachable")
+
+        with patch.object(ingest, "start_inspection", explode_once):
+            outcomes = ingest.sweep_books()
+        self.assertEqual(sorted(calls), sorted([first.book_id, second.book_id]))
+        self.assertTrue(outcomes[first.book_id].startswith("error:"))
+        self.assertEqual(outcomes[second.book_id], "inspecting")
+
+    def test_two_sweeps_at_once_start_the_work_once(self) -> None:
+        session = self.a_book()
+        self.upload(session, 0, b"page", age=600.0)
+        starts: list[str] = []
+        with patch.object(
+            ingest, "start_inspection", lambda book: starts.append(book)
+        ):
+            ingest.sweep_books()
+            ingest.sweep_books()
+        self.assertEqual(starts, [session.book_id])
+
+    def test_a_book_nobody_ever_uploaded_to_is_eventually_closed(self) -> None:
+        session = self.a_book()
+        self.database.books[session.book_id]["created_at"] = (
+            datetime.now(timezone.utc)
+            - timedelta(seconds=ingest.ABANDONED_UPLOAD_SECONDS + 60)
+        )
+        self.assertEqual(ingest.advance_book(session.book_id), "abandoned")
+        self.assertEqual(
+            self.database.get_book(session.book_id)["status"], "failed"
+        )
+
+    def test_a_book_made_a_moment_ago_is_not_closed(self) -> None:
+        session = self.a_book()
+        self.assertEqual(
+            ingest.advance_book(session.book_id), "waiting-for-upload"
+        )
+
+
+class InspectingManyFilesAtOnceTests(IngestTestCase):
+    """Counting is parallel; numbering is not.
+
+    Inspection is bounded by transfer and renders nothing, so it is the part
+    of the pipeline with the most to gain from being done many at a time.
+    What must not change is the book: page numbers come from the sorted slot
+    order, never from which download happened to finish first.
+    """
+
+    def test_the_page_order_does_not_depend_on_the_download_order(self) -> None:
+        session = self.a_book()
+        for slot in range(12):
+            self.upload(session, slot, f"page-{slot}".encode(), age=600.0)
+
+        real_download = self.store.download_to
+        order: list[str] = []
+
+        def jumbled(key: str, destination, **kwargs):
+            # Finish the later files first, which is what a pool of
+            # sixteen lanes against a real bucket does anyway.
+            order.append(key)
+            return real_download(key, destination, **kwargs)
+
+        with patch.object(self.store, "download_to", jumbled):
+            result = self.inspect(session.book_id)
+
+        self.assertEqual(result.total_pages, 12)
+        pages = self.database.pages_in_order(session.book_id)
+        self.assertEqual(
+            [page["source_key"] for page in pages],
+            [
+                objects.source_key(session.book_id, session.upload_batch, slot)
+                for slot in range(12)
+            ],
+        )
+
+    def test_every_file_gets_its_own_scratch_file(self) -> None:
+        # Two downloads in flight that shared a path on disk would hand one
+        # file's bytes to the other's page count.
+        session = self.a_book()
+        for slot in range(6):
+            self.upload(session, slot, f"page-{slot}".encode(), age=600.0)
+        seen: list[str] = []
+        real_download = self.store.download_to
+
+        def note(key: str, destination, **kwargs):
+            seen.append(str(destination))
+            return real_download(key, destination, **kwargs)
+
+        with patch.object(self.store, "download_to", note):
+            self.inspect(session.book_id)
+        self.assertEqual(len(seen), len(set(seen)))
+
+    def test_one_unreadable_file_still_costs_only_itself(self) -> None:
+        session = self.a_book()
+        for slot in range(4):
+            self.upload(session, slot, f"page-{slot}".encode(), age=600.0)
+        bad = objects.source_key(session.book_id, session.upload_batch, 2)
+        real_download = self.store.download_to
+
+        def refuse_one(key: str, destination, **kwargs):
+            if key == bad:
+                raise objects.ObjectStoreError("it could not be downloaded")
+            return real_download(key, destination, **kwargs)
+
+        with patch.object(self.store, "download_to", refuse_one):
+            result = self.inspect(session.book_id)
+        self.assertEqual(result.total_pages, 3)
+        self.assertEqual(len(result.skipped), 1)
+        self.assertIn(bad, result.skipped[0])
+
+    def test_the_stubs_are_written_in_batches(self) -> None:
+        session = self.a_book()
+        for slot in range(ingest.STUB_WRITE_CHUNK + 5):
+            self.upload(session, slot, b"p", age=600.0)
+        batches: list[int] = []
+        real_create = self.database.create_page_stubs
+
+        def counted(book_id: str, stubs):
+            listed = list(stubs)
+            batches.append(len(listed))
+            return real_create(book_id, listed)
+
+        with patch.object(self.database, "create_page_stubs", counted):
+            result = self.inspect(session.book_id)
+        self.assertEqual(result.total_pages, ingest.STUB_WRITE_CHUNK + 5)
+        self.assertGreater(len(batches), 1, "written in one statement")
+        self.assertTrue(all(size <= ingest.STUB_WRITE_CHUNK for size in batches))
 
 
 class SettlingWithAPanelTests(IngestTestCase):
