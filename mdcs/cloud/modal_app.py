@@ -64,7 +64,28 @@ image = (
         "google-genai>=1.60,<2",
         "boto3>=1.34,<2",
         "psycopg[binary]>=3.2,<4",
+        # A worker hands work to other workers — `sweep` starts an
+        # inspection, an inspection starts a reading — so the client has to
+        # be in here, not only on the machine that deployed it.
+        "modal>=0.64,<2",
     )
+    # A container has to know the name of the app it is running in.
+    #
+    # `ingest.modal_configured()` asks for two things: the client library
+    # and MDCS_MODAL_APP. On Render both are set, so the web process hands
+    # work to Modal correctly. Inside a Modal container neither was, and
+    # the failure is silent by design — `start_inspection` falls back to a
+    # detached local subprocess, which is right on a laptop and useless
+    # here, because the container exits the moment the function returns and
+    # takes the subprocess with it. The book sits at `inspecting` for ever,
+    # and the sweep that was meant to rescue it puts every book into that
+    # state. Verified on the live app: a book the sweep moved to
+    # `inspecting` never left it, while `inspect_book.remote()` on the same
+    # book finished in 9.5 seconds (EL-099).
+    #
+    # Baked into the image rather than added to the secret so it cannot
+    # drift from the app it is actually deployed as.
+    .env({"MDCS_MODAL_APP": APP_NAME})
     # The MDCS package itself travels with the image rather than being
     # installed from an index, so a worker always runs the code that was
     # deployed with it.

@@ -2727,3 +2727,42 @@ close-up-check failure.
   the other. A portable document generator must package the glyph resource it
   requires, and sibling output formats must not share an all-or-nothing
   failure boundary.
+
+## EL-099 — A worker that hands work to another worker needs the same settings the web process has
+
+- **Date:** 2026-09-02
+- **Status:** Resolved and verified live
+- **Area:** Cloud pipeline / Modal deployment / silent fallback
+- **Observation:** The new `sweep` function — the scheduled clock that lets a
+  book finish with nobody watching — moved a live pilot book from
+  `awaiting_upload` to `inspecting` and then left it there. Repeated sweeps
+  returned `inspecting` for the same book and made no further progress. The
+  same book, passed to `inspect_book.remote()` by hand, finished in **9.5
+  seconds** and returned `{'source_count': 6, 'total_pages': 6,
+  'reading_started': True}`.
+- **Cause:** `ingest.modal_configured()` asks for two things: the `modal`
+  client and `MDCS_MODAL_APP`. Both are set on Render, so the *web* process
+  hands work to Modal correctly, and every test of that path passed. Inside a
+  Modal container neither was present — the worker image installed no `modal`
+  client, and `MDCS_MODAL_APP` lives in Render's environment rather than in
+  the `mdcs-secrets` secret. So `start_inspection`, called from the sweep,
+  took its fallback branch: a detached local subprocess. That is exactly
+  right on a laptop and useless in a container, which exits the moment the
+  function returns and takes the subprocess with it.
+- **Why it would have been expensive:** the sweep is what puts a book into
+  `inspecting`. Every book it touched would have entered a state nothing
+  could leave, waited out the 30-minute inspection timeout, been restarted by
+  the sweep, and failed the same way — indefinitely. It would have appeared
+  only on a book nobody was watching, which is the precise case the sweep was
+  built for, and never in a test, because a test process is not a Modal
+  container.
+- **Correction:** `modal` is now in the worker image, and the image carries
+  `MDCS_MODAL_APP` baked from `APP_NAME` — the app's own deployed name —
+  rather than depending on a secret that can drift from it.
+- **Lesson:** A silent fallback is only safe where the fallback works. This
+  one degrades from "hand it to Modal" to "run it beside me", and the second
+  half of that sentence is false in a container. When a capability check
+  guards a fallback, test the check *in every environment that runs it* —
+  a worker that dispatches work is a client too, and needs a client's
+  configuration. Verifying it from the machine that deploys it proves
+  nothing about the machine that runs it (compare EL-094).
