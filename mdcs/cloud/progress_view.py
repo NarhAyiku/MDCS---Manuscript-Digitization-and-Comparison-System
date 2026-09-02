@@ -87,6 +87,38 @@ _STATUS_WORDS = {
 }
 
 
+def upload_line(activity: ingest.UploadActivity) -> str:
+    """What the browser says about the upload, in the reader's own terms.
+
+    Worth a line of its own because the count that matters during an upload
+    is not in the database yet. A book that says "45 pages" while the
+    browser is on file 82 of 700 looks finished and is not — and that is
+    exactly what a person watching this page was shown, with nothing to
+    tell them otherwise.
+    """
+    if activity.expected is None:
+        return ""
+    stored = activity.stored or 0
+    expected = activity.expected
+    failed = f", {activity.failed:,} could not be sent" if activity.failed else ""
+    if activity.live:
+        return (
+            f"Your browser is sending {expected:,} file(s) — {stored:,} "
+            f"stored so far{failed}. Keep this tab open until it finishes."
+        )
+    if activity.finished:
+        if stored < expected:
+            return (
+                f"Your browser sent {stored:,} of {expected:,} file(s)"
+                f"{failed}. The ones that did not arrive can be added again."
+            )
+        return f"All {stored:,} file(s) arrived in storage."
+    return (
+        f"The browser that was sending {expected:,} file(s) stopped at "
+        f"{stored:,}. Add the rest whenever you are ready."
+    )
+
+
 def status_line(book: Mapping[str, Any], progress: db.BookProgress) -> str:
     """One sentence saying where this book has got to.
 
@@ -309,6 +341,7 @@ def render_book_dashboard(
     poll_seconds: float = DEFAULT_POLL_SECONDS,
     advance: bool = True,
     on_missing: Callable[[], None] | None = None,
+    keep_live: bool = False,
 ) -> None:
     """Watch one book, live, and keep it moving while anyone is watching.
 
@@ -321,6 +354,15 @@ def render_book_dashboard(
 
     Only this fragment reruns on the poll. Anything else on the page — a
     half-typed title, an open uploader — is untouched.
+
+    ``keep_live`` is for the one case where that is not enough: a book that
+    has already finished, with an upload panel open above it adding more
+    pages. A finished book normally stops polling and crosses the boundary
+    with one **whole-app** rerun, and a whole-app rerun re-draws the page
+    around the panel — which destroys the iframe and every file it had not
+    sent yet. Set this while a panel is open and the fragment keeps polling
+    instead, so the new pages are noticed without the rerun that would lose
+    them.
     """
 
     try:
@@ -331,7 +373,11 @@ def render_book_dashboard(
     run_every = (
         None
         if initial_book is None
-        or str(initial_book.get("status") or "") in _TERMINAL_BOOK_STATUSES
+        or (
+            not keep_live
+            and str(initial_book.get("status") or "")
+            in _TERMINAL_BOOK_STATUSES
+        )
         else poll_seconds
     )
 
@@ -369,6 +415,7 @@ def render_book_dashboard(
         # appears to be loading even though every page is already present.
         if (
             run_every is not None
+            and not keep_live
             and str(book.get("status") or "") in _TERMINAL_BOOK_STATUSES
         ):
             st.rerun(scope="app")
@@ -376,6 +423,16 @@ def render_book_dashboard(
         progress = db.book_progress(book_id)
         st.markdown(f"#### {book.get('title') or 'Untitled book'}")
         st.caption(status_line(book, progress))
+        # While the files are still going up, the browser knows a count the
+        # database does not have yet. Showing it is what makes an upload
+        # that fell short visible while it can still be put right.
+        if str(book.get("status") or "") == "awaiting_upload":
+            try:
+                said = upload_line(ingest.upload_activity(book_id))
+            except Exception:
+                said = ""
+            if said:
+                st.caption(said)
         render_progress(book, progress)
 
         finished = db.completed_pages(book_id, limit=RECENT_PAGE_LIMIT)
@@ -488,4 +545,5 @@ __all__ = [
     "render_page_preview",
     "render_progress",
     "status_line",
+    "upload_line",
 ]

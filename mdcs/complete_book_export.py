@@ -74,7 +74,11 @@ from mdcs.complete_book import (
     RenderPage,
     build_render_plan,
 )
-from mdcs.exporters import _unicode_font_path
+# Imported as a module, not as two names. Binding the functions here would
+# freeze whatever `mdcs.exporters` held at import time, and this module is
+# imported lazily — inside the export call — so "at import time" is
+# whenever the first book in a process happens to be built.
+from mdcs import exporters
 
 INK_RGB = (26, 26, 26)
 MUTED_HEX = "#6B6E66"
@@ -98,6 +102,17 @@ _SERIF_FONT_CANDIDATES = (
         "regular": "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
         "bold": "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
         "italic": "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf",
+    },
+    # Last, and always present: the faces MDCS carries. A book set in these
+    # is a properly typeset book — regular, bold and italic — rather than
+    # the single-weight fallback a machine with no fonts would otherwise
+    # get.
+    {
+        "regular": str(exporters.VENDORED_FONT_DIRECTORY / "DejaVuSerif.ttf"),
+        "bold": str(exporters.VENDORED_FONT_DIRECTORY / "DejaVuSerif-Bold.ttf"),
+        "italic": str(
+            exporters.VENDORED_FONT_DIRECTORY / "DejaVuSerif-Italic.ttf"
+        ),
     },
 )
 
@@ -839,12 +854,9 @@ def complete_book_pdf_bytes(
     except ImportError as exc:  # pragma: no cover - handled by readiness UI
         raise RuntimeError("PDF export support is not installed.") from exc
 
-    unicode_font = _unicode_font_path()
+    unicode_font = exporters._unicode_font_path()
     if unicode_font is None:
-        raise RuntimeError(
-            "A Unicode font is required to export Ghanaian and phonetic "
-            "characters as PDF."
-        )
+        raise RuntimeError(exporters.missing_unicode_font_message())
 
     def register(name: str, path: str) -> bool:
         try:

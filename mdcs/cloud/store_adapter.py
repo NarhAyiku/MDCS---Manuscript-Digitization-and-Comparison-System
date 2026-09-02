@@ -66,11 +66,26 @@ class CloudBookError(RuntimeError):
 
 @dataclass(frozen=True)
 class CloudBookFiles:
-    """The two finished editions produced from one assembled cloud book."""
+    """The finished editions produced from one assembled cloud book.
+
+    Either edition may be ``None``, and that is the point. The two are built
+    from the same assembled draft but by different machinery — Word names a
+    font, PDF must embed one — so they do not fail together. Returning a pair
+    and raising on the first failure meant a server with no Unicode font
+    threw away a perfectly good Word file on its way to reporting that the
+    PDF could not be drawn (EL-098). Whichever edition built is handed over;
+    ``pdf_error`` and ``docx_error`` say why the other did not.
+    """
 
     title: str
-    docx: bytes
-    pdf: bytes
+    docx: bytes | None = None
+    pdf: bytes | None = None
+    docx_error: str = ""
+    pdf_error: str = ""
+
+    @property
+    def any_built(self) -> bool:
+        return bool(self.docx) or bool(self.pdf)
 
 
 def _page_id(row: Mapping[str, Any], document: LayoutDocument | None) -> str:
@@ -445,19 +460,32 @@ def cloud_book_exports(
         if include_images:
             store.download_page_images()
         resolver = store.image_path_for if include_images else None
-        return CloudBookFiles(
+
+        def build(maker) -> tuple[bytes | None, str]:
+            try:
+                return (
+                    maker(
+                        draft,
+                        include_images=include_images,
+                        image_path_for=resolver,
+                    ),
+                    "",
+                )
+            except Exception as exc:
+                return None, str(exc)
+
+        docx, docx_error = build(complete_book_docx_bytes)
+        pdf, pdf_error = build(complete_book_pdf_bytes)
+        files = CloudBookFiles(
             title=draft.title,
-            docx=complete_book_docx_bytes(
-                draft,
-                include_images=include_images,
-                image_path_for=resolver,
-            ),
-            pdf=complete_book_pdf_bytes(
-                draft,
-                include_images=include_images,
-                image_path_for=resolver,
-            ),
+            docx=docx,
+            pdf=pdf,
+            docx_error=docx_error,
+            pdf_error=pdf_error,
         )
+        if not files.any_built:
+            raise CloudBookError(docx_error or pdf_error or "Nothing built.")
+        return files
 
 
 __all__ = [

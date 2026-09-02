@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import io
+import os
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -55,14 +56,122 @@ def word_bytes(text: str, title: str = "Digitized Manuscript") -> bytes:
     return output.getvalue()
 
 
-def _unicode_font_path() -> Path | None:
-    candidates = (
-        Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
-        Path("/Library/Fonts/Arial Unicode.ttf"),
-        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
-        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+#: The font MDCS carries itself, used when the machine has none of its own.
+#:
+#: A PDF embeds the glyphs it draws, so this is a property of the machine
+#: doing the export and not of the book. A reader only found the old path
+#: lookup was incomplete after finishing a book and being told a Unicode
+#: font was required, with no edition handed over (EL-098).
+#: Installing one in the image fixes that image; carrying one fixes every
+#: image, including the next base image somebody moves to. DejaVu is
+#: redistributable — see assets/fonts/LICENSE-DejaVu.txt — and covers the
+#: Ghanaian and phonetic range in all three weights the book is set in.
+VENDORED_FONT_DIRECTORY = Path(__file__).resolve().parent.parent / "assets" / "fonts"
+
+#: Where a Unicode face may be found, in the order they are preferred.
+#:
+#: This used to be four hard-coded file paths, two of which were the same
+#: path typed twice. The affected export found none of them and failed with
+#: "A Unicode font is required," without saying which file was expected
+#: (EL-098). The list is now a search: named files first, then any of the
+#: known family file names inside any of the known font directories, so a
+#: base image that puts DejaVu somewhere slightly different still works.
+_UNICODE_FONT_FILES = (
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    "/Library/Fonts/Arial Unicode.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+    "/usr/local/share/fonts/DejaVuSans.ttf",
+)
+
+#: Directories swept for :data:`_UNICODE_FONT_NAMES` when none of the exact
+#: paths above exists.
+_FONT_DIRECTORIES = (
+    "/usr/share/fonts",
+    "/usr/local/share/fonts",
+    "/Library/Fonts",
+    "/System/Library/Fonts/Supplemental",
+)
+
+#: File names that carry the Ghanaian and phonetic range, best first.
+_UNICODE_FONT_NAMES = (
+    "DejaVuSans.ttf",
+    "DejaVuSerif.ttf",
+    "FreeSerif.ttf",
+    "FreeSans.ttf",
+    "NotoSans-Regular.ttf",
+    "LiberationSans-Regular.ttf",
+)
+
+
+def vendored_font(name: str = "DejaVuSerif.ttf") -> Path | None:
+    """One of the font files shipped with MDCS, if it is still there."""
+    candidate = VENDORED_FONT_DIRECTORY / name
+    return candidate if candidate.is_file() else None
+
+
+def unicode_font_search_paths() -> tuple[str, ...]:
+    """Everything :func:`_unicode_font_path` would look at, in order.
+
+    Exposed so a failure can say where it looked rather than only that it
+    failed, and so ``scripts/mdcs_doctor.py`` can report the same list
+    before anybody discovers the gap by losing a finished book to it.
+    """
+    override = (os.environ.get("MDCS_UNICODE_FONT") or "").strip()
+    return (
+        ((override,) if override else ())
+        + _UNICODE_FONT_FILES
+        + tuple(
+            f"{directory}/**/{name}"
+            for directory in _FONT_DIRECTORIES
+            for name in _UNICODE_FONT_NAMES
+        )
+        + (str(VENDORED_FONT_DIRECTORY / "DejaVuSerif.ttf"),)
     )
-    return next((path for path in candidates if path.exists()), None)
+
+
+def _unicode_font_path() -> Path | None:
+    """A font file covering the Ghanaian and phonetic range, or ``None``.
+
+    ``MDCS_UNICODE_FONT`` names one explicitly and wins outright, which is
+    the escape hatch for an image whose fonts live somewhere this does not
+    think to look.
+    """
+    override = (os.environ.get("MDCS_UNICODE_FONT") or "").strip()
+    if override and Path(override).is_file():
+        return Path(override)
+    for candidate in _UNICODE_FONT_FILES:
+        if Path(candidate).is_file():
+            return Path(candidate)
+    for directory in _FONT_DIRECTORIES:
+        root = Path(directory)
+        if not root.is_dir():
+            continue
+        for name in _UNICODE_FONT_NAMES:
+            found = next(root.rglob(name), None)
+            if found is not None:
+                return found
+    # Nothing installed. MDCS carries its own rather than failing, so a PDF
+    # can be drawn on a machine with no fonts at all.
+    return vendored_font()
+
+
+def missing_unicode_font_message() -> str:
+    """What to say, and what to do about it, when no such font is installed.
+
+    A message that only states the requirement leaves the reader with a
+    finished book and nothing to act on. This one names the fix.
+    """
+    return (
+        "A Unicode font is required to export Ghanaian and phonetic "
+        "characters as PDF, and none could be found — not even the one "
+        f"MDCS carries at {VENDORED_FONT_DIRECTORY}, which suggests it was "
+        "left out of this deployment. Restore it, install the DejaVu fonts "
+        "(on Debian or Ubuntu: apt-get install fonts-dejavu-core "
+        "fonts-dejavu-extra), or set MDCS_UNICODE_FONT to the full path of "
+        "a font file that covers them. The Word edition does not need one "
+        "and is unaffected."
+    )
 
 
 def pdf_bytes(text: str, title: str = "Digitized Manuscript") -> bytes:
@@ -85,10 +194,7 @@ def pdf_bytes(text: str, title: str = "Digitized Manuscript") -> bytes:
 
     unicode_font = _unicode_font_path()
     if unicode_font is None:
-        raise RuntimeError(
-            "A Unicode font is required to export Ghanaian and phonetic "
-            "characters as PDF."
-        )
+        raise RuntimeError(missing_unicode_font_message())
     try:
         pdfmetrics.registerFont(TTFont("MDCSUnicode", str(unicode_font)))
     except Exception as exc:

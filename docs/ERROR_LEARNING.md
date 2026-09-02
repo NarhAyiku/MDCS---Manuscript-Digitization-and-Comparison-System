@@ -2634,3 +2634,96 @@ close-up-check failure.
   across providers, and worth showing the provider per page where a reader can
   see it. First live exercise of the Gemini fallback, which until now had
   never been called against the real API.
+
+## EL-096 — A credential handoff is not complete until the destination uses it
+
+- **Date:** 2026-09-02
+- **Status:** Resolved
+- **Area:** Deployment / credentials and browser upload
+- **Observation:** The live Render service had ten application settings but
+  none of the nine settings that activate R2, the Supabase pooler, Gemini or
+  Modal. Adding them made the server complete on paper, while the production
+  browser origin was still absent from the bucket's CORS policy. Separately,
+  `modal token new` wrote its local profile file with mode `0644` on this
+  machine, broader than a credential file should be.
+- **Evidence:** The Render API was read and reported by key name and non-empty
+  state only: it moved from ten to nineteen settings, then to twenty when
+  `MDCS_PUBLIC_URL` was added. The first production-origin doctor run reported
+  a 403 CORS preflight; after the rule change the same command passed its
+  write, read, preflight and delete checks. A one-off job in Render's deployed
+  image then successfully invoked Modal's zero-page path. No manuscript was
+  used. Local `stat` showed the Modal profile at `0644` before correction and
+  `0600` afterwards.
+- **Complications:** Python's standard `urllib` path rejected the Render API's
+  TLS chain on this installation before sending a request. The retry used the
+  project's `requests`/CA bundle; certificate verification was never disabled.
+  Wrangler also accepted snake-case optional CORS fields while silently
+  dropping them; its list command exposed the loss, and the policy was written
+  again with `exposeHeaders` and `maxAgeSeconds`.
+- **Correction / lesson:** A dedicated `render-mdcs` Modal token was transferred
+  directly from local credential stores to Render's environment API without
+  being printed, logged, committed or copied into `.env`; local credential
+  files are owner-only. R2 now allows exactly the production origin and the two
+  development origins, and exposes ETag with a one-hour preflight cache. The
+  reusable rule is to verify all three boundaries independently: the host has
+  the named values, the browser origin can exercise the signed operation, and
+  a process inside the deployed image can authenticate to the worker. Never
+  treat a successful settings write as proof of any of those three.
+
+## EL-097 — Silence between browser uploads is not proof that a large upload ended
+
+- **Date:** 2026-09-02
+- **Status:** Resolved in code; production deployment and recovery pending at
+  the time of this entry
+- **Area:** Cloud ingestion / direct browser upload / data completeness
+- **Observation:** A reader selected 700 page photographs, but the finished
+  book showed only 45 pages. The old pipeline inferred that an upload had
+  ended after the source prefix was quiet for 25 seconds. During a normal
+  pause in a long upload it began inspection, changed the book state, and a
+  later whole-app rerun removed the uploader iframe that still held the
+  unsent browser files.
+- **Evidence:** A count-only production audit found 82 non-empty source
+  objects in R2, 45 source keys represented in `mdcs_pages`, and 37 stored
+  source objects with no page row. The upload predates control markers, so
+  the bucket cannot independently attest to the originally selected count;
+  using the reader's 700-file selection, 618 files never reached storage.
+  No manuscript image or transcription was printed by the audit.
+- **Correction / lesson:** The browser now writes a per-visit heartbeat before
+  and during upload and a completion marker afterwards. The server will not
+  inspect while that heartbeat is live; markerless uploads use a conservative
+  180-second fallback. The uploader remains mounted while files are in
+  flight, retries transient failures, shows selected/stored/failed counts,
+  and sorts file names numerically. Finished books are checked for stored
+  sources that have no page row; reinspection adds only those sources after
+  the existing page numbers and does not reread or overwrite existing pages.
+  A separate **Add more pages** path starts after the highest stored slot, so
+  an interrupted book can safely receive the files that never left the
+  browser. Never infer completion of a client-side multi-file transfer from
+  a short gap in server-side arrivals.
+
+## EL-098 — A PDF font failure must not discard an already-built Word edition
+
+- **Date:** 2026-09-02
+- **Status:** Resolved in code; production deployment pending at the time of
+  this entry
+- **Area:** Unicode export / deployment packaging / failure isolation
+- **Observation:** Exporting the affected book reported: “A Unicode font is
+  required to export Ghanaian and phonetic characters as PDF.” The same
+  combined action also withheld the Word download even though DOCX does not
+  need a locally embedded font.
+- **Evidence:** The exporter searched only a few fixed operating-system font
+  paths and shipped no font of its own. `cloud_book_exports` then built DOCX
+  and PDF inside one return expression, so the PDF exception discarded the
+  successful DOCX result. A later one-off check found a usable font in the
+  current Render image, which means the original failing runtime cannot be
+  reconstructed as a simple “Render has no fonts” claim. With the corrected
+  code, the actual 45-page cloud book built a 153,465-byte DOCX and a
+  224,662-byte PDF with no export error; only byte counts were printed.
+- **Correction / lesson:** MDCS now carries DejaVu Serif regular, bold, and
+  italic under `assets/fonts/`, searches installed fonts dynamically, accepts
+  an explicit `MDCS_UNICODE_FONT` path, and installs DejaVu in its production
+  image as a second line of defence. Word and PDF are built independently and
+  the interface offers whichever edition succeeds while naming a failure for
+  the other. A portable document generator must package the glyph resource it
+  requires, and sibling output formats must not share an all-or-nothing
+  failure boundary.

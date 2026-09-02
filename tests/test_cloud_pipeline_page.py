@@ -119,7 +119,7 @@ class ConfiguredTests(unittest.TestCase):
         # look inside, so what is asserted is the promise made beside it.
         self.assertTrue(
             any(
-                "Reading starts on its own" in element.value
+                "Leave this panel on screen" in element.value
                 for element in app.caption
             ),
             [element.value for element in app.caption],
@@ -284,6 +284,177 @@ class DownloadTests(ConfiguredTests):
         self.assertEqual(list(app.exception), [])
         self.assertEqual(list(app.get("download_button")), [])
         self.assertIn("could not be built", app.error[0].value)
+
+
+class AddingToABookTests(DownloadTests):
+    """A finished book must be able to take the pages it is missing.
+
+    The upload panel used to be drawn only for a book at
+    ``awaiting_upload``. That is an iframe holding the person's chosen
+    files, and Streamlit destroys an iframe it stops drawing — so the moment
+    the book's status changed, every file still queued in the browser was
+    thrown away. On a 700-file upload the status changed at file 82
+    (EL-097).
+    """
+
+    def open_at(self, book_id: str, **state) -> AppTest:
+        app = AppTest.from_function(page_script, default_timeout=60)
+        app.session_state["cloud_open_book_id"] = book_id
+        for key, value in state.items():
+            app.session_state[key] = value
+        app.run()
+        self.assertEqual(list(app.exception), [])
+        return app
+
+    def test_a_finished_book_offers_to_take_more_pages(self) -> None:
+        app = self.open_at(self.a_read_book())
+        self.assertIn(
+            "Add more pages to this book",
+            [button.label for button in app.button],
+        )
+
+    def test_the_panel_is_drawn_for_a_book_that_is_not_awaiting_upload(
+        self,
+    ) -> None:
+        book_id = self.a_read_book()
+        app = self.open_at(book_id, **{f"cloud_adding_to_{book_id}": True})
+        captions = " ".join(caption.value for caption in app.caption)
+        self.assertIn("onwards", captions)
+        self.assertIn("Add more pages to this book", captions + " ".join(
+            heading.value for heading in app.markdown
+        ))
+
+    def test_the_new_files_are_offered_slots_past_the_existing_pages(
+        self,
+    ) -> None:
+        book_id = self.a_read_book()
+        book = self.database.get_book(book_id)
+        batch = str(book.get("upload_batch") or "")
+        for slot in range(4):
+            self.store.put(
+                ingest.objects.source_key(book_id, batch, slot), b"page"
+            )
+        app = self.open_at(book_id, **{f"cloud_adding_to_{book_id}": True})
+        payload = app.session_state["cloud_upload_payload"]
+        self.assertEqual(payload["first_slot"], 4)
+        # And the caption tells the person where the new pages will land.
+        self.assertTrue(
+            any("from page 5" in caption.value for caption in app.caption),
+            [caption.value for caption in app.caption],
+        )
+
+    def test_files_left_out_of_the_book_are_named_and_can_be_added(
+        self,
+    ) -> None:
+        book_id = self.a_read_book()
+        book = self.database.get_book(book_id)
+        batch = str(book.get("upload_batch") or "")
+        # The book was planned from source "k"; these two arrived after.
+        for slot in range(2):
+            self.store.put(
+                ingest.objects.source_key(book_id, batch, slot), b"page"
+            )
+        app = self.open_at(book_id)
+        self.assertTrue(app.warning, "nothing said the book was short")
+        self.assertIn("2 file(s)", app.warning[0].value)
+        self.assertIn(
+            "Add those 2 page(s) to the book",
+            [button.label for button in app.button],
+        )
+
+    def test_a_complete_book_with_nothing_missing_says_nothing(self) -> None:
+        book_id = self.a_read_book()
+        self.database.pages[(book_id, 1)]["source_key"] = (
+            ingest.objects.source_key(
+                book_id, str(self.database.get_book(book_id)["upload_batch"]), 0
+            )
+        )
+        self.store.put(self.database.pages[(book_id, 1)]["source_key"], b"page")
+        app = self.open_at(book_id)
+        self.assertEqual(
+            [warning.value for warning in app.warning if "storage" in warning.value],
+            [],
+        )
+
+
+class OrderOfRecoveryTests(DownloadTests):
+    """Strays are folded in before more files are added, not after.
+
+    Page numbers continue after the pages a book already has, so a source
+    stored at slot 50 but planned *after* one stored at slot 90 would sit
+    behind it in the finished book. The owner's damaged book is exactly
+    this shape: 45 pages, 37 strays, and several hundred files still to
+    come.
+    """
+
+    def test_pressing_add_more_plans_the_strays_first(self) -> None:
+        book_id = self.a_read_book()
+        batch = str(self.database.get_book(book_id)["upload_batch"])
+        for slot in range(3):
+            self.store.put(
+                ingest.objects.source_key(book_id, batch, slot), b"page"
+            )
+        app = AppTest.from_function(page_script, default_timeout=60)
+        app.session_state["cloud_open_book_id"] = book_id
+        app.run()
+        with patch.object(ingest, "start_inspection") as inspection:
+            next(
+                button
+                for button in app.button
+                if button.label == "Add more pages to this book"
+            ).click().run()
+        self.assertEqual(list(app.exception), [])
+        inspection.assert_called_once_with(book_id)
+        self.assertEqual(
+            self.database.get_book(book_id)["status"], "inspecting"
+        )
+
+    def test_a_healthy_book_is_not_disturbed_by_pressing_it(self) -> None:
+        book_id = self.a_read_book()
+        self.database.pages[(book_id, 1)]["source_key"] = (
+            ingest.objects.source_key(
+                book_id, str(self.database.get_book(book_id)["upload_batch"]), 0
+            )
+        )
+        self.store.put(self.database.pages[(book_id, 1)]["source_key"], b"page")
+        app = AppTest.from_function(page_script, default_timeout=60)
+        app.session_state["cloud_open_book_id"] = book_id
+        app.run()
+        with patch.object(ingest, "start_inspection") as inspection:
+            next(
+                button
+                for button in app.button
+                if button.label == "Add more pages to this book"
+            ).click().run()
+        self.assertEqual(list(app.exception), [])
+        inspection.assert_not_called()
+        self.assertEqual(
+            self.database.get_book(book_id)["status"], "complete"
+        )
+
+
+class PartialExportTests(DownloadTests):
+    """Whichever edition built is handed over, and the other says why."""
+
+    def test_a_missing_font_costs_the_pdf_and_not_the_word_file(self) -> None:
+        book_id = self.a_read_book()
+        app = AppTest.from_function(page_script, default_timeout=60)
+        app.session_state["cloud_open_book_id"] = book_id
+        app.run()
+        with patch("mdcs.exporters._unicode_font_path", return_value=None):
+            next(
+                button
+                for button in app.button
+                if button.label == "Prepare the book-ready files"
+            ).click().run()
+        self.assertEqual(list(app.exception), [])
+        self.assertEqual(
+            [download.label for download in app.get("download_button")],
+            ["Download as Word (.docx)"],
+        )
+        self.assertTrue(app.error)
+        self.assertIn("PDF edition could not be built", app.error[0].value)
+        self.assertIn("fonts-dejavu", app.error[0].value)
 
 
 class StudioIsUnchangedTests(unittest.TestCase):

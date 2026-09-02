@@ -300,3 +300,39 @@ class FailedPagePreviewTests(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class UploadLineTests(unittest.TestCase):
+    """The count the database does not have yet.
+
+    A book planned mid-upload showed 45 pages, all read, nothing failed —
+    while the browser was on file 82 of 700. Nothing on the page could
+    contradict it, which is what made the loss invisible (EL-097).
+    """
+
+    def line(self, **kwargs) -> str:
+        from mdcs.cloud import ingest
+
+        return progress_view.upload_line(ingest.UploadActivity(**kwargs))
+
+    def test_an_upload_in_flight_names_both_numbers(self) -> None:
+        said = self.line(live=True, expected=700, stored=82, failed=0)
+        self.assertIn("700", said)
+        self.assertIn("82", said)
+        self.assertIn("Keep this tab open", said)
+
+    def test_an_upload_that_fell_short_says_so(self) -> None:
+        said = self.line(finished=True, expected=700, stored=82, failed=3)
+        self.assertIn("82 of 700", said)
+        self.assertIn("3 could not be sent", said)
+
+    def test_a_complete_upload_says_it_is_complete(self) -> None:
+        said = self.line(finished=True, expected=700, stored=700, failed=0)
+        self.assertIn("All 700", said)
+
+    def test_a_browser_that_stopped_is_not_reported_as_finished(self) -> None:
+        said = self.line(expected=700, stored=82)
+        self.assertIn("stopped at", said)
+
+    def test_an_upload_that_said_nothing_draws_no_line(self) -> None:
+        self.assertEqual(self.line(), "")

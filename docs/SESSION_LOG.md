@@ -63,6 +63,104 @@ without writing it.
 
 <!-- entries below, newest first -->
 
+## S-016 — 2026-09-02 10:06 GMT — Claude — session-end
+
+- **Repository:** `main` at `e9b1319` ("Give the pilot's finding a number of its own"), working tree 76 staged, 5 modified, 1 untracked
+- **Done:**
+  - Audited the cloud pipeline at the owner's request for over-engineering, missing edge cases, breakage risk and concurrency headroom. Read ingest, tasks, db, objects, uploader, progress_view, modal_app, schema.sql, store_adapter and the cloud pipeline page. Changed no code.
+  - The pipeline has no clock but an open browser tab. advance_book is called from exactly one place (progress_view.py:402), render.yaml has no cron, and Modal's inspect_book sets 'ready' and returns without chaining into process_page.map. The upload panel tells the person they may close the tab; if they do so during inspection, the book stops at 'ready' permanently. The 20-page pilot missed this because it drove ingest directly.
+  - The upload panel's own recovery instruction corrupts the book. start() declares its cursor locally and indexes slots from zero on every call, so re-choosing failed files (uploader.py:504) writes them to slots 0..n and overwrites the book's first pages. The overflow path has the same shape.
+  - The done marker is sticky within a visit: upload_activity checks 'done' before liveness (ingest.py:250), so a second send in the same panel reads as a finished upload — EL-097's failure in a new shape. Two tabs on one book also defeat both the freshest-visit rule and first_slot=0.
+  - advance_book's transitions are read-modify-write with unconditional UPDATEs, so two pollers can both spawn the reading fan-out and read every page twice (about 26 dollars on a 700-page book). There is also no exit from 'reading': the STALE_RUNNING_MINUTES reclaim is only reachable from 'ready', and the retry button only renders for complete/failed.
+  - Parallelism findings: inspection is serial over 700 objects under a hard 1800s timeout with all-or-nothing stub writing; export builds docx then pdf serially inside the web dyno; and db.py's per-statement connection is right for 40 workers and wrong for a polling Streamlit process (about six handshakes per poll per viewer). Reading itself is already well parallelised at roughly four minutes for 700 pages.
+  - Over-engineering: most subsystems have one consumer (facsimile, review_doc, structured_exports, docx_apparatus, gap_map, missing_text, evaluation each imported by 2-4 files); seven export modules total about 4,500 lines; render.yaml still buys Standard and a 10 GB disk for the memory pressure the cloud path removed; compact_upload_pool is 80 lines saving 550 KB that a 100-slot on-demand pool would not have created.
+- **Verified:**
+  - grep for advance_book callers across mdcs/ and scripts/ -> progress_view.py:402 only; no cron in render.yaml; modal_app.read_book reachable only from local_entrypoint
+  - set_book_status callers traced across 15 sites; none uses a status-conditional WHERE clause
+  - tests/test_cloud_ingest.py contains no concurrency or double-spawn test
+- **Open / next:** Owner to decide whether to apply the fixes. Recommended order: chain inspection into reading (or add a cron), give the panel a persistent slot cursor, then make the status transitions conditional claims. All three sit in code that is currently unstaged and undeployed, so they can land before the 700-page run rather than after it.
+- **Records updated:** SESSION_LOG only; no code, BUILD_STATUS or ERROR_LEARNING change.
+
+## S-015 — 2026-09-02 10:00 GMT — Claude — checkpoint
+
+- **Repository:** `main` at `e9b1319` ("Give the pilot's finding a number of its own"), working tree 76 staged, 5 modified, 1 untracked
+- **Done:** Closed one more ordering hazard found while writing up the recovery path for the owner's book. Page numbers continue after the pages a book already has, so a source stored at slot 50 but planned after one stored at slot 90 would sit behind it. The owner's book is exactly that shape — 45 pages, 37 strays, several hundred files still to come — so pressing 'Add more pages to this book' now folds the strays in first, before any new file is chosen.
+- **Verified:** .venv/bin/python -m pytest tests -q -> 854 passed, 5 warnings, 70 subtests in 38.92s (up from 841; OrderOfRecoveryTests pins both directions — strays planned first, a healthy book left alone)
+- **Open / next:** Unchanged: nothing is deployed, and the concurrent Codex session has the code staged but uncommitted. My records edits are unstaged, so a commit of the index alone would carry the code without the account of it.
+- **Records updated:** BUILD_STATUS test count corrected to 854 in both places.
+
+## S-014 — 2026-09-02 09:57 GMT — Claude — session-end
+
+- **Repository:** `main` at `e9b1319` ("Give the pilot's finding a number of its own"), working tree 76 staged, 3 modified, 1 untracked
+- **Done:**
+  - Diagnosed the owner's 700-page upload landing as a 45-page book. Live audit: 82 non-empty source objects in R2, 45 keys in mdcs_pages, 37 stored objects with no page row; object timestamps 05:27:49-05:35:44 with a 40-second gap between slots 0040 and 0041, and the book reaching complete at 05:35:50 — six seconds after the last object landed. UPLOAD_SETTLE_SECONDS was 25, so that lull was read as the end of the upload.
+  - Fixed the race at its root: the upload panel now writes a per-visit heartbeat under books/<id>/control/ while sending and a completion marker when it stops, and the server believes those over any timer. The 25-second rule survives only as a 180-second fallback for an upload whose panel has gone. Files are sorted by name with numeric collation before slots are assigned, and beforeunload warns while a run is in flight.
+  - Fixed the second half of the loss: the uploader is now drawn first and stays drawn while an upload is live (keep_live on render_book_dashboard suppresses the terminal-boundary st.rerun(scope='app')), so no rerun can unmount the iframe holding queued files. Inspection is additive — db.planned_source_keys() lets a second run add only unplanned sources, numbering after the existing pages — and advance_book sweeps a complete/failed book for stored sources with no page row.
+  - Added 'Add more pages to this book': open_upload_destinations(continuing=True) mints slots starting past the highest one already stored, so a second visit cannot overwrite the first visit's objects. discover_uploads now orders by slot number rather than key text, which holds past 9,999 pages and across mixed slot widths.
+  - Fixed the export failure the owner also hit: cloud_book_exports built Word and PDF in one return expression, so the PDF's missing-font exception discarded an already-built Word file. They are built independently now and the page offers whichever succeeded, naming the other's reason. MDCS carries DejaVu Serif regular/bold/italic under assets/fonts/ with its licence, the font lookup searches directories and honours MDCS_UNICODE_FONT, and the image installs fonts-dejavu-core and fonts-dejavu-extra.
+  - Made the loss visible while it is still happening: the dashboard shows the browser's own count during an upload ('sending 700 file(s) — 82 stored so far'), and a finished book with stored objects that have no page row says so and offers to add them.
+- **Verified:**
+  - .venv/bin/python -m pytest tests -q -> 841 passed, 5 warnings, 70 subtests in 35.81s (up from 829; 60 of the new tests are in test_cloud_ingest.py alone)
+  - Regression proof: reverting UPLOAD_SETTLE_SECONDS to 25.0, the activity check and the additive planning made 5 of the new tests fail, including TheSevenHundredPageBookTests, which walks the owner's exact sequence
+  - Live read-only audit of book 1f556cd2: 45 sources planned, highest page 45, 37 objects with no page — they would become pages 46-82; next free slot for an added batch is 82
+  - Rebuilt the owner's real 45-page book with every system font hidden and only DejaVu present: 153,457-byte docx and 172,363-byte pdf, both with no error; the PDF embeds DejaVuSerif regular/bold/italic and draws nothing in a built-in font
+  - DejaVu coverage checked against the Ghanaian and phonetic range in all three weights -> covers all; fonts-dejavu-core and fonts-dejavu-extra confirmed against the Debian file lists to install exactly the paths the exporter names
+  - The panel's own JavaScript run in node against a stub DOM -> the active marker is written before the first file, the done marker last with the final counts, every chosen file is sent, and page-10/page-2/page-1 are sent in numeric name order
+- **Open / next:**
+  - None of this is deployed. Step 7 (the 700-page run) must not be attempted until it is — the live service still has the 25-second rule and the all-or-nothing export.
+  - Recovery for the owner's book is one press of 'Add those 37 page(s) to the book' once deployed; it costs a read of 37 pages, so it is deliberately left to them. The other 618 files were never uploaded and must be sent again via 'Add more pages to this book', which will start them at slot 82.
+  - The heartbeat PUT goes to books/<id>/control/ under the same bucket CORS rule as the page slots. If a deployment ever scopes CORS by path, a blocked marker degrades to the 180-second fallback rather than failing loudly.
+- **Records updated:** BUILD_STATUS: new baton row 9, step 7 marked blocked on it, the summary rewritten, test count 841, and a new section 'The 700-page upload, and what it cost'. EL-097 and EL-098 were already written by the concurrent Codex session and describe these fixes accurately; I added no ledger entry of my own.
+
+## S-013 — 2026-09-02 09:46 GMT — Codex — session-end
+
+- **Repository:** `main` at `e9b1319` ("Give the pilot's finding a number of its own"), working tree 25 modified, 7 untracked
+- **Done:**
+  - Audited Claude's committed and in-progress work against Git, BUILD_STATUS, ERROR_LEARNING, current diffs, tests named by the diffs, and the live Render service; made no production-code change.
+  - Confirmed the committed cloud release, Render default-cloud routing, 20-page unattended pilot, and error-ledger renumbering are on origin/main through e9b1319 and live on Render.
+  - Identified Claude's unstaged second wave: upload heartbeats and completion markers, late/unplanned-page recovery, continue-adding pages without overwriting slots, numeric ordering across mixed slot widths, independent Word/PDF failure handling, deployable Unicode fonts, and a separate static public site with branded Streamlit shell.
+- **Verified:**
+  - git status --short --branch -> main equals origin/main at e9b1319; zero staged paths, 25 modified paths and 50 untracked files across 7 top-level untracked groups.
+  - curl --max-time 20 --silent --show-error --fail https://mdcs.onrender.com/_stcore/health -> ok; Render lists mdcs as unsuspended Standard service with 10 GB disk.
+  - S-012 records the immediately preceding current-working-tree suite: .venv/bin/python -m pytest tests -q -> 829 passed, 5 warnings, 70 subtests in 42.88s; this audit did not rerun it.
+- **Open / next:**
+  - Do not send the 700-page book through the live site yet: the upload-heartbeat/recovery work that prevents a stalled long upload from being planned early is unstaged and undeployed.
+  - Claude's uncommitted static mdcs-site is built but not deployed; it still needs owner choices for custom domain and privacy contact.
+  - Resolve ledger references before committing: Claude's font code cites EL-096, which now names the credential handoff, and the upload code cites an EL-097 entry not yet present.
+- **Records updated:** Appended this audit to SESSION_LOG only; BUILD_STATUS and ERROR_LEARNING were inspected, not changed.
+
+## S-012 — 2026-09-02 09:45 GMT — Codex — session-end
+
+- **Repository:** `main` at `e9b1319` ("Give the pilot's finding a number of its own"), working tree 25 modified, 7 untracked
+- **Done:**
+  - Authenticated the official Render CLI and reused the existing Standard mdcs service rather than creating a second billable service; confirmed commit e9b1319 is live at https://mdcs.onrender.com.
+  - Created a dedicated verified render-mdcs Modal token, transferred it and the missing cloud settings directly into Render without printing or committing values, and confirmed all 20 expected production environment variables are non-empty by name-only audit.
+  - Added https://mdcs.onrender.com to the existing R2 CORS policy while preserving both development origins, corrected ETag/max-age fields, passed the production-origin upload probe, and revoked the temporary broad Cloudflare OAuth login.
+  - Reconciled concurrent Claude work instead of committing its in-progress static-site changes; Claude had already pushed the cloud release and completed the unattended 20-page Modal pilot.
+- **Verified:**
+  - RENDER_CLI_DISABLE_ANALYTICS=1 render blueprints validate render.yaml -o text -> valid; one pending mdcs-site action belongs to the concurrent undeployed static-site work.
+  - .venv/bin/python scripts/mdcs_doctor.py --check-upload --origin https://mdcs.onrender.com -> object write/read/delete and production-origin PUT preflight all passed.
+  - Render one-off job job-dabuudqfngtc73fcr0ug in the deployed mdcs image -> succeeded in 22 seconds after modal_configured() and a random nonexistent-book read_book.remote() call; no manuscript was read.
+  - curl https://mdcs.onrender.com/_stcore/health -> ok; /?app=ebook -> HTTP 200 text/html.
+  - .venv/bin/python -m pytest tests -q -> 829 passed, 5 warnings, 70 subtests passed in 42.88s on the current shared working tree.
+  - python3 scripts/build_site.py --check -> site/ is up to date (24 files); git diff --check -> clean; no staged paths.
+- **Open / next:**
+  - Run one short book through the signed-in live browser to prove the browser component itself mints destinations and PUTs to R2; infrastructure CORS and the Render-to-Modal path are already proven.
+  - The current uncommitted static-site and cloud hardening changes belong to a concurrent Claude session and were preserved unstaged; mdcs-site remains an undeployed valid Blueprint action.
+  - EL-095 remains open: a Gemini fallback page can preserve text while returning less structure than OpenAI.
+- **Records updated:** Updated BUILD_STATUS for live Render-to-Modal proof and current 829-test result; appended EL-096 for secure credential handoff, TLS verification, CORS schema verification, and local file permissions.
+
+## S-011 — 2026-09-02 09:40 GMT — Codex — reconnect
+
+- **Repository:** `main` at `e9b1319` ("Give the pilot's finding a number of its own"), working tree 21 modified, 7 untracked
+- **Done:** Before interruption, authenticated Render and Cloudflare, installed the nine missing Render cloud/Modal settings without exposing values, created a dedicated verified Modal profile for Render, restricted local credential files to owner-only, and added https://mdcs.onrender.com to R2 CORS.
+- **Verified:**
+  - .venv/bin/python scripts/mdcs_doctor.py --check-upload --origin https://mdcs.onrender.com -> R2 write/read/delete and production-origin PUT preflight all passed.
+  - .venv/bin/python -m pytest tests -q -> 737 passed, 5 warnings, 24 subtests passed in 24.66s.
+  - render blueprints validate render.yaml -> valid, zero actions.
+- **Open / next:** Restage the session log whitespace fix/reconnect entry, commit and push the reviewed release candidate, then monitor Render and verify hosted Modal access.
+- **Records updated:** Reconnect checkpoint only; final BUILD_STATUS and ERROR_LEARNING updates remain for deployment closeout.
+
 ## S-010 — 2026-09-02 05:11 GMT — Claude — checkpoint
 
 - **Repository:** `main` at `a13d09d` ("Prove the cloud pipeline at twenty pages, and what it hid"), working tree 6 modified, 7 untracked

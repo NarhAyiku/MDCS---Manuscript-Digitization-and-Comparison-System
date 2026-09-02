@@ -99,10 +99,16 @@ class FakeObjectStore:
     def object_store_configured(self) -> bool:
         return True
 
+    def get_bytes(self, key: str, **_: Any) -> bytes | None:
+        return self.contents.get(key)
+
     # Key construction is real: it is the part that must not drift.
     compact_upload_pool = staticmethod(real_objects.compact_upload_pool)
     source_key = staticmethod(real_objects.source_key)
     source_prefix = staticmethod(real_objects.source_prefix)
+    control_prefix = staticmethod(real_objects.control_prefix)
+    upload_marker_key = staticmethod(real_objects.upload_marker_key)
+    slot_of = staticmethod(real_objects.slot_of)
     page_image_key = staticmethod(real_objects.page_image_key)
     safe_segment = staticmethod(real_objects.safe_segment)
     ObjectStoreError = real_objects.ObjectStoreError
@@ -216,6 +222,17 @@ class FakeDatabase:
                 "completed_at": None,
             }
         return written
+
+    def planned_source_keys(self, book_id: str) -> dict[str, int]:
+        highest: dict[str, int] = {}
+        for key, page in self.pages.items():
+            if key[0] != book_id:
+                continue
+            source = str(page["source_key"])
+            highest[source] = max(
+                highest.get(source, 0), int(page["page_number"])
+            )
+        return highest
 
     def pending_page_jobs(self, book_id: str) -> list[dict[str, Any]]:
         return [

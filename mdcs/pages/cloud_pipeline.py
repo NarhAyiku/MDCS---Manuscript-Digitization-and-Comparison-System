@@ -39,6 +39,10 @@ from mdcs.vlm import PAGE_LANGUAGE_LABELS, PAGE_LANGUAGES, vlm_diagnostics
 #: book's pages, and this page is behind the sign-in gate for that reason.
 _OPEN_BOOK = "cloud_open_book_id"
 _UPLOAD_PAYLOAD = "cloud_upload_payload"
+#: Set while this browser is adding files to a book that already has pages.
+#: Formatted with the book id, because two books open in two tabs must not
+#: share the answer.
+_ADDING_TO = "cloud_adding_to_{}"
 _PREPARED_BOOK = "cloud_prepared_book_files"
 _BOOK_EXPORT_EDITION = "typeset-v2-no-photographs"
 
@@ -112,7 +116,7 @@ def _render_new_book(diagnostics: dict) -> None:
     st.rerun()
 
 
-def _render_upload_step(book: dict) -> None:
+def _render_upload_step(book: dict, *, continuing: bool = False) -> None:
     payload = st.session_state.get(_UPLOAD_PAYLOAD)
     if not payload or payload.get("book_id") != str(book["id"]):
         # The destinations were minted for a different book, or this browser
@@ -120,18 +124,96 @@ def _render_upload_step(book: dict) -> None:
         # arithmetic, and the previous set stays valid until it expires.
         try:
             payload = ingest.open_upload_destinations(
-                str(book["id"]), str(book.get("upload_batch") or "")
+                str(book["id"]),
+                str(book.get("upload_batch") or ""),
+                continuing=continuing,
             )
         except Exception as exc:
             st.error(f"Upload links could not be made: {exc}")
             return
         st.session_state[_UPLOAD_PAYLOAD] = payload
+    if continuing:
+        st.markdown("### Add more pages to this book")
+        uploader.render_uploader(
+            payload,
+            headline="Add the pages that are still missing",
+            subline=(
+                "They are added after the pages this book already has, in "
+                "the order their file names run. Nothing already read is "
+                "read again."
+            ),
+        )
+        st.caption(
+            f"These files go in from page {int(payload.get('first_slot', 0)) + 1:,} "
+            "onwards. Reading picks them up on its own once they have all "
+            "arrived."
+        )
+        return
     st.markdown("### 2 · Send the files")
     uploader.render_uploader(payload)
     st.caption(
-        "Reading starts on its own once the files stop arriving. Nothing "
-        "here depends on this tab staying open."
+        "Leave this panel on screen until it says every file is stored — "
+        "the files are sent from this tab, so closing it stops the ones "
+        "that have not gone yet. Once they are all stored, the reading "
+        "carries on without you and you can close the tab."
     )
+
+
+def _absorb_late_arrivals(book: dict) -> None:
+    """Plan any stored-but-unplanned sources before more files are added.
+
+    Quiet on purpose: it does nothing at all for a healthy book, and for an
+    unhealthy one it does the same thing the notice above offers by hand.
+    A failure here is not worth stopping the upload the person came to
+    start — the sweep in ``advance_book`` will reach the same objects.
+    """
+    try:
+        if not ingest.unplanned_sources(str(book["id"])):
+            return
+        db.set_book_status(str(book["id"]), "inspecting")
+        ingest.start_inspection(str(book["id"]))
+    except Exception as exc:
+        st.warning(
+            f"The files already in storage could not be added first: {exc} "
+            "They will be picked up once this upload finishes."
+        )
+
+
+def _render_missing_pages_notice(book: dict) -> bool:
+    """Say so when the bucket holds files this book has no pages for.
+
+    A book whose count is wrong looks exactly like a book whose count is
+    right — 45 pages, all read, nothing failed. The only way to know is to
+    compare what was stored against what was planned, so the page does that
+    comparison rather than leaving it to be discovered in the finished
+    Word file.
+    """
+    try:
+        late = ingest.unplanned_sources(str(book["id"]))
+    except Exception:
+        return False
+    if not late:
+        return False
+    st.warning(
+        f"{len(late):,} file(s) you sent are in storage but are not in this "
+        "book yet. They arrived after its pages had been counted. Adding "
+        "them keeps every page already read exactly as it is.",
+        icon="📄",
+    )
+    if st.button(
+        f"Add those {len(late):,} page(s) to the book",
+        key=f"cloud_reinspect_{book['id']}",
+        type="primary",
+    ):
+        try:
+            db.set_book_status(str(book["id"]), "inspecting")
+            ingest.start_inspection(str(book["id"]))
+        except Exception as exc:
+            st.error(f"They could not be added: {exc}")
+        else:
+            st.session_state.pop(_PREPARED_BOOK, None)
+            st.rerun()
+    return True
 
 
 def _render_download(book: dict) -> None:
@@ -203,6 +285,8 @@ def _render_download(book: dict) -> None:
             "title": files.title,
             "docx": files.docx,
             "pdf": files.pdf,
+            "docx_error": files.docx_error,
+            "pdf_error": files.pdf_error,
         }
 
     prepared = st.session_state.get(_PREPARED_BOOK)
@@ -215,28 +299,44 @@ def _render_download(book: dict) -> None:
 
     from mdcs.complete_book_export import book_filename
 
+    # One edition failing must not take the other down with it. They are
+    # built by different machinery — Word names a font and PDF has to embed
+    # one — so a server missing a Unicode font can produce a perfect Word
+    # book and no PDF, and used to hand over neither (EL-098).
     word_column, pdf_column = st.columns(2)
     with word_column:
-        st.download_button(
-            "Download as Word (.docx)",
-            data=prepared["docx"],
-            file_name=book_filename(str(prepared["title"]), "docx"),
-            mime=(
-                "application/vnd.openxmlformats-officedocument"
-                ".wordprocessingml.document"
-            ),
-            key=f"cloud_download_docx_{book['id']}",
-            width="stretch",
-        )
+        if prepared.get("docx"):
+            st.download_button(
+                "Download as Word (.docx)",
+                data=prepared["docx"],
+                file_name=book_filename(str(prepared["title"]), "docx"),
+                mime=(
+                    "application/vnd.openxmlformats-officedocument"
+                    ".wordprocessingml.document"
+                ),
+                key=f"cloud_download_docx_{book['id']}",
+                width="stretch",
+            )
+        else:
+            st.error(
+                "The Word edition could not be built: "
+                f"{prepared.get('docx_error') or 'no reason was recorded.'}"
+            )
     with pdf_column:
-        st.download_button(
-            "Download as PDF",
-            data=prepared["pdf"],
-            file_name=book_filename(str(prepared["title"]), "pdf"),
-            mime="application/pdf",
-            key=f"cloud_download_pdf_{book['id']}",
-            width="stretch",
-        )
+        if prepared.get("pdf"):
+            st.download_button(
+                "Download as PDF",
+                data=prepared["pdf"],
+                file_name=book_filename(str(prepared["title"]), "pdf"),
+                mime="application/pdf",
+                key=f"cloud_download_pdf_{book['id']}",
+                width="stretch",
+            )
+        else:
+            st.error(
+                "The PDF edition could not be built: "
+                f"{prepared.get('pdf_error') or 'no reason was recorded.'}"
+            )
 
 
 def render(store=None) -> None:
@@ -296,20 +396,51 @@ def render(store=None) -> None:
         if st.button("← All books", key="cloud_back", width="stretch"):
             st.session_state.pop(_OPEN_BOOK, None)
             st.session_state.pop(_PREPARED_BOOK, None)
+            st.session_state.pop(_ADDING_TO.format(book["id"]), None)
             st.rerun()
 
-    if str(book.get("status")) == "awaiting_upload":
+    status = str(book.get("status") or "")
+    adding = bool(st.session_state.get(_ADDING_TO.format(book["id"])))
+
+    # The uploader is drawn first and always in the same place, whatever the
+    # book's state. That is not a layout preference: this panel is an iframe
+    # holding the person's chosen files, and Streamlit destroys an iframe
+    # that stops being drawn. Removing it the moment the book's status
+    # changed is what cut a 700-file upload off at 82 (EL-097).
+    if status == "awaiting_upload":
         _render_upload_step(book)
+        st.divider()
+    elif adding:
+        _render_upload_step(book, continuing=True)
         st.divider()
 
     # Once a book is terminal, put the action the person came for above the
     # page-by-page inspection strip. On a long book the download should not
     # be hidden below the viewer after progress reaches 100%.
-    if str(book.get("status")) in {"failed", "complete"}:
+    if status in {"failed", "complete"}:
+        _render_missing_pages_notice(book)
+        if not adding and st.button(
+            "Add more pages to this book",
+            key=f"cloud_add_more_{book['id']}",
+            help=(
+                "For a book photographed in more than one sitting, or one "
+                "whose upload was interrupted."
+            ),
+        ):
+            # Fold in anything already stored but unplanned *first*. Page
+            # numbers continue after the pages a book has, so a source that
+            # is planned later than one it was stored before ends up behind
+            # it. Inspecting the strays now — while the new files are still
+            # being chosen, let alone sent — keeps the book in the order the
+            # slots say it should be in.
+            _absorb_late_arrivals(book)
+            st.session_state[_ADDING_TO.format(book["id"])] = True
+            st.session_state.pop(_UPLOAD_PAYLOAD, None)
+            st.rerun()
         _render_download(book)
         st.divider()
 
-    progress_view.render_book_dashboard(str(book["id"]))
+    progress_view.render_book_dashboard(str(book["id"]), keep_live=adding)
 
     if str(book.get("status")) in {"failed", "complete"}:
         st.divider()

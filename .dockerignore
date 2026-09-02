@@ -21,3 +21,8 @@ tests/
 docs/
 *.md
 !README.md
+
+# The public site is a separate, static service. Its sources and its built
+# output have no business inside the application image.
+site/
+site_src/

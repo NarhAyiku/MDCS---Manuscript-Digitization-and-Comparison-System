@@ -129,6 +129,24 @@ def _report_readiness() -> None:
         f"  [{TICK if cloud['ready'] else CROSS}] read them in the cloud"
         + ("" if cloud["ready"] else f" — {cloud['message']}")
     )
+
+    # A PDF embeds the glyphs it draws, so this is a property of the machine
+    # doing the export rather than of the book. A reader discovered the gap
+    # only after finishing a book; the exact failing runtime could not find
+    # any of the few fixed paths the old exporter knew (EL-098).
+    from mdcs.exporters import _unicode_font_path
+
+    font = _unicode_font_path()
+    print(
+        f"  [{TICK if font else CROSS}] write that book as PDF"
+        + (
+            f" — using {font}"
+            if font
+            else " — no Unicode font is installed. The Word edition still "
+            "works; install fonts-dejavu-core and fonts-dejavu-extra, or "
+            "set MDCS_UNICODE_FONT."
+        )
+    )
     print()
 
 

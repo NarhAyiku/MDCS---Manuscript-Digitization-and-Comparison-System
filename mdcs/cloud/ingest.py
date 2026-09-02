@@ -27,6 +27,7 @@ insert conflicts harmlessly with the first run's rows.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -72,12 +73,34 @@ MAX_UPLOAD_SLOTS = 5000
 #: its first bytes, exactly as ``mdcs.intake`` does.
 UPLOAD_CONTENT_TYPE = "application/octet-stream"
 
-#: How long the set of objects in a book's prefix must stop changing
-#: before inspection is allowed to start. A book arriving as four hundred
-#: photographs appears in the bucket a few files at a time; inspecting on
-#: the first arrival would plan the book from whichever files happened to
-#: land first and leave the rest out of it entirely.
-UPLOAD_SETTLE_SECONDS = 25.0
+#: How long the set of objects in a book's prefix must stop changing before
+#: inspection may start **when the browser is not saying what it is doing**.
+#:
+#: This used to be the only rule, and it lost most of a 700-page book. The
+#: panel uploads a few files at a time over an hour; a Wi-Fi stall of forty
+#: seconds is unremarkable in that hour, and the rule read one as the end of
+#: the upload. The book was planned from the 45 files that had arrived, the
+#: remaining 37 already in the bucket were never looked at again, and the
+#: status change tore the upload panel off the page mid-flight so the other
+#: 618 were never sent at all. Full account in EL-097.
+#:
+#: So this is now the *fallback*, for an upload whose panel has gone away —
+#: a closed tab, a killed browser — and it is generous, because being slow
+#: to notice the end of an upload costs a minute and being early costs the
+#: book. When the panel is present it says so directly, and
+#: :func:`upload_activity` is believed instead of this timer.
+UPLOAD_SETTLE_SECONDS = 180.0
+
+#: How often the upload panel rewrites its "still going" marker. The panel
+#: is handed this value, so the two halves cannot drift apart.
+UPLOAD_HEARTBEAT_SECONDS = 10.0
+
+#: How stale that marker may be before the server stops believing it. Wide
+#: enough to survive a tab the operating system has throttled into the
+#: background — where a timer that asks for ten seconds can be given sixty —
+#: and narrow enough that a browser which was closed does not hold the book
+#: for long.
+UPLOAD_HEARTBEAT_GRACE_SECONDS = 150.0
 
 #: How long a book may sit at ``inspecting`` before the task is assumed lost
 #: and started again. A killed process — an evicted container, a redeployed
@@ -96,6 +119,17 @@ class UploadSession:
     book_id: str
     upload_batch: str
     tickets: list[objects.PresignedUpload] = field(default_factory=list)
+    #: This visit to the upload panel. Its two markers are named after it,
+    #: so a person who reloads the page and starts again does not inherit
+    #: the previous visit's "finished" marker.
+    visit: str = ""
+    #: Where to write "still uploading" and "finished", pre-signed like any
+    #: other destination.
+    active_ticket: objects.PresignedUpload | None = None
+    done_ticket: objects.PresignedUpload | None = None
+    #: The slot this visit's first file goes to. Non-zero when the book
+    #: already holds files from an earlier visit.
+    first_slot: int = 0
 
     def as_payload(self) -> dict[str, Any]:
         """The shape handed to the browser-side uploader.
@@ -106,25 +140,166 @@ class UploadSession:
         when the pool is too small for the saving to matter or when the
         compact form could not be built and verified. Sending only one of
         them is the point: sending both would give back the bytes.
+
+        ``control`` is the return channel. The panel writes to those two
+        destinations to say that it is uploading and, later, that it has
+        finished — the one fact the server used to have to infer from
+        silence, and inferred wrongly.
         """
         payload: dict[str, Any] = {
             "book_id": self.book_id,
             "upload_batch": self.upload_batch,
+            "visit": self.visit,
+            "first_slot": self.first_slot,
         }
         compact = objects.compact_upload_pool(self.tickets)
         if compact is not None:
             payload["pool"] = compact
-            return payload
-        payload["slots"] = [
-            {
-                "key": ticket.key,
-                "url": ticket.url,
-                "method": ticket.method,
-                "headers": ticket.headers,
+        else:
+            payload["slots"] = [
+                {
+                    "key": ticket.key,
+                    "url": ticket.url,
+                    "method": ticket.method,
+                    "headers": ticket.headers,
+                }
+                for ticket in self.tickets
+            ]
+        if self.active_ticket is not None and self.done_ticket is not None:
+            payload["control"] = {
+                "heartbeat_seconds": UPLOAD_HEARTBEAT_SECONDS,
+                "active": _ticket_payload(self.active_ticket),
+                "done": _ticket_payload(self.done_ticket),
             }
-            for ticket in self.tickets
-        ]
         return payload
+
+
+def _ticket_payload(ticket: objects.PresignedUpload) -> dict[str, Any]:
+    return {
+        "key": ticket.key,
+        "url": ticket.url,
+        "method": ticket.method,
+        "headers": ticket.headers,
+    }
+
+
+@dataclass(frozen=True)
+class UploadActivity:
+    """What the browser last said about the upload it is making.
+
+    ``live`` is the load-bearing field: while it is true, no amount of
+    silence in the bucket means the upload has ended, because the panel is
+    still there and still sending. ``finished`` is its counterpart — the
+    panel has stopped, so there is nothing to wait for and the book can be
+    planned at once instead of after a timer.
+
+    Both are false when there is no marker at all, which is every upload
+    made by an older panel and every upload whose browser was closed. That
+    case falls back to :data:`UPLOAD_SETTLE_SECONDS`, exactly as before.
+    """
+
+    live: bool = False
+    finished: bool = False
+    expected: int | None = None
+    stored: int | None = None
+    failed: int | None = None
+    seconds_since_seen: float = float("inf")
+
+    @property
+    def known(self) -> bool:
+        return self.live or self.finished
+
+
+def upload_activity(
+    book_id: str,
+    *,
+    grace_seconds: float = UPLOAD_HEARTBEAT_GRACE_SECONDS,
+) -> UploadActivity:
+    """Ask the bucket whether a browser is uploading to this book right now.
+
+    Everything here is read from the control prefix, which the upload panel
+    writes to and nothing else does. Any failure — an unreachable bucket, a
+    marker that is not the JSON it should be — returns "nothing known" so
+    the caller falls back to the timer rather than stalling the book on a
+    channel that is only an optimisation.
+    """
+    try:
+        markers = objects.list_objects(objects.control_prefix(book_id))
+    except Exception:
+        return UploadActivity()
+    if not markers:
+        return UploadActivity()
+
+    # One visit's markers are `<visit>.active` and `<visit>.done`. Group them
+    # by visit and take the freshest visit: an earlier visit's "finished"
+    # marker must never answer for an upload that started after it.
+    seen: dict[str, dict[str, float]] = {}
+    for marker in markers:
+        visit, _, kind = marker.key.rsplit("/", 1)[-1].rpartition(".")
+        if not visit or kind not in {"active", "done"}:
+            continue
+        seen.setdefault(visit, {})[kind] = _seconds_since(
+            marker.last_modified
+        )
+    if not seen:
+        return UploadActivity()
+
+    visit = min(seen, key=lambda name: min(seen[name].values()))
+    ages = seen[visit]
+    age = min(ages.values())
+    if "done" in ages:
+        return UploadActivity(
+            finished=True,
+            seconds_since_seen=age,
+            **_marker_counts(
+                objects.upload_marker_key(book_id, visit, "done")
+            ),
+        )
+    counts = _marker_counts(
+        objects.upload_marker_key(book_id, visit, "active")
+    )
+    if age <= grace_seconds:
+        return UploadActivity(live=True, seconds_since_seen=age, **counts)
+    # The panel stopped writing without ever saying it had finished: the tab
+    # was closed, or the browser was. Nothing is live and nothing is
+    # finished, so the settle timer decides.
+    return UploadActivity(seconds_since_seen=age, **counts)
+
+
+def _marker_counts(key: str) -> dict[str, int | None]:
+    """The file counts a marker carries, or empty when it carries none.
+
+    Provenance for the person, not control flow: it is what lets the page
+    say "your browser had 700 files and 82 arrived" instead of showing a
+    confident 82-page book.
+    """
+    empty: dict[str, int | None] = {
+        "expected": None,
+        "stored": None,
+        "failed": None,
+    }
+    try:
+        raw = objects.get_bytes(key)
+    except Exception:
+        return empty
+    if not raw:
+        return empty
+    try:
+        body = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        return empty
+    if not isinstance(body, dict):
+        return empty
+
+    def number(name: str) -> int | None:
+        value = body.get(name)
+        return int(value) if isinstance(value, (int, float)) else None
+
+    return {
+        "expected": number("expected"),
+        "stored": number("stored"),
+        "failed": number("failed"),
+    }
 
 
 @dataclass(frozen=True)
@@ -161,21 +336,78 @@ def open_upload(
         upload_batch=upload_batch,
         language=language,
     )
+    return _mint_session(book_id, upload_batch, slot_count, first_slot=0)
+
+
+def _mint_session(
+    book_id: str,
+    upload_batch: str,
+    slot_count: int,
+    *,
+    first_slot: int,
+) -> UploadSession:
+    """One visit's destinations: the page slots and the two markers.
+
+    ``first_slot`` is what makes a second visit additive rather than
+    destructive. Slots are numbered into the key, so a visit that always
+    started at zero would have its first file overwrite the first file of
+    the visit before it — silently, because a PUT over an existing key
+    succeeds.
+    """
     slots = max(1, min(int(slot_count), MAX_UPLOAD_SLOTS))
+    start = max(0, int(first_slot))
+    visit = uuid.uuid4().hex[:12]
     tickets = [
         objects.presigned_upload(
             objects.source_key(book_id, upload_batch, slot),
             content_type=UPLOAD_CONTENT_TYPE,
         )
-        for slot in range(slots)
+        for slot in range(start, start + slots)
     ]
     return UploadSession(
-        book_id=book_id, upload_batch=upload_batch, tickets=tickets
+        book_id=book_id,
+        upload_batch=upload_batch,
+        tickets=tickets,
+        visit=visit,
+        active_ticket=objects.presigned_upload(
+            objects.upload_marker_key(book_id, visit, "active"),
+            content_type=UPLOAD_CONTENT_TYPE,
+        ),
+        done_ticket=objects.presigned_upload(
+            objects.upload_marker_key(book_id, visit, "done"),
+            content_type=UPLOAD_CONTENT_TYPE,
+        ),
+        first_slot=start,
     )
 
 
+def next_free_slot(book_id: str, upload_batch: str) -> int:
+    """The first slot number this book has not already used.
+
+    Read from the bucket rather than remembered, because the bucket is the
+    only thing that survives a closed tab, a redeploy, and a second person
+    opening the same book.
+    """
+    try:
+        found = objects.list_objects(
+            objects.source_prefix(book_id, upload_batch)
+        )
+    except Exception:
+        # An unreachable bucket must not silently hand out slot 0 and
+        # overwrite the book. Start past the largest pool instead: the keys
+        # stay unique, and the ordering stays correct because these files
+        # are still later than everything already stored.
+        return MAX_UPLOAD_SLOTS
+    highest = max((objects.slot_of(item.key) for item in found), default=-1)
+    return highest + 1
+
+
 def open_upload_destinations(
-    book_id: str, upload_batch: str, *, slot_count: int = DEFAULT_UPLOAD_SLOTS
+    book_id: str,
+    upload_batch: str,
+    *,
+    slot_count: int = DEFAULT_UPLOAD_SLOTS,
+    continuing: bool = False,
 ) -> dict[str, Any]:
     """Mint a fresh pool of destinations for a book that already exists.
 
@@ -184,30 +416,50 @@ def open_upload_destinations(
     for the first visit are not in this session's memory. Re-minting is
     local arithmetic against the same keys, so it neither costs a request
     nor invalidates a URL somebody is still uploading with.
+
+    ``continuing`` is for *adding* to a book rather than re-offering the
+    same empty pool: the slots start after the highest one already in the
+    bucket, so the new files land after the existing pages instead of on top
+    of them. It costs one listing, which is why it is not the default for
+    the ordinary case of a browser that reloaded before sending anything.
     """
-    tickets = [
-        objects.presigned_upload(
-            objects.source_key(book_id, upload_batch, slot),
-            content_type=UPLOAD_CONTENT_TYPE,
-        )
-        for slot in range(max(1, min(int(slot_count), MAX_UPLOAD_SLOTS)))
-    ]
-    return UploadSession(
-        book_id=book_id, upload_batch=upload_batch, tickets=tickets
+    return _mint_session(
+        book_id,
+        upload_batch,
+        slot_count,
+        first_slot=(
+            next_free_slot(book_id, upload_batch) if continuing else 0
+        ),
     ).as_payload()
 
 
 def discover_uploads(
     book_id: str, upload_batch: str
 ) -> list[objects.StoredObject]:
-    """What the browser actually put in this book's prefix, in key order.
+    """What the browser actually put in this book's prefix, in page order.
+
+    Ordered by the *slot number* in each key rather than by the key as
+    text. Those agree while every slot is four digits and stop agreeing at
+    the ten-thousandth, where "10000" sorts before "9999" — and they also
+    stop agreeing the moment a book holds keys of two different widths,
+    which is what a book added to across several visits eventually has.
+    Sorting on the number cannot drift either way.
 
     Empty objects are dropped. A zero-length object is what a PUT that was
     cut off can leave behind, and treating it as a page would put a blank
     sheet in the middle of somebody's book.
     """
     prefix = objects.source_prefix(book_id, upload_batch)
-    return [item for item in objects.list_objects(prefix) if item.size > 0]
+    found = [item for item in objects.list_objects(prefix) if item.size > 0]
+    found.sort(
+        key=lambda item: (
+            objects.slot_of(item.key)
+            if objects.slot_of(item.key) >= 0
+            else float("inf"),
+            item.key,
+        )
+    )
+    return found
 
 
 def inspect_uploads(
@@ -242,12 +494,22 @@ def inspect_uploads(
             ],
         )
 
+        # Everything this book has already been planned from, so a second
+        # run adds what arrived late instead of re-planning what is already
+        # being read. This is what stops an object that landed after the
+        # first inspection from sitting in the bucket for ever, which is how
+        # 82 stored photographs became a 45-page book (EL-097).
+        planned = db.planned_source_keys(book_id)
+        page_number = max(planned.values(), default=0)
+        already = len(planned)
+
         stubs: list[db.PageStub] = []
         skipped: list[str] = []
-        page_number = 0
         root = Path(workdir) if workdir else Path(tempfile.mkdtemp(prefix="mdcs-inspect-"))
         root.mkdir(parents=True, exist_ok=True)
         for item in found:
+            if item.key in planned:
+                continue
             local = root / objects.safe_segment(
                 item.key.rsplit("/", 1)[-1], fallback="source"
             )
@@ -281,7 +543,7 @@ def inspect_uploads(
                     "pages. Split it into separate books."
                 )
 
-        if not stubs:
+        if not stubs and not already:
             raise UnreadableUpload(
                 "None of the uploaded files could be read as pages. "
                 + (" ".join(skipped[:3]) if skipped else "")
@@ -294,18 +556,18 @@ def inspect_uploads(
         # it is the difference between a book that says it has four hundred
         # pages and has them, and one that says so because nothing objected
         # when the rows went nowhere.
-        stored = db.book_progress(book_id).total
-        if stored < len(stubs):
+        total = db.book_progress(book_id).total
+        if total < page_number:
             raise CloudIngestError(
-                f"This book was planned as {len(stubs):,} pages but the "
-                f"database holds {stored:,}. The page tasks were not "
+                f"This book was planned as {page_number:,} pages but the "
+                f"database holds {total:,}. The page tasks were not "
                 "written, so nothing would be read."
             )
-        db.set_book_status(book_id, "ready", total_pages=len(stubs))
+        db.set_book_status(book_id, "ready", total_pages=page_number)
         return InspectionResult(
             book_id=book_id,
             source_count=len(found),
-            total_pages=len(stubs),
+            total_pages=page_number,
             stubs_written=written,
             skipped=skipped,
         )
@@ -425,10 +687,29 @@ def uploads_have_settled(
     found: Sequence[objects.StoredObject],
     *,
     settle_seconds: float = UPLOAD_SETTLE_SECONDS,
+    activity: UploadActivity | None = None,
 ) -> bool:
-    """True when nothing new has arrived for long enough to plan the book."""
+    """True when the upload is over and the book can safely be planned.
+
+    Three answers, in order of how much they are worth trusting.
+
+    1. **The panel says it is still going.** Then it is, whatever the bucket
+       looks like. A stalled minute in the middle of an hour-long upload is
+       ordinary, and reading one as the end of the upload is what cost a
+       700-page book most of its pages.
+    2. **The panel says it has finished.** Then it has, and there is nothing
+       to wait for — no timer, no delay before the first page is read.
+    3. **The panel is not saying anything** — an older uploader, a closed
+       tab, a file put there by other means. Only then does the silence in
+       the bucket decide, and it now has to be a long silence.
+    """
     if not found:
         return False
+    if activity is not None:
+        if activity.live:
+            return False
+        if activity.finished:
+            return True
     newest = min(
         _seconds_since(item.last_modified) for item in found
     )
@@ -455,9 +736,12 @@ def advance_book(book_id: str) -> str:
 
     if status == "awaiting_upload":
         found = discover_uploads(book_id, str(book.get("upload_batch") or ""))
+        activity = upload_activity(book_id)
+        if activity.live:
+            return "upload-in-progress"
         if not found:
             return "waiting-for-upload"
-        if not uploads_have_settled(found):
+        if not uploads_have_settled(found, activity=activity):
             return "upload-in-progress"
         db.set_book_status(book_id, "inspecting")
         try:
@@ -490,9 +774,50 @@ def advance_book(book_id: str) -> str:
     if status == "reading" and db.book_progress(book_id).complete:
         from mdcs.cloud import tasks
 
-        return tasks.finish_book(book_id)
+        moved = tasks.finish_book(book_id)
+        if moved != "complete" or not unplanned_sources(book_id):
+            return moved
+        status = "complete"
+
+    # Past this point the book has been planned at least once. Anything that
+    # reached the bucket afterwards — a file that arrived late, a second set
+    # of photographs added to a finished book — is invisible to a pipeline
+    # that only ever looks while a book is `awaiting_upload`. This is the
+    # net under that: an object with no page is a reason to inspect again,
+    # and inspection is additive so the pages already read are untouched.
+    #
+    # Only at the end, deliberately. The sweep costs a listing of the whole
+    # prefix, and running it on every three-second poll of a book that is
+    # mid-read would be seven hundred keys listed twenty times a minute for
+    # an hour to answer a question that only changes when a book finishes.
+    if status in {"complete", "failed"}:
+        late = unplanned_sources(book_id)
+        if late and uploads_have_settled(
+            late, activity=upload_activity(book_id)
+        ):
+            db.set_book_status(book_id, "inspecting")
+            start_inspection(book_id)
+            return "inspecting-late-arrivals"
 
     return status or "unknown"
+
+
+def unplanned_sources(book_id: str) -> list[objects.StoredObject]:
+    """Objects in this book's prefix that no page was ever planned from.
+
+    Empty for a healthy book, and the whole diagnosis for an unhealthy one:
+    a book showing 45 pages with 37 of these is a book that was planned
+    while its upload was still running.
+    """
+    book = db.get_book(book_id)
+    if book is None:
+        return []
+    try:
+        found = discover_uploads(book_id, str(book.get("upload_batch") or ""))
+        planned = db.planned_source_keys(book_id)
+    except Exception:
+        return []
+    return [item for item in found if item.key not in planned]
 
 
 __all__ = [
@@ -512,5 +837,11 @@ __all__ = [
     "open_upload_destinations",
     "start_inspection",
     "start_reading",
+    "unplanned_sources",
+    "upload_activity",
+    "UploadActivity",
+    "UPLOAD_HEARTBEAT_GRACE_SECONDS",
+    "UPLOAD_HEARTBEAT_SECONDS",
     "uploads_have_settled",
+    "next_free_slot",
 ]

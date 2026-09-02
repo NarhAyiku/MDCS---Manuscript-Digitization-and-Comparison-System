@@ -210,9 +210,17 @@ def _unicode_font_paths() -> tuple[Path, Path, Path]:
                 bold if bold.exists() else regular,
                 italic if italic.exists() else regular,
             )
-    raise RuntimeError(
-        "A Unicode font is required to export Akan/Twi characters as PDF."
-    )
+    # None of the named families is here. Before giving up, fall back to the
+    # same search the book exporter uses, so an image that carries a Unicode
+    # face under a path nobody listed still produces a PDF. Bold and italic
+    # collapse onto the regular face; a book set in one weight is a far
+    # smaller loss than no book at all.
+    from mdcs.exporters import _unicode_font_path, missing_unicode_font_message
+
+    found = _unicode_font_path()
+    if found is not None:
+        return (found, found, found)
+    raise RuntimeError(missing_unicode_font_message())
 
 
 def _register_unicode_fonts() -> tuple[str, str, str]:

@@ -270,6 +270,49 @@ def source_prefix(book_id: str, batch: str = "") -> str:
     return f"{root}{safe_segment(batch, fallback='batch')}/"
 
 
+def slot_of(key: str) -> int:
+    """The slot number a source key was minted for, or -1 if it has none.
+
+    Slots are the ordering of the finished book — the panel gives the
+    person's first chosen file slot 0, the second slot 1 — so the number in
+    the key is not decoration. Reading it back is how a second visit to the
+    upload panel knows where to carry on from instead of overwriting what
+    the first visit stored.
+    """
+    tail = key.rsplit("/", 1)[-1]
+    digits = tail.split("-", 1)[0]
+    try:
+        return int(digits)
+    except ValueError:
+        return -1
+
+
+def control_prefix(book_id: str) -> str:
+    """Where an upload's own progress markers live.
+
+    Deliberately *outside* ``source_prefix``: these objects are the browser
+    talking to the server, not pages of a book, and the inspection task must
+    never mistake one for a photograph.
+    """
+    return f"books/{safe_segment(book_id, fallback='book')}/control/"
+
+
+def upload_marker_key(book_id: str, visit: str, name: str) -> str:
+    """One marker for one visit to the upload panel.
+
+    ``name`` is ``active`` — rewritten every few seconds for as long as the
+    panel is uploading — or ``done``, written once when it has finished.
+    Between them the server can tell an upload still in progress from one
+    that ended, which is the fact it previously had to guess at from how
+    long it had been since an object last landed.
+    """
+    return (
+        f"{control_prefix(book_id)}"
+        f"{safe_segment(visit, fallback='visit')}."
+        f"{safe_segment(name, fallback='marker')}"
+    )
+
+
 def presigned_upload(
     key: str,
     *,
@@ -526,6 +569,43 @@ def download_to(
     return target
 
 
+def get_bytes(
+    key: str,
+    *,
+    max_bytes: int = 64 * 1024,
+    settings: ObjectStoreSettings | None = None,
+) -> bytes | None:
+    """Read one small object whole, or ``None`` if it is not there.
+
+    For the upload markers only, which are a few dozen bytes of JSON. The
+    cap is a guard, not a parameter to tune: nothing in the pipeline should
+    be reading a page-sized object into memory through this door, and a
+    caller that tries gets the truncation rather than the container.
+    """
+    resolved = _require_settings(settings)
+    try:
+        response = client(resolved).get_object(
+            Bucket=resolved.bucket, Key=key
+        )
+        return response["Body"].read(max_bytes)
+    except Exception as exc:
+        if _is_missing(exc):
+            return None
+        raise ObjectStoreError(f"{key} could not be read: {exc}") from exc
+
+
+def _is_missing(exc: Exception) -> bool:
+    """True when an exception means "no such object" rather than a fault.
+
+    botocore raises the same ``ClientError`` class for a missing key and for
+    a refused one, and the difference matters: a missing marker is the
+    normal case and a refused one is a misconfiguration that must not be
+    read as "the upload is not running".
+    """
+    code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+    return str(code) in {"NoSuchKey", "404", "NotFound"}
+
+
 def delete_objects(
     keys: Iterable[str], *, settings: ObjectStoreSettings | None = None
 ) -> int:
@@ -552,7 +632,9 @@ __all__ = [
     "StoredObject",
     "client",
     "delete_objects",
+    "control_prefix",
     "download_to",
+    "get_bytes",
     "list_objects",
     "object_store_configured",
     "object_store_settings",
@@ -563,6 +645,8 @@ __all__ = [
     "put_bytes",
     "reset_clients",
     "safe_segment",
+    "slot_of",
     "source_key",
     "source_prefix",
+    "upload_marker_key",
 ]

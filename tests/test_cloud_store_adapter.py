@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from cloud_fakes import FakeDatabase, FakeObjectStore  # noqa: E402
 
+from mdcs import complete_book_export  # noqa: E402
 from mdcs.cloud import db as cloud_db  # noqa: E402
 from mdcs.cloud import store_adapter  # noqa: E402
 from mdcs.cloud.store_adapter import (  # noqa: E402
@@ -464,6 +465,113 @@ class WordExportTests(AdapterTestCase):
 
     def test_the_owner_title_is_used_when_the_pages_carry_none(self) -> None:
         self.assertEqual(self.draft().title, self.title)
+
+    def test_a_pdf_that_cannot_be_drawn_does_not_lose_the_word_file(
+        self,
+    ) -> None:
+        """The failing runtime could not find a Unicode font, so PDF export
+        raised — and took the finished Word edition down with it, because
+        both were built in one call that stopped at the first failure. The
+        reader was told the e-book could not be built and given nothing,
+        while a perfectly good .docx had already been assembled (EL-098)."""
+        from unittest.mock import patch
+
+        with patch(
+            "mdcs.exporters._unicode_font_path", return_value=None
+        ):
+            files = store_adapter.cloud_book_exports(self.book_id)
+        self.assertTrue(files.docx.startswith(b"PK"))
+        self.assertIsNone(files.pdf)
+        self.assertIn("Unicode font", files.pdf_error)
+        self.assertEqual(files.docx_error, "")
+        self.assertTrue(files.any_built)
+
+    def test_a_machine_with_no_installed_fonts_still_draws_the_book(
+        self,
+    ) -> None:
+        """The failing runtime had no font at any path the exporter knew.
+        MDCS now carries its own, and this is the test that runs as though the
+        machine had nothing else (EL-098)."""
+        from unittest.mock import patch
+
+        from mdcs import exporters
+
+        with (
+            patch.object(exporters, "_UNICODE_FONT_FILES", ()),
+            patch.object(exporters, "_FONT_DIRECTORIES", ()),
+            patch.object(
+                complete_book_export,
+                "_SERIF_FONT_CANDIDATES",
+                (complete_book_export._SERIF_FONT_CANDIDATES[-1],),
+            ),
+        ):
+            self.assertEqual(
+                exporters._unicode_font_path(), exporters.vendored_font()
+            )
+            files = store_adapter.cloud_book_exports(self.book_id)
+
+        self.assertTrue(files.pdf.startswith(b"%PDF"))
+        self.assertEqual(files.pdf_error, "")
+        self.assertIn(TWI, self._pdf_text(files.pdf))
+
+    def test_the_carried_font_is_a_real_serif_in_three_weights(self) -> None:
+        from mdcs import exporters
+
+        for name in (
+            "DejaVuSerif.ttf",
+            "DejaVuSerif-Bold.ttf",
+            "DejaVuSerif-Italic.ttf",
+        ):
+            self.assertIsNotNone(
+                exporters.vendored_font(name), f"{name} is missing"
+            )
+        self.assertTrue(
+            (exporters.VENDORED_FONT_DIRECTORY / "LICENSE-DejaVu.txt").is_file(),
+            "a redistributed font ships with its licence",
+        )
+
+    def test_the_carried_font_covers_the_ghanaian_and_phonetic_range(
+        self,
+    ) -> None:
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
+
+        from mdcs import exporters
+
+        needed = "ƐɛƆɔŊŋƉɖãẽĩõũʃʒʔɲɣəɪʊ‘’“”–—…"
+        for name in (
+            "DejaVuSerif.ttf",
+            "DejaVuSerif-Bold.ttf",
+            "DejaVuSerif-Italic.ttf",
+        ):
+            path = exporters.vendored_font(name)
+            pdfmetrics.registerFont(TTFont(f"CarriedCheck-{name}", str(path)))
+            charmap = pdfmetrics.getFont(f"CarriedCheck-{name}").face.charToGlyph
+            missing = [
+                character
+                for character in dict.fromkeys(needed)
+                if ord(character) not in charmap
+            ]
+            self.assertEqual(missing, [], f"{name} cannot draw {missing}")
+
+    def _pdf_text(self, content: bytes) -> str:
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(content))
+        return "".join(page.extract_text() or "" for page in reader.pages)
+
+    def test_nothing_building_at_all_is_still_an_error(self) -> None:
+        from unittest.mock import patch
+
+        with (
+            patch(
+                "mdcs.complete_book_export.complete_book_docx_bytes",
+                side_effect=RuntimeError("word is broken"),
+            ),
+            patch("mdcs.exporters._unicode_font_path", return_value=None),
+            self.assertRaises(store_adapter.CloudBookError),
+        ):
+            store_adapter.cloud_book_exports(self.book_id)
 
 
 class PrintedTitleTests(AdapterTestCase):

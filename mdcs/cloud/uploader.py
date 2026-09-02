@@ -13,12 +13,25 @@ book's prefix, and nothing else — and it PUTs each chosen file straight to
 storage, showing real per-file progress from the browser's own upload
 events. The Streamlit process is not involved and does not block.
 
-**How the server finds out.** It doesn't, and it doesn't need to. Streamlit's
-static component iframe has no supported way to send a value back, and every
-workaround for that is a channel that a closed tab, a refresh, or a rerun can
-lose — precisely the events a long upload invites. Instead the caller polls
-the bucket. The object is the notification: it survives everything the
-browser can do, and it is the only evidence that actually matters.
+**How the server finds out.** Not through Streamlit. The static component
+iframe has no supported way to send a value back, and every workaround for
+that is a channel that a closed tab, a refresh, or a rerun can lose —
+precisely the events a long upload invites. The caller polls the bucket
+instead. The object is the notification: it survives everything the browser
+can do, and it is the only evidence that actually matters.
+
+**What the objects cannot say, and now do.** For a long time the bucket was
+the *only* channel, which meant one question had no answer in it: is this
+upload still going, or is that everything? The server guessed from how long
+it had been since a file last landed, and on a 700-photograph book it
+guessed wrong — a forty-second stall was read as the end of the upload, the
+book was planned from the 45 files that had arrived, and the 37 already
+stored behind them were never looked at again (EL-097). So the panel now
+writes two more objects, to a control prefix of their own: ``active``,
+rewritten every few seconds for as long as it is sending, and ``done``,
+written once when it stops. They travel by the same durable route as the
+pages and are subject to the same rule — an object that is not there means
+nothing is claimed, and the server falls back to the timer.
 """
 
 from __future__ import annotations
@@ -51,6 +64,12 @@ _PARALLEL_UPLOADS_MAX = 16
 #: files again. Only failures that could plausibly succeed on a second
 #: attempt are retried — see ``retryable`` in the panel.
 _UPLOAD_RETRIES = 3
+
+#: How often the panel rewrites its "still uploading" marker when the
+#: payload does not carry a figure of its own. The server's matching
+#: constant is ``ingest.UPLOAD_HEARTBEAT_SECONDS``; the payload normally
+#: carries that value so the two cannot drift.
+_HEARTBEAT_SECONDS = 10
 
 _PANEL_TEMPLATE = """
 <style>
@@ -131,6 +150,39 @@ _PANEL_TEMPLATE = """
   }
   #summary { margin-top: .9rem; font-size: .86rem; color: var(--mdcs-soft); }
   #summary.done { color: var(--mdcs-good); font-weight: 600; }
+  #overall { margin-top: .9rem; display: none; }
+  #overall.on { display: block; }
+  #count {
+    font-size: 1.5rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -.01em;
+  }
+  #of { font-size: .86rem; color: var(--mdcs-soft); font-weight: 400; }
+  #whole {
+    height: 8px;
+    border-radius: 4px;
+    background: var(--mdcs-line);
+    overflow: hidden;
+    margin: .5rem 0 .2rem;
+  }
+  #whole span {
+    display: block;
+    height: 100%;
+    width: 0%;
+    background: var(--mdcs-accent);
+    transition: width .25s ease;
+  }
+  #left { font-size: .8rem; color: var(--mdcs-soft); }
+  .heading {
+    margin: .9rem 0 .25rem;
+    font-size: .74rem;
+    text-transform: uppercase;
+    letter-spacing: .06em;
+    color: var(--mdcs-soft);
+  }
+  #failed { color: var(--mdcs-bad); font-size: .8rem; }
+  #failed div { overflow: hidden; text-overflow: ellipsis; }
 </style>
 
 <div class="drop" id="drop">
@@ -138,7 +190,15 @@ _PANEL_TEMPLATE = """
   <p>__SUBLINE__</p>
   <input type="file" id="picker" multiple hidden>
   <button id="choose">Choose files</button>
-  <div id="files"></div>
+  <div id="overall">
+    <div><span id="count">0</span><span id="of"></span></div>
+    <div id="whole"><span id="wholefill"></span></div>
+    <div id="left"></div>
+    <div class="heading" id="sendingLabel" hidden>Sending now</div>
+    <div id="files"></div>
+    <div class="heading" id="failedLabel" hidden>Could not be sent</div>
+    <div id="failed"></div>
+  </div>
   <div id="summary"></div>
 </div>
 
@@ -173,8 +233,48 @@ _PANEL_TEMPLATE = """
   const picker = document.getElementById("picker");
   const choose = document.getElementById("choose");
   const list = document.getElementById("files");
+  const failedList = document.getElementById("failed");
   const summary = document.getElementById("summary");
+  const overall = document.getElementById("overall");
+  const countEl = document.getElementById("count");
+  const ofEl = document.getElementById("of");
+  const wholeFill = document.getElementById("wholefill");
+  const leftEl = document.getElementById("left");
+  const sendingLabel = document.getElementById("sendingLabel");
+  const failedLabel = document.getElementById("failedLabel");
   let running = false;
+
+  // The return channel. Everything the server needs to know about this
+  // upload is written to two objects in the bucket: `active`, rewritten
+  // every few seconds for as long as this panel is sending, and `done`,
+  // written once when it stops. Before this existed the server had to
+  // guess from how long it had been since a file last landed, and a
+  // forty-second stall in the middle of a 700-file upload was read as the
+  // end of it — the book was planned from the 45 files that had arrived
+  // and the rest were never looked at again.
+  const control = payload.control || null;
+  let heartbeat = null;
+
+  const collator = new Intl.Collator(undefined, {
+    numeric: true,
+    sensitivity: "base",
+  });
+
+  function mark(which, body) {
+    if (!control || !control[which]) return Promise.resolve(false);
+    const slot = control[which];
+    return new Promise((resolve) => {
+      const request = new XMLHttpRequest();
+      request.open(slot.method || "PUT", slot.url, true);
+      Object.entries(slot.headers || {}).forEach(([key, value]) =>
+        request.setRequestHeader(key, value)
+      );
+      request.onload = () => resolve(request.status < 300);
+      request.onerror = () => resolve(false);
+      request.ontimeout = () => resolve(false);
+      request.send(JSON.stringify(body));
+    });
+  }
 
   choose.addEventListener("click", () => picker.click());
   picker.addEventListener("change", () => start(picker.files));
@@ -197,6 +297,13 @@ _PANEL_TEMPLATE = """
     }
   });
 
+  // A row per file does not survive a book. Seven hundred rows, each with
+  // its own progress bar being written to on every XHR progress event, is
+  // a grid the browser re-lays-out continuously — and this is the same
+  // main thread the uploads are driven from, so the display competes with
+  // the work it is describing. Rows are therefore made when a file starts
+  // and removed when it finishes: what is on screen is what is in flight,
+  // which is a dozen at most, plus the failures worth naming.
   function row(file) {
     const wrapper = document.createElement("div");
     wrapper.className = "row";
@@ -212,7 +319,22 @@ _PANEL_TEMPLATE = """
     bar.appendChild(fill);
     wrapper.append(name, state, bar);
     list.appendChild(wrapper);
-    return { state, fill };
+    sendingLabel.hidden = false;
+    return {
+      state: state,
+      fill: fill,
+      close: function () {
+        wrapper.remove();
+        if (!list.children.length) sendingLabel.hidden = true;
+      },
+    };
+  }
+
+  function noteFailure(file, why) {
+    const line = document.createElement("div");
+    line.textContent = file.name + " — " + why;
+    failedList.appendChild(line);
+    failedLabel.hidden = false;
   }
 
   // How many to keep in flight. The browser's own estimate of the
@@ -273,16 +395,17 @@ _PANEL_TEMPLATE = """
     for (let attempt = 0; attempt <= __RETRIES__; attempt += 1) {
       const outcome = await attemptSend(file, slot, ui, attempt);
       if (outcome.ok) {
-        ui.fill.style.width = "100%";
-        ui.state.textContent = "stored";
-        ui.state.className = "state done";
+        ui.close();
         return true;
       }
       if (!retryable(outcome.status) || attempt === __RETRIES__) {
-        ui.state.textContent = outcome.status
-          ? "failed (" + outcome.status + ")"
-          : "failed";
-        ui.state.className = "state failed";
+        ui.close();
+        noteFailure(
+          file,
+          outcome.status
+            ? "the storage service answered " + outcome.status
+            : "the connection dropped"
+        );
         return false;
       }
       // Backing off, with a little jitter so that a whole batch knocked out
@@ -300,6 +423,15 @@ _PANEL_TEMPLATE = """
     const chosen = Array.from(fileList || []);
     if (!chosen.length) return;
 
+    // Page order is decided here and nowhere else: the slot a file is sent
+    // to becomes its page number. A file picker does not promise an order,
+    // and a drag-and-drop does not even have one, so the names are what the
+    // book is ordered by — with numeric collation, or page 10 sorts before
+    // page 2 and a 700-page book is bound in the wrong order.
+    chosen.sort((left, right) =>
+      collator.compare(left.name || "", right.name || "")
+    );
+
     // More files than destinations should send the ones there is room for,
     // not refuse the lot. The pool is sized for the longest book anyone is
     // expected to bring, so this is a guard rather than a workflow.
@@ -309,62 +441,124 @@ _PANEL_TEMPLATE = """
     running = true;
     choose.disabled = true;
     list.innerHTML = "";
+    failedList.innerHTML = "";
+    failedLabel.hidden = true;
+    sendingLabel.hidden = true;
     summary.className = "";
+    overall.className = "on";
+    ofEl.textContent = " of " + files.length + " sent to storage";
 
-    const jobs = files.map((file, index) => ({
-      file: file,
-      slot: slots[index],
-      ui: row(file),
-    }));
     let stored = 0;
     let failed = 0;
     let started = 0;
+    const began = Date.now();
 
-    // At one row per page a book's worth of rows cannot be watched, so the
-    // running count is what the summary line shows while it works.
+    // Say "I am here and still sending" before the first byte goes, so a
+    // server polling this book never sees an empty prefix and an idle
+    // browser at the same time.
+    await mark("active", {
+      expected: files.length,
+      stored: 0,
+      failed: 0,
+      at: new Date().toISOString(),
+    });
+    heartbeat = setInterval(() => {
+      mark("active", {
+        expected: files.length,
+        stored: stored,
+        failed: failed,
+        at: new Date().toISOString(),
+      });
+    }, Math.max(2, __HEARTBEAT__) * 1000);
+
     function tick() {
-      summary.textContent =
-        "Sending to storage — " + stored + " of " + jobs.length +
-        " stored" + (failed ? ", " + failed + " failed" : "") +
-        (started < jobs.length ? ", " + (started - stored - failed) + " in flight" : "");
+      const finished = stored + failed;
+      countEl.textContent = String(stored);
+      wholeFill.style.width =
+        Math.round((finished / files.length) * 100) + "%";
+      const elapsed = (Date.now() - began) / 1000;
+      let note = "";
+      if (finished >= 3 && finished < files.length) {
+        const remaining = Math.round(
+          (elapsed / finished) * (files.length - finished)
+        );
+        const minutes = Math.round(remaining / 60);
+        note =
+          " · about " +
+          (remaining < 90 ? remaining + " seconds" : minutes + " minutes") +
+          " left";
+      }
+      leftEl.textContent =
+        (started - finished) + " sending" +
+        (failed ? " · " + failed + " could not be sent" : "") +
+        note;
     }
     tick();
 
     let cursor = 0;
     async function worker() {
-      while (cursor < jobs.length) {
-        const job = jobs[cursor++];
+      while (cursor < files.length) {
+        const index = cursor++;
         started += 1;
-        if (await send(job.file, job.slot, job.ui)) stored += 1;
-        else failed += 1;
+        tick();
+        if (await send(files[index], slots[index], row(files[index]))) {
+          stored += 1;
+        } else {
+          failed += 1;
+        }
         tick();
       }
     }
     await Promise.all(
-      Array.from({ length: Math.min(concurrency(), jobs.length) }, worker)
+      Array.from({ length: Math.min(concurrency(), files.length) }, worker)
     );
+
+    // The heartbeat stops before the finishing mark is written, so the
+    // server can never see a "still going" marker that is newer than the
+    // "finished" one.
+    if (heartbeat) {
+      clearInterval(heartbeat);
+      heartbeat = null;
+    }
+    await mark("done", {
+      expected: files.length + overflow,
+      stored: stored,
+      failed: failed,
+      at: new Date().toISOString(),
+    });
 
     choose.disabled = false;
     running = false;
+    sendingLabel.hidden = true;
     const tail = overflow
       ? " This panel had room for " + slots.length + " files; add the " +
         "remaining " + overflow + " the same way."
       : "";
-    if (stored === jobs.length && !overflow) {
+    if (stored === files.length && !overflow) {
       summary.className = "done";
       summary.textContent =
         stored + " file(s) stored. Reading starts on its own in a moment — " +
         "you can close this tab.";
-    } else if (stored === jobs.length) {
+    } else if (stored === files.length) {
       summary.className = "done";
       summary.textContent = stored + " file(s) stored." + tail;
     } else {
       summary.className = "";
       summary.textContent =
-        stored + " of " + jobs.length + " file(s) stored. Choose the ones " +
-        "that failed and send them again." + tail;
+        stored + " of " + files.length + " file(s) stored. The ones named " +
+        "above were not: choose those files again and send them." + tail;
     }
   }
+
+  // Leaving mid-upload loses the files that have not gone yet — the bytes
+  // are on this device and the server has never seen them. The browser
+  // will only show its own wording, but it will show something.
+  window.addEventListener("beforeunload", (event) => {
+    if (!running) return;
+    event.preventDefault();
+    event.returnValue = "";
+    return "";
+  });
 })();
 </script>
 """
@@ -392,6 +586,14 @@ def panel_html(
         .replace("__PARALLEL__", str(_PARALLEL_UPLOADS))
         .replace("__PARALLEL_MAX__", str(_PARALLEL_UPLOADS_MAX))
         .replace("__RETRIES__", str(_UPLOAD_RETRIES))
+        .replace(
+            "__HEARTBEAT__",
+            str(
+                payload.get("control", {}).get(
+                    "heartbeat_seconds", _HEARTBEAT_SECONDS
+                )
+            ),
+        )
         .replace("__HEADLINE__", headline)
         .replace("__SUBLINE__", subline)
     )

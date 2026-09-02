@@ -490,7 +490,7 @@ class SchemaAgreementTests(unittest.TestCase):
         "jsonb", "as", "create", "extension", "if", "exists", "table",
         "index", "primary", "key", "references", "cascade", "default",
         "text", "integer", "uuid", "timestamptz", "bigint", "sum",
-        "interval", "minute",
+        "interval", "minute", "max", "group",
     }
     #: Aliases the aggregate query invents for its own output.
     ALIASES = {
@@ -501,6 +501,7 @@ class SchemaAgreementTests(unittest.TestCase):
         "failed",
         "review_blocks",
         "review_pages",
+        "highest",
     }
 
     def _identifiers(self, block: str) -> str:

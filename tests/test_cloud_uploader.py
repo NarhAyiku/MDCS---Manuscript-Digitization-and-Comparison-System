@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import re
-import json
 import shutil
 import subprocess
 import tempfile
@@ -321,3 +320,186 @@ class PanelTests(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+def a_controlled_payload(slots: int = 6) -> dict:
+    """A payload shaped as ``ingest.open_upload`` now builds one."""
+    payload = a_payload(slots)
+    payload["visit"] = "visit1"
+    payload["first_slot"] = 0
+    payload["control"] = {
+        "heartbeat_seconds": 10.0,
+        "active": {
+            "key": "books/book-1/control/visit1.active",
+            "url": "https://storage.invalid/active?signature=abc",
+            "method": "PUT",
+            "headers": {"Content-Type": "application/octet-stream"},
+        },
+        "done": {
+            "key": "books/book-1/control/visit1.done",
+            "url": "https://storage.invalid/done?signature=abc",
+            "method": "PUT",
+            "headers": {"Content-Type": "application/octet-stream"},
+        },
+    }
+    return payload
+
+
+#: A DOM small enough to read and complete enough to run the panel in. It
+#: stubs only what the panel touches, so a panel that starts touching
+#: something else fails here rather than in a browser nobody is watching.
+_DOM_STUB = """
+const sent = [];
+function element(id) {
+  const node = {
+    id: id,
+    children: [],
+    hidden: false,
+    className: "",
+    textContent: "",
+    style: {},
+    dataset: {},
+    listeners: {},
+    classList: { add() {}, remove() {} },
+    addEventListener(name, handler) { node.listeners[name] = handler; },
+    appendChild(child) { node.children.push(child); return child; },
+    append(...kids) { node.children.push(...kids); },
+    remove() {},
+    click() {},
+  };
+  Object.defineProperty(node, "innerHTML", {
+    get() { return ""; },
+    set(_value) { node.children.length = 0; },
+  });
+  return node;
+}
+const nodes = {};
+const payloadNode = element("mdcs-upload-payload");
+payloadNode.textContent = JSON.stringify(__PAYLOAD__);
+nodes["mdcs-upload-payload"] = payloadNode;
+globalThis.document = {
+  getElementById(id) {
+    if (!nodes[id]) nodes[id] = element(id);
+    return nodes[id];
+  },
+  createElement(tag) { return element(tag); },
+};
+globalThis.window = { addEventListener() {} };
+// node defines `navigator` as a read-only global, so the panel's own
+// lookup is satisfied by redefining rather than assigning.
+Object.defineProperty(globalThis, "navigator", {
+  value: { connection: undefined },
+  configurable: true,
+});
+globalThis.XMLHttpRequest = function () {
+  this.upload = {};
+  this.status = 0;
+  this.open = function (method, url) { this.url = url; };
+  this.setRequestHeader = function () {};
+  this.send = function (body) {
+    sent.push({
+      url: this.url,
+      body: typeof body === "string" ? body : body.name,
+    });
+    this.status = 200;
+    setTimeout(() => this.onload(), 0);
+  };
+};
+"""
+
+
+@unittest.skipIf(shutil.which("node") is None, "node is not installed")
+class PanelRunTests(unittest.TestCase):
+    """The panel's upload run, executed rather than described.
+
+    The pilot proved the pipeline and never ran the browser half, and the
+    browser half is where a 700-file upload was lost: the panel had no way
+    to say it was still sending, so a stall in the middle of it was read by
+    the server as the end of the upload (EL-097). These tests run the
+    shipped script in node against a stub DOM, so the two claims the fix
+    rests on — it announces itself before the first byte, and it says when
+    it has finished — are checked rather than assumed.
+    """
+
+    def _run_upload(self, names: list[str], payload: dict | None = None) -> list[dict]:
+        payload = payload or a_controlled_payload()
+        script = _panel_script(uploader.panel_html(payload))
+        stub = _DOM_STUB.replace("__PAYLOAD__", json.dumps(payload))
+        files = ", ".join(json.dumps({"name": name}) for name in names)
+        # The panel reads `picker.files` inside its own change handler, so
+        # the chosen files are in place before that handler is called, as
+        # they are in a browser.
+        harness = (
+            stub
+            + script
+            + f"""
+const picker = document.getElementById("picker");
+picker.files = [{files}];
+picker.listeners.change.call(picker, {{}});
+setTimeout(() => {{
+  console.log(JSON.stringify(sent));
+}}, 200);
+"""
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "run.mjs"
+            path.write_text(harness, encoding="utf-8")
+            output = subprocess.run(
+                ["node", str(path)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=True,
+            )
+        return json.loads(output.stdout.strip().splitlines()[-1])
+
+    def test_the_panel_says_it_is_sending_before_the_first_file_goes(self) -> None:
+        sent = self._run_upload(["a.jpg", "b.jpg"])
+        self.assertTrue(sent, "nothing was sent at all")
+        first = sent[0]
+        self.assertIn("active", first["url"])
+        self.assertEqual(json.loads(first["body"])["expected"], 2)
+
+    def test_the_panel_says_when_it_has_finished(self) -> None:
+        sent = self._run_upload(["a.jpg", "b.jpg", "c.jpg"])
+        last = sent[-1]
+        self.assertIn("done", last["url"])
+        body = json.loads(last["body"])
+        self.assertEqual(body["stored"], 3)
+        self.assertEqual(body["failed"], 0)
+        self.assertEqual(body["expected"], 3)
+
+    def test_every_chosen_file_is_actually_sent(self) -> None:
+        names = [f"page-{number}.jpg" for number in range(1, 6)]
+        sent = self._run_upload(names)
+        pages = [item["body"] for item in sent if item["body"] in names]
+        self.assertEqual(sorted(pages), sorted(names))
+
+    def test_the_book_is_ordered_by_file_name_and_not_by_pick_order(self) -> None:
+        # A file picker promises no order and a drag-and-drop has none, so
+        # the slot a file is sent to — which becomes its page number — must
+        # come from the names. Numerically, or page 10 precedes page 2.
+        chosen = ["page-10.jpg", "page-2.jpg", "page-1.jpg"]
+        sent = self._run_upload(chosen)
+        ordered = [item["body"] for item in sent if item["body"] in chosen]
+        self.assertEqual(ordered, ["page-1.jpg", "page-2.jpg", "page-10.jpg"])
+
+    def test_a_panel_with_no_control_destinations_still_uploads(self) -> None:
+        # An older payload, or a deployment that has not re-minted. The
+        # markers are an improvement on the fallback, never a requirement.
+        payload = a_controlled_payload()
+        payload.pop("control")
+        sent = self._run_upload(["a.jpg"], payload)
+        self.assertEqual([item["body"] for item in sent], ["a.jpg"])
+
+
+class ControlPayloadTests(unittest.TestCase):
+    def test_the_heartbeat_interval_reaches_the_script(self) -> None:
+        html = uploader.panel_html(a_controlled_payload())
+        self.assertNotIn("__HEARTBEAT__", html)
+        self.assertIn("setInterval", html)
+
+    def test_the_markers_are_carried_into_the_page(self) -> None:
+        html = uploader.panel_html(a_controlled_payload())
+        self.assertIn("visit1.active", html)
+        self.assertIn("visit1.done", html)

@@ -180,6 +180,56 @@ class ExportTests(unittest.TestCase):
         ):
             pdf_bytes("Ɔ ɛ ŋ ɖ ɣ ɲ ʃ ʒ ʔ")
 
+    def test_the_font_search_looks_past_one_hard_coded_path(self) -> None:
+        """The failing runtime had no font at any of the four paths the
+        exporter knew. The search now sweeps the font directories a base
+        image actually uses (EL-098)."""
+        from mdcs.exporters import _FONT_DIRECTORIES, _UNICODE_FONT_NAMES
+
+        self.assertIn("/usr/share/fonts", _FONT_DIRECTORIES)
+        self.assertIn("DejaVuSans.ttf", _UNICODE_FONT_NAMES)
+        # A Debian image installs the DejaVu fonts under a versioned
+        # subdirectory, which is why the sweep is recursive.
+        self.assertGreater(len(_FONT_DIRECTORIES), 1)
+
+    def test_a_named_font_wins_over_the_search(self) -> None:
+        import os
+        import tempfile
+        from unittest.mock import patch
+
+        from mdcs.exporters import _unicode_font_path
+
+        with tempfile.TemporaryDirectory() as folder:
+            named = Path(folder) / "Whatever.ttf"
+            named.write_bytes(b"not really a font, but it is a file")
+            with patch.dict(os.environ, {"MDCS_UNICODE_FONT": str(named)}):
+                self.assertEqual(_unicode_font_path(), named)
+
+    def test_a_named_font_that_is_not_there_falls_back_to_the_search(
+        self,
+    ) -> None:
+        import os
+        from unittest.mock import patch
+
+        from mdcs.exporters import _unicode_font_path
+
+        with patch.dict(
+            os.environ, {"MDCS_UNICODE_FONT": "/no/such/font.ttf"}
+        ):
+            # This machine has one; the point is that a bad override does
+            # not turn a working export into a failing one.
+            self.assertIsNotNone(_unicode_font_path())
+
+    def test_the_font_failure_says_what_to_do_about_it(self) -> None:
+        from mdcs.exporters import missing_unicode_font_message
+
+        message = missing_unicode_font_message()
+        self.assertIn("fonts-dejavu", message)
+        self.assertIn("MDCS_UNICODE_FONT", message)
+        # And it says the Word edition is unharmed, because the reader's
+        # next question is whether the whole book is lost.
+        self.assertIn("Word", message)
+
     def test_word_file_is_a_valid_openxml_zip(self) -> None:
         data = word_bytes("Page one.\fPage two.")
         with zipfile.ZipFile(io.BytesIO(data)) as archive:

@@ -66,7 +66,6 @@ def _enter_workspace(destination: str | None = None) -> None:
     door must always open the product it is labelled with.
     """
     st.session_state["workspace_entered"] = True
-    st.session_state["pending_app_mode"] = "manuscript"
     st.session_state["pending_app_mode"] = PRODUCT_MANUSCRIPT
     if destination:
         # app.py applies pending_navigation before the sidebar radio is

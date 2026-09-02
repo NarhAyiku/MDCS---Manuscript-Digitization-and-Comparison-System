@@ -2,7 +2,7 @@
 
 Last verified: **2026-09-02 (Africa/Accra)**
 
-Current state: **pilot-capable local web app with live Modal workers; not production-ready**
+Current state: **authenticated Render web app with live R2, Postgres and Modal workers; not production-ready**
 
 This is the living handoff for future context windows. Update it after every
 material change. Detailed failures and lessons belong in
@@ -24,19 +24,30 @@ scales before entrusting it with a 700-page book.
 | 2 | Create the R2 bucket, its CORS rule, and an Object Read & Write token | **Done 2026-08-30** — bucket, CORS rule, and write token all verified by `--check-upload` | **owner** |
 | 3 | Run `mdcs/cloud/schema.sql` on Supabase; take the port-6543 pooler string | **Done 2026-08-30**, verified live | **owner** + assistant |
 | 4 | `modal deploy`, create `mdcs-secrets`, wire `MDCS_MODAL_APP` | **Done and reverified 2026-09-02** — app `mdcs` is live with three functions, the nine-setting worker secret is in use, `MDCS_MODAL_APP=mdcs` is set, and one-page remote fan-out completed. `MODAL_TOKEN_ID`/`SECRET` are now set on Render too — see step 4b | owner + assistant |
-| 4b | Deploy the web service itself to Render | **Done 2026-09-02** — `eaac1b9` is live at https://mdcs.onrender.com, all 19 environment variables set, R2 CORS allows the production origin, and `modal-1.5.5` is in the image. Never yet exercised by a real upload | assistant |
+| 4b | Deploy the web service itself to Render | **Done and reverified 2026-09-02** — `e9b1319` is live at https://mdcs.onrender.com, all 20 environment variables are present, R2 CORS allows the production origin, and a one-off job in that exact image successfully called Modal's zero-page `read_book` path. The live browser upload itself is still unexercised | assistant |
 | 5 | Smoke test 1 — a 3-page synthetic PDF, end to end | **Done 2026-08-31** — real browser upload, storage, local reader, Postgres results, Word and PDF export all verified; 3/3 read, 0 failed | shared |
 | 6 | Smoke test 2 — a 20-page book; close the tab midway; build the Word file | **Done 2026-09-02 for the pipeline, not the UI** — 20 disposable pages via presigned PUT, `spawn_map`, and export: 20/20 read, 0 failed, 46s wall clock against 347s of summed read time (7.5x), body order strictly ascending, both editions built. Nothing polled while it ran. The browser half — uploading through the live page at mdcs.onrender.com — is still unexercised | shared |
-| 7 | Smoke test 3 — the 700-page book; watch time, memory, and the bill | Unblocked, with one thing owed first: a short upload through the live UI, since step 6 drove the pipeline directly rather than through the browser. `max_containers=40` caps the fan-out, so 700 pages is roughly 40 pages in flight at a median 14.5s each | shared |
+| 7 | Smoke test 3 — the 700-page book; watch time, memory, and the bill | **Blocked on deploying step 9.** The owner attempted it on 2026-09-02 and the book came out 45 pages long; see step 9 and EL-097. `max_containers=40` caps the fan-out, so 700 pages is roughly 40 pages in flight at a median 14.5s each | shared |
 | 8 | Give MDCS a public face: static site, real page sources, custom 404 | **Done 2026-09-02** — `site/` built from `site_src/`, `mdcs-site` added to `render.yaml`, app shell rebranded at image-build time. Not yet deployed; the custom domain and a contact address are owner decisions | assistant + **owner** |
+| 9 | Make a several-hundred-page upload survive, and never lose an edition to the other | **Done in code 2026-09-02, undeployed** — upload heartbeat and completion marker, late-arrival recovery, add-more-pages, numeric slot ordering, independent Word/PDF builds, a carried Unicode font. 854 tests green. EL-097 and EL-098 | assistant |
 
 Steps 2–6 are complete and the service is deployed. The 20-page pilot proved
 R2, Postgres and Modal working together, unattended, with correct page order
 and both editions built — but it drove `ingest` directly, so what remains
 unproven is the browser path *from Render*: the upload panel minting its
-destinations and PUTting to R2 from `mdcs.onrender.com`, and the Render
-container's own `modal_configured()`. A short book through the live page
-closes that gap and is the last thing owed before step 7.
+destinations and PUTting to R2 from `mdcs.onrender.com`. The Render
+container's own Modal authentication is now proven by a successful one-off
+remote invocation.
+
+**The browser path was then exercised by the owner, and it failed.** A
+700-photograph upload produced a 45-page book. That is the whole of step 9:
+the pipeline decided the upload had ended during a forty-second lull, planned
+the book from what had arrived, and the resulting whole-app rerun tore the
+upload panel — and the 618 files still queued inside it — off the page. The
+finished book then refused to export at all, because one call built the Word
+and PDF editions together and the PDF's missing font discarded both. Both are
+fixed in code and neither fix is live. **Do not attempt step 7 until step 9 is
+deployed.**
 
 The pilot also surfaced EL-095: one page fell through to the Gemini fallback,
 read correctly, and returned less structure than its neighbours. Nothing
@@ -66,10 +77,10 @@ exactly); a database role that is not the table owner, which now fails loudly
 rather than storing nothing; and a process still running with the `.env` it
 started with (EL-079).
 
-**Known-untested at this point:** Modal is deployed and a one-page remote
-fan-out is proven. Close-tab continuation, multi-page ordering and 20/700-page
-scale remain untested. The bucket and Postgres pooler have also been exercised
-live — see below.
+**Known-untested at this point:** Modal is deployed; one-page remote fan-out,
+unattended 20-page continuation and multi-page ordering are proven. The live
+browser upload and 700-page scale remain untested. The bucket and Postgres
+pooler have also been exercised live — see below.
 
 **Storage is fully verified (2026-08-30).** The bucket, its CORS rule, and a
 token that can actually write all check out:
@@ -263,9 +274,66 @@ deleted. No manuscript material was used or sent.
 
 This proves the deployed image, secret delivery, R2 read/write, Supabase
 transaction-pooler access, OpenAI vision request, structured result and
-database write. It does **not** prove close-tab continuation, ordering under
-fan-out, throughput or cost at book scale. The 20-page close-tab pilot remains
-the gate before a 700-page book.
+database write. The later 20-page unattended pilot proved continuation,
+ordering and both edition exports: 20/20 done in 46 seconds wall time, with
+zero failures and all temporary data removed. A Render one-off job then proved
+that the live web container imports the Modal client, authenticates with its
+dedicated token and completes the harmless zero-page `read_book` invocation.
+What remains before a 700-page book is a short upload through the live browser
+itself, followed by the scale run.
+
+## The 700-page upload, and what it cost (2026-09-02)
+
+The owner sent 700 photographs through the live page. The book came out with
+45 pages in it. Both halves of that were measurable afterwards, and both are
+recorded here because the numbers are the argument.
+
+**What the audit found.** 82 non-empty source objects in the bucket; 45 of
+those keys represented in `mdcs_pages`; 37 stored objects with no page row at
+all. Object timestamps run from 05:27:49 to 05:35:44, and the book reached
+`complete` at 05:35:50 — six seconds after the last object landed. Between
+slots 0040 and 0041 there is a 40-second gap, and the sources recorded on the
+book row stop at slot 0044.
+
+**What that sequence means.** `UPLOAD_SETTLE_SECONDS` was 25. The 40-second
+lull passed it, so `advance_book` planned the book from the 45 files present
+at that instant. Everything arriving afterwards landed in a prefix nothing
+would look at again, because `discover_uploads` was only ever consulted while
+a book was `awaiting_upload`. Reading those 45 pages then finished, the
+progress fragment crossed its terminal boundary with `st.rerun(scope="app")`,
+the whole page redrew, and `_render_upload_step` was not called for a book
+that was no longer awaiting an upload — so the component iframe was
+unmounted, and with it the queue holding 618 files that had never left the
+owner's machine.
+
+**What changed.** The browser now writes two objects of its own under
+`books/<id>/control/`: a heartbeat while it is sending, and a completion
+marker when it stops. The server believes those over any timer; the timer
+survives only as a 180-second fallback for an upload whose panel has gone.
+The uploader is drawn first and stays drawn while an upload is live, so no
+rerun can take it away. Inspection is additive, so a late object becomes a
+page instead of an orphan, and a finished book is swept for stored sources
+with no page row. **Add more pages to this book** mints slots starting past
+the highest one already stored. Sources are ordered by slot *number*, which
+keeps a book in order past 9,999 pages and across visits.
+
+**And the export.** `cloud_book_exports` built the Word and PDF editions in
+one return expression, so the PDF's exception discarded a Word file that had
+already been assembled — the reader was told the e-book could not be built
+and given neither. They are built independently now and the page offers
+whichever succeeded. MDCS also carries DejaVu Serif in three weights under
+`assets/fonts/`, so a PDF can be drawn on a machine with no fonts installed
+at all; the image installs `fonts-dejavu-core` and `fonts-dejavu-extra` as
+well. `scripts/mdcs_doctor.py` now reports which font the export would use.
+
+Verified by rebuilding the owner's real 45-page book with every system font
+hidden: a 153,457-byte Word file and a 172,363-byte PDF, the PDF embedding
+DejaVuSerif regular, bold and italic. Nothing was drawn in a built-in font.
+
+**Recovery, when this is deployed.** The 37 orphaned objects are still in the
+bucket and become pages 46–82 at one press of *Add those 37 page(s) to the
+book*. The other 618 were never uploaded and have to be sent again; *Add more
+pages to this book* starts them at slot 82, after the pages that exist.
 
 ## Shared working and release rule
 
@@ -698,16 +766,22 @@ Use `.venv/`.
 
 ```text
 .venv/bin/python -m pytest tests -q
-737 passed, 5 warnings, 24 subtests passed in 24.12s
+854 passed, 5 warnings, 70 subtests passed in 38.92s
 ```
 
-Verified 2026-09-02 after the live Modal deployment and synthetic remote
+Verified 2026-09-02 on the current shared working tree after the live Render
+and Modal deployment. The undeployed static-site work described in step 8 is
+included in this count. Earlier the synthetic remote
 fan-out smoke. `MDCS_MODAL_APP` resolves to the deployed `mdcs` app after the
 project environment is loaded. `.venv/bin/streamlit run app.py
 --server.headless true --server.port 8501 --browser.gatherUsageStats false`
 started successfully and `curl --max-time 5 --silent --show-error
-http://127.0.0.1:8501/_stcore/health` returned `ok`. A live Modal deployment
-was performed; the Streamlit UI was not deployed to Render.
+http://127.0.0.1:8501/_stcore/health` returned `ok`. The later Render release
+is live at `https://mdcs.onrender.com`; its public health endpoint returns
+`ok`, the E-Book Studio route returns HTTP 200, and one-off job
+`job-dabuudqfngtc73fcr0ug` completed successfully after invoking Modal from the
+deployed image with a random nonexistent book identifier. No manuscript was
+read by that verification.
 
 Verified 2026-08-31, after clean no-photograph editions and honest inferred
 folios were added. A focused exporter/cloud/UI run passed **88 tests** in
@@ -1374,7 +1448,8 @@ issue.
 If the request concerns the cloud pipeline, start from its section above.
 The R2/Supabase/local-reader three-page path and the formatted Word/PDF path
 are proven as of 2026-08-31. Modal deployment and one-page remote fan-out are
-proven as of 2026-09-02. Next, perform the 20-page close-tab run before risking
-the 700-page book. Cloud readings still cannot
+proven as of 2026-09-02; the unattended 20-page path, ordered export, and the
+Render container's own Modal authentication are proven too. Next, run a short
+upload through the live browser before risking the 700-page book. Cloud readings still cannot
 be reordered, renumbered, or corrected in the studio; that is separate work,
 not part of the now-working download path.

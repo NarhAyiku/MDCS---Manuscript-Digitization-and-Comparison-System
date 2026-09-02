@@ -485,6 +485,29 @@ def create_page_stubs(book_id: str, stubs: Iterable[PageStub]) -> int:
     return len(rows)
 
 
+def planned_source_keys(book_id: str) -> dict[str, int]:
+    """Every uploaded object this book already has pages for.
+
+    Maps the source key to the highest page number planned from it, so the
+    inspection task can both skip what is done and know where to continue
+    numbering. One grouped query rather than fetching the rows, because on a
+    seven-hundred-page book the rows carry the readings.
+    """
+    rows = _execute(
+        """
+        select source_key, max(page_number) as highest
+          from mdcs_pages
+         where book_id = %s
+         group by source_key
+        """,
+        (book_id,),
+        fetch="all",
+    ) or []
+    return {
+        str(row["source_key"]): int(row["highest"] or 0) for row in rows
+    }
+
+
 def pending_page_jobs(book_id: str) -> list[dict[str, Any]]:
     """The pages still to be read, in page order.
 
@@ -740,6 +763,7 @@ __all__ = [
     "list_books",
     "mark_page_running",
     "pages_in_order",
+    "planned_source_keys",
     "pending_page_jobs",
     "set_book_sources",
     "set_book_status",
