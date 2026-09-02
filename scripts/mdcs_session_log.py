@@ -8,7 +8,20 @@ of a session.
     python3 scripts/mdcs_session_log.py brief          # what happened before now
     python3 scripts/mdcs_session_log.py brief --json   # same, as a hook payload
     python3 scripts/mdcs_session_log.py facts          # repository state only
+    python3 scripts/mdcs_session_log.py sweep          # the delta nobody has logged
     python3 scripts/mdcs_session_log.py append ...     # write one entry
+    python3 scripts/mdcs_session_log.py autolog ...    # write one only if none covers now
+
+More than one window is often open on this repository at once — a Claude
+session and a Codex session, or two of either. Two consequences are handled
+here rather than left to whoever is typing:
+
+* ``append`` takes an exclusive lock and re-reads the file inside it, so two
+  windows finishing together produce two entries with two numbers instead of
+  one entry silently overwriting the other.
+* ``brief`` and ``sweep`` report work that is *in flight* — files another
+  window changed minutes ago and has not committed — because a window that
+  starts editing those same files is about to collide with somebody.
 
 Nothing here contacts a network, reads a credential, or touches manuscript
 material.
@@ -18,21 +31,41 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Iterator
 from zoneinfo import ZoneInfo
+
+try:  # POSIX only; a platform without it simply writes unlocked.
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
 
 ROOT = Path(__file__).resolve().parent.parent
 LOG_PATH = ROOT / "docs" / "SESSION_LOG.md"
+LOCK_PATH = ROOT / "docs" / ".session_log.lock"
 ENTRY_MARKER = "<!-- entries below, newest first -->"
 TIMEZONE = ZoneInfo("Africa/Accra")
 
 TRIGGERS = ("session-start", "session-end", "reconnect", "checkpoint", "handoff")
 ASSISTANTS = ("Claude", "Codex", "owner")
+
+# A change younger than this is treated as possibly still being written by
+# another window. It is deliberately generous: the cost of a false positive is
+# one extra line of context, and the cost of a false negative is two windows
+# editing the same file.
+IN_FLIGHT_MINUTES = 20
+LOCK_TIMEOUT_SECONDS = 10
+# An entry heading names the minute, not the second, so it can only place
+# itself within one.
+STAMP_RESOLUTION_SECONDS = 60
 
 
 def _git(*args: str, strip: bool = True) -> str:
@@ -107,8 +140,108 @@ def gather_facts() -> Facts:
     )
 
 
+@dataclass(frozen=True)
+class Change:
+    """One path git reports as changed, and when it was last written."""
+
+    status: str
+    path: str
+    mtime: float
+
+    @property
+    def age_minutes(self) -> float:
+        return max(0.0, (time.time() - self.mtime) / 60.0)
+
+    @property
+    def in_flight(self) -> bool:
+        return self.age_minutes < IN_FLIGHT_MINUTES
+
+
+def _repo_relative(path: Path) -> str:
+    """The path as git would name it, or its bare name if it lies outside."""
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return path.name
+
+
+def changed_paths() -> list[Change]:
+    """Every uncommitted path, newest first.
+
+    ``-z`` rather than the plain porcelain because a path with a space in it
+    is quoted in the default output and would need unquoting to stat.
+    """
+    raw = _git("status", "--porcelain", "-z", strip=False)
+    changes: list[Change] = []
+    fields = [field for field in raw.split("\0") if field]
+    index = 0
+    while index < len(fields):
+        field = fields[index]
+        index += 1
+        if len(field) < 4:
+            continue
+        status, path = field[:2], field[3:]
+        # A rename reports its origin as the following field; the new name is
+        # the one that exists on disk, so the origin is skipped.
+        if status[0] in ("R", "C"):
+            index += 1
+        try:
+            mtime = (ROOT / path).stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        changes.append(Change(status=status, path=path, mtime=mtime))
+    return sorted(changes, key=lambda change: change.mtime, reverse=True)
+
+
+def in_flight_changes(changes: list[Change] | None = None) -> list[Change]:
+    return [change for change in (changes or changed_paths()) if change.in_flight]
+
+
 def read_log() -> str:
     return LOG_PATH.read_text(encoding="utf-8") if LOG_PATH.exists() else ""
+
+
+@contextmanager
+def log_lock() -> Iterator[None]:
+    """Hold an exclusive lock for the duration of a read-modify-write.
+
+    The lock is a sidecar file rather than the log itself, so that the write
+    can be an atomic rename: a window that dies mid-write leaves the previous
+    log intact rather than a truncated one. Without a lock, two windows that
+    finish at the same moment both read the same text, both compute the same
+    entry number, and the second write erases the first entry entirely.
+    """
+    if fcntl is None:  # pragma: no cover - Windows
+        yield
+        return
+    LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(LOCK_PATH, "a+", encoding="utf-8")
+    deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
+    try:
+        while True:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        f"another window has held {LOCK_PATH.name} for "
+                        f"{LOCK_TIMEOUT_SECONDS}s"
+                    ) from None
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
+
+
+def write_log(text: str) -> None:
+    """Replace the log in one step, so no reader ever sees a partial file."""
+    temporary = LOG_PATH.with_suffix(LOG_PATH.suffix + f".{os.getpid()}.tmp")
+    temporary.write_text(text, encoding="utf-8")
+    os.replace(temporary, LOG_PATH)
 
 
 def split_entries(text: str) -> list[str]:
@@ -127,8 +260,70 @@ def last_head(entries: list[str]) -> str:
     """The commit the most recent entry was written against, if it named one."""
     if not entries:
         return ""
+    match = re.search(r"\bat `([0-9a-f]{7,40})`", entries[0])
+    if match:
+        return match.group(1)
+    # Entries written before the Repository line settled into its present
+    # shape are still readable: take the first thing that looks like a hash.
     match = re.search(r"`([0-9a-f]{7,40})`", entries[0])
     return match.group(1) if match else ""
+
+
+def last_stamp(entries: list[str]) -> datetime | None:
+    """When the most recent entry was written, read back from its heading."""
+    if not entries:
+        return None
+    match = re.search(r"— (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) ", entries[0].splitlines()[0])
+    if not match:
+        return None
+    try:
+        naive = datetime.strptime(match.group(1), "%Y-%m-%d %H:%M")
+    except ValueError:
+        return None
+    return naive.replace(tzinfo=TIMEZONE)
+
+
+def work_since_newest_entry() -> list[Change]:
+    """Uncommitted paths written after the newest entry was.
+
+    Not a count of dirty files: an entry is written *while* the tree is dirty,
+    and the act of writing it dirties the log itself, so comparing counts
+    would report movement every single time. What matters is whether anything
+    was touched after somebody last gave an account of the work — so the
+    records that logging necessarily writes are excluded, and the question is
+    asked of the clock.
+    """
+    stamp = last_stamp(split_entries(read_log()))
+    if stamp is None:
+        return []
+    # An entry's heading carries minutes, not seconds, so it timestamps the
+    # start of the minute it was written in. Anything touched during that same
+    # minute is treated as covered by it; the alternative reports every file
+    # the session was working on when it wrote its own entry.
+    written_at = stamp.timestamp() + STAMP_RESOLUTION_SECONDS
+    excluded = {_repo_relative(LOG_PATH), _repo_relative(LOCK_PATH)}
+    return [
+        change
+        for change in changed_paths()
+        if change.path not in excluded and change.mtime > written_at
+    ]
+
+
+def repository_has_moved(facts: Facts, entries: list[str]) -> bool:
+    """Is there anything the newest entry does not already account for?
+
+    Asked of git and of the filesystem rather than of anyone's memory, so it
+    answers the same way for Claude, for Codex, and for the owner. It errs
+    towards silence: a session that only read leaves nothing behind, and gets
+    no entry.
+    """
+    if not entries:
+        return True
+    if commits_since(last_head(entries)):
+        return True
+    if facts.head != last_head(entries):
+        return True
+    return bool(work_since_newest_entry())
 
 
 def commits_since(head: str) -> list[str]:
@@ -159,6 +354,21 @@ def build_brief(count: int) -> str:
         )
         lines += [f"  {line}" for line in unlogged[:10]]
         lines.append("Sweep the repository for that work and log it before starting new work.")
+
+    live = in_flight_changes()
+    if live:
+        lines += [
+            "",
+            f"Another window may be working right now: {len(live)} path(s) changed"
+            f" in the last {IN_FLIGHT_MINUTES} minutes.",
+        ]
+        lines += [
+            f"  {change.status} {change.path} ({change.age_minutes:.0f}m ago)"
+            for change in live[:8]
+        ]
+        if len(live) > 8:
+            lines.append(f"  ... and {len(live) - 8} more")
+        lines.append("Ask before editing those files, and log what you find there.")
 
     lines += ["", f"Newest {min(count, len(entries))} of {len(entries)} entries:", ""]
     lines += ["\n".join(entries[:count]).strip()]
@@ -197,6 +407,65 @@ def cmd_facts(_args: argparse.Namespace) -> int:
     return 0
 
 
+def build_sweep() -> str:
+    """Everything the log does not yet account for, gathered from git.
+
+    The brief says *that* there is unlogged work. This says *what* it was, in
+    the shape an entry needs, so that reconstructing an interrupted window's
+    work is one command rather than an archaeology session over diffs.
+    """
+    facts = gather_facts()
+    entries = split_entries(read_log())
+    head = last_head(entries)
+    lines = [
+        f"Unlogged work in {facts.branch} as of {facts.stamp}.",
+        f"Newest entry: {entries[0].splitlines()[0] if entries else 'none'}",
+        "",
+    ]
+
+    unlogged = commits_since(head)
+    if unlogged:
+        lines.append(f"Commits since that entry ({len(unlogged)}):")
+        for line in unlogged:
+            sha = line.split(" ", 1)[0]
+            stat = _git("show", "--stat", "--format=", sha).strip().splitlines()
+            summary = stat[-1].strip() if stat else "no file changes"
+            lines.append(f"  {line}")
+            lines.append(f"      {summary}")
+        lines.append("")
+    else:
+        lines += ["No commits since that entry.", ""]
+
+    changes = changed_paths()
+    if changes:
+        live = [change for change in changes if change.in_flight]
+        lines.append(f"Uncommitted paths ({len(changes)}), newest first:")
+        for change in changes:
+            marker = "  <- still being written" if change.in_flight else ""
+            lines.append(
+                f"  {change.status} {change.path}"
+                f" ({change.age_minutes:.0f}m ago){marker}"
+            )
+        if live:
+            lines += [
+                "",
+                f"{len(live)} of those changed within {IN_FLIGHT_MINUTES} minutes."
+                " Another window is probably still holding them:",
+                "  ask before editing, and describe the work rather than claiming it.",
+            ]
+        lines.append("")
+    else:
+        lines += ["Working tree clean.", ""]
+
+    lines.append("Write what this shows with: mdcs_session_log.py append ...")
+    return "\n".join(lines)
+
+
+def cmd_sweep(_args: argparse.Namespace) -> int:
+    print(build_sweep())
+    return 0
+
+
 def _section(title: str, values: list[str]) -> list[str]:
     if not values:
         return []
@@ -228,35 +497,125 @@ def render_entry(
     return "\n".join(lines) + "\n"
 
 
-def cmd_append(args: argparse.Namespace) -> int:
-    if not LOG_PATH.exists():
-        print(f"missing {LOG_PATH.relative_to(ROOT)}", file=sys.stderr)
-        return 1
-    text = read_log()
-    if ENTRY_MARKER not in text:
-        print(f"{LOG_PATH.relative_to(ROOT)} has no entry marker", file=sys.stderr)
-        return 1
+def insert_entry(
+    assistant: str,
+    trigger: str,
+    done: list[str],
+    verified: list[str],
+    open_items: list[str],
+    records: list[str],
+    dry_run: bool = False,
+    only_if_moved: bool = False,
+) -> tuple[int, str]:
+    """Write one entry under an exclusive lock.
 
-    facts = gather_facts()
-    entry = render_entry(
-        next_id(split_entries(text)),
-        facts,
+    The whole read-modify-write happens inside the lock, so the entry number
+    is allocated against the file as it is at the moment of writing rather
+    than as it was when this window started thinking.
+    """
+    if not LOG_PATH.exists():
+        return 1, f"missing {LOG_PATH.relative_to(ROOT)}"
+
+    with log_lock():
+        text = read_log()
+        if ENTRY_MARKER not in text:
+            return 1, f"{LOG_PATH.relative_to(ROOT)} has no entry marker"
+
+        facts = gather_facts()
+        entries = split_entries(text)
+        if only_if_moved and not repository_has_moved(facts, entries):
+            return 0, ""
+
+        entry = render_entry(
+            next_id(entries),
+            facts,
+            assistant,
+            trigger,
+            done,
+            verified,
+            open_items,
+            records,
+        )
+        if dry_run:
+            return 0, entry
+
+        head, tail = text.split(ENTRY_MARKER, 1)
+        write_log(f"{head}{ENTRY_MARKER}\n\n{entry}\n{tail.lstrip()}")
+    return 0, entry
+
+
+def cmd_append(args: argparse.Namespace) -> int:
+    code, output = insert_entry(
         args.assistant,
         args.trigger,
         args.done,
         args.verified,
         args.open,
         args.records,
+        dry_run=args.dry_run,
     )
-    if args.dry_run:
-        print(entry, end="")
-        return 0
+    if code:
+        print(output, file=sys.stderr)
+        return code
+    print(output, end="")
+    return 0
 
-    head, tail = text.split(ENTRY_MARKER, 1)
-    LOG_PATH.write_text(
-        f"{head}{ENTRY_MARKER}\n\n{entry}\n{tail.lstrip()}", encoding="utf-8"
-    )
-    print(entry, end="")
+
+def machine_entry_body() -> tuple[list[str], list[str]]:
+    """What an unattended entry can honestly say: git's account, and nothing else."""
+    entries = split_entries(read_log())
+    unlogged = commits_since(last_head(entries))
+    changes = changed_paths()
+    done = [
+        "Written automatically when the window ended, because the repository"
+        " moved and no entry described it. Nobody has read this work back;"
+        " treat every line below as a pointer, not an account."
+    ]
+    if unlogged:
+        done.append(f"Commits nobody logged: {'; '.join(unlogged[:6])}")
+    if changes:
+        named = ", ".join(change.path for change in changes[:8])
+        more = f" (+{len(changes) - 8} more)" if len(changes) > 8 else ""
+        done.append(f"Uncommitted when the window ended: {named}{more}")
+    open_items = [
+        "Reconstruct what this was: `python3 scripts/mdcs_session_log.py sweep`,"
+        " then replace this entry's account with a real one."
+    ]
+    return done, open_items
+
+
+def cmd_autolog(args: argparse.Namespace) -> int:
+    """Append an entry only if the repository moved past the newest one.
+
+    This is the safety net under the rule in AGENTS.md, not a replacement for
+    it: a window that ends properly writes its own entry first, and this then
+    finds nothing to do. It exists for the window that does not get to finish
+    — a dropped connection, an exhausted context, a closed terminal — because
+    that is exactly the window whose work is otherwise lost.
+    """
+    done, open_items = machine_entry_body()
+    try:
+        code, output = insert_entry(
+            args.assistant,
+            args.trigger,
+            done,
+            [],
+            open_items,
+            ["none — machine-written, records untouched"],
+            dry_run=args.dry_run,
+            only_if_moved=True,
+        )
+    except TimeoutError as error:
+        # Never hold up a closing session for a lock another window owns.
+        print(f"session log busy, entry not written: {error}", file=sys.stderr)
+        return 0
+    if code:
+        print(output, file=sys.stderr)
+        return code
+    if output:
+        print(output, end="")
+    else:
+        print("nothing to log: the newest entry already covers this state")
     return 0
 
 
@@ -272,6 +631,9 @@ def main(argv: list[str] | None = None) -> int:
     facts = subs.add_parser("facts", help="print the repository state one line at a time")
     facts.set_defaults(func=cmd_facts)
 
+    sweep = subs.add_parser("sweep", help="show the work no entry accounts for yet")
+    sweep.set_defaults(func=cmd_sweep)
+
     append = subs.add_parser("append", help="add one entry to the top of the log")
     append.add_argument("--assistant", required=True, choices=ASSISTANTS)
     append.add_argument("--trigger", required=True, choices=TRIGGERS)
@@ -281,6 +643,15 @@ def main(argv: list[str] | None = None) -> int:
     append.add_argument("--records", action="append", default=[], help="BUILD_STATUS / EL updates")
     append.add_argument("--dry-run", action="store_true", help="print without writing")
     append.set_defaults(func=cmd_append)
+
+    autolog = subs.add_parser(
+        "autolog",
+        help="write a machine entry only if the repository moved past the newest one",
+    )
+    autolog.add_argument("--assistant", default="Claude", choices=ASSISTANTS)
+    autolog.add_argument("--trigger", default="session-end", choices=TRIGGERS)
+    autolog.add_argument("--dry-run", action="store_true", help="print without writing")
+    autolog.set_defaults(func=cmd_autolog)
 
     args = parser.parse_args(argv)
     return args.func(args)

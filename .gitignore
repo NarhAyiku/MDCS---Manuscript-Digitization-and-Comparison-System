@@ -52,3 +52,6 @@ dist/
 /Gemini_Generated_Image_*.png
 /image for logo.png
 /gold_color_palette*.png
+
+# The session log holds a lock while it is written; the lock is local.
+docs/.session_log.lock

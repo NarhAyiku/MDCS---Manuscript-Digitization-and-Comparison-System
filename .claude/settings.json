@@ -11,6 +11,18 @@
           }
         ]
       }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR:-.}/scripts/mdcs_session_log.py\" autolog --assistant Claude --trigger session-end >/dev/null 2>&1 || true",
+            "timeout": 20,
+            "statusMessage": "Logging the session if nothing else did"
+          }
+        ]
+      }
     ]
   }
 }

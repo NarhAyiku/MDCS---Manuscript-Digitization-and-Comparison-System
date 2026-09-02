@@ -32,6 +32,9 @@ the previous one did. Claude and Codex both write in it, newest entry first.
   prints the newest entries alongside the branch, commit and working-tree state
   read from git, and warns when commits landed after the newest entry — that is
   work nobody logged.
+- **When it warns, sweep**, with `python3 scripts/mdcs_session_log.py sweep`.
+  It names the commits and the uncommitted paths no entry accounts for, with
+  their ages, so an inherited repository is read rather than guessed at.
 - **Write an entry at the end of every session.** Read back over the whole
   session before writing it, and record what was actually done, what was
   verified with which command, and what was left open.
@@ -42,11 +45,28 @@ the previous one did. Claude and Codex both write in it, newest entry first.
   flight, and log that first. The rule exists because an interrupted session is
   exactly the one whose work is otherwise lost.
 - Write it with `python3 scripts/mdcs_session_log.py append`, which stamps the
-  entry with git's own account of the repository rather than a remembered one.
-  `docs/SESSION_LOG.md` carries the full usage.
+  entry with git's own account of the repository rather than a remembered one
+  and locks the file while it writes. `docs/SESSION_LOG.md` carries the full
+  usage.
 
 The log is a timeline, not a report. Detail belongs in the other two files; an
 entry may point at them.
+
+## When another window is working too
+
+Two or more windows are routinely open on this repository — a Claude session
+and a Codex session, or two of either. Neither can see the other's context.
+
+- The brief names files changed in the last twenty minutes. Treat those as
+  held by somebody else: read them, but ask before editing them, and do not
+  commit them as part of your own task.
+- Describe another window's work as theirs when you log it. An entry that
+  claims work it did not do is worse than no entry, because the next window
+  believes it.
+- A `SessionEnd` hook runs `mdcs_session_log.py autolog`, which writes a
+  machine entry if the repository moved and nothing described it. It is the
+  floor under a window that dies before it can write — not permission to skip
+  writing. Replace an inherited machine entry with a real account.
 
 ## Start every material task here
 
