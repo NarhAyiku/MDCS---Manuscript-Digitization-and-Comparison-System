@@ -29,7 +29,8 @@ scales before entrusting it with a 700-page book.
 | 6 | Smoke test 2 — a 20-page book; close the tab midway; build the Word file | **Done 2026-09-02 for the pipeline, not the UI** — 20 disposable pages via presigned PUT, `spawn_map`, and export: 20/20 read, 0 failed, 46s wall clock against 347s of summed read time (7.5x), body order strictly ascending, both editions built. Nothing polled while it ran. The browser half — uploading through the live page at mdcs.onrender.com — is still unexercised | shared |
 | 7 | Smoke test 3 — the 700-page book; watch time, memory, and the bill | **Blocked on deploying step 9.** The owner attempted it on 2026-09-02 and the book came out 45 pages long; see step 9 and EL-097. `max_containers=40` caps the fan-out, so 700 pages is roughly 40 pages in flight at a median 14.5s each | shared |
 | 8 | Give MDCS a public face: static site, real page sources, custom 404 | **Done 2026-09-02** — `site/` built from `site_src/`, `mdcs-site` added to `render.yaml`, app shell rebranded at image-build time. Not yet deployed; the custom domain and a contact address are owner decisions | assistant + **owner** |
-| 9 | Make a several-hundred-page upload survive, and never lose an edition to the other | **Done in code 2026-09-02, undeployed** — upload heartbeat and completion marker, late-arrival recovery, add-more-pages, numeric slot ordering, independent Word/PDF builds, a carried Unicode font. 854 tests green. EL-097 and EL-098 | assistant |
+| 9 | Make a several-hundred-page upload survive, and never lose an edition to the other | **Done and live 2026-09-02** — `6fc29ff`, deployed 10:11 GMT: upload heartbeat and completion marker, late-arrival recovery, add-more-pages, numeric slot ordering, independent Word/PDF builds, a carried Unicode font. EL-097 and EL-098 | assistant |
+| 10 | Give the pipeline a clock, and make every transition a claim | **Done and live 2026-09-02** — `59a4ee3` on Render plus `modal deploy`, with `e04c044` for EL-099; proven unattended twice — scheduled sweep, inspection chained into reading, conditional status claims, stalled-fan-out recovery, parallel and batched inspection, a slot cursor that outlives one send, upload liveness that a stale `done` cannot override. 907 tests green. EL-099 to EL-104 | assistant |
 
 Steps 2–6 are complete and the service is deployed. The 20-page pilot proved
 R2, Postgres and Modal working together, unattended, with correct page order
@@ -46,8 +47,21 @@ the book from what had arrived, and the resulting whole-app rerun tore the
 upload panel — and the 618 files still queued inside it — off the page. The
 finished book then refused to export at all, because one call built the Word
 and PDF editions together and the PDF's missing font discarded both. Both are
-fixed in code and neither fix is live. **Do not attempt step 7 until step 9 is
-deployed.**
+fixed in code and neither fix is live.
+
+**Step 10 is what an audit of that fix then found.** Step 9 made the upload
+survive; it did not make the *pipeline* survive, and five further faults were
+sitting behind it. The pipeline had no clock but an open browser tab, so a
+person who closed the tab as the panel invites them to left a fully planned
+book that nothing would ever read (EL-100). Every status change was an
+unconditional write, so two watchers could both fan the same book out and pay
+for every page twice (EL-101). A book at `reading` had no exit but success,
+so a lost fan-out wedged it for ever with the recovery code unreachable
+(EL-102). The panel's own advice to re-choose failed files wrote them over
+the opening pages of the book (EL-103). And a finishing marker could still
+speak for an upload that was still going, which is EL-097's loss by a second
+road (EL-104). All are fixed in code and none is live. **Do not attempt step
+7 until steps 9 and 10 are deployed.**
 
 The pilot also surfaced EL-095: one page fell through to the Gemini fallback,
 read correctly, and returned less structure than its neighbours. Nothing
@@ -334,6 +348,54 @@ DejaVuSerif regular, bold and italic. Nothing was drawn in a built-in font.
 bucket and become pages 46–82 at one press of *Add those 37 page(s) to the
 book*. The other 618 were never uploaded and have to be sent again; *Add more
 pages to this book* starts them at slot 82, after the pages that exist.
+
+## Proving the clock on the live service (2026-09-02)
+
+Steps 9 and 10 are deployed. This is what was run against the live service
+afterwards, because neither had ever been exercised by anything but a test.
+
+**Two deploys, not one.** `sweep` lives on Modal, so pushing to Render does
+not create it. Verified the hard way: after the Render deploy of `59a4ee3`,
+`inspect_book`, `process_page` and `read_book` were live and `sweep` was
+not. Anything touching `mdcs/cloud/modal_app.py` — or any code a worker runs
+— needs `modal deploy mdcs/cloud/modal_app.py` as well.
+
+**Pilot 1 found EL-099.** Six disposable synthetic sheets, uploaded through
+real pre-signed PUTs carrying the panel's own control markers, then left
+alone. The book reached `inspecting` in forty seconds and stopped there.
+Sweeping again returned `inspecting`. The same book handed to
+`inspect_book.remote()` finished in 9.5 seconds. `modal_configured()` wants
+the client library and `MDCS_MODAL_APP`; Render has both and a Modal
+container had neither, so the sweep's `start_inspection` started a detached
+subprocess inside a container that exits the moment the function returns.
+The sweep is what puts a book into `inspecting`, so every book it touched
+would have entered a state nothing could leave — visible only on a book
+nobody was watching, which is the one case the sweep exists for.
+
+**Pilot 2 proved the fix.** Identical, equally unattended, after `e04c044`
+and a redeploy:
+
+```
+[   3s] awaiting_upload   total=0
+[  78s] inspecting        total=0
+[  90s] reading           total=6  done=0
+[ 115s] reading           total=6  done=5
+[ 127s] complete          total=6  done=6  failed=0
+```
+
+Pilot 1, once unstuck, finished the same way: 6/6 read, 0 failed, and its
+own `complete` written by the sweep at 531s. Neither book was ever open in a
+browser. That is the first time a book has crossed the whole pipeline in
+MDCS without one.
+
+All twelve synthetic pages and both book records were deleted afterwards.
+
+**What the 700-page run should still expect.** Roughly $26 and about
+thirteen minutes of reading at `max_containers=40`, after an upload bounded
+by the owner's uplink — near an hour at the ~3.3 Mbps the failed attempt
+measured. The remaining unknown is the vision provider's own rate limit at
+forty concurrent requests, which no pilot at this size has reached; a page
+refused there falls to the Gemini fallback, which is EL-095, not a failure.
 
 ## Shared working and release rule
 
@@ -766,12 +828,17 @@ Use `.venv/`.
 
 ```text
 .venv/bin/python -m pytest tests -q
-854 passed, 5 warnings, 70 subtests passed in 38.92s
+907 passed, 5 warnings, 70 subtests passed in 35.14s
 ```
 
 Verified 2026-09-02 on the current shared working tree after the live Render
 and Modal deployment. The undeployed static-site work described in step 8 is
-included in this count. Earlier the synthetic remote
+included in this count. The step 10 audit added 50 of these: `857 passed` at
+`6fc29ff`, `907 passed` after. Each of the five faults it found has a test
+that fails when the fix is reverted, checked one at a time — the panel's
+second send lands on slot 0 again, a stale-read poller fans the book out a
+second time, a stale `done` outranks a live heartbeat, a stalled book is
+never restarted, and a visitor with no identity is shown every book. Earlier the synthetic remote
 fan-out smoke. `MDCS_MODAL_APP` resolves to the deployed `mdcs` app after the
 project environment is loaded. `.venv/bin/streamlit run app.py
 --server.headless true --server.port 8501 --browser.gatherUsageStats false`

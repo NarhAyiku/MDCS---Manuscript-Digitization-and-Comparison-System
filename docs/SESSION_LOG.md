@@ -63,6 +63,48 @@ without writing it.
 
 <!-- entries below, newest first -->
 
+## S-018 — 2026-09-02 10:37 GMT — Claude — session-end
+
+- **Repository:** `main` at `e04c044` ("A worker that dispatches work is a client too"), working tree 9 modified, 6 untracked
+- **Done:**
+  - Deployed the upload and export fixes: commit 6fc29ff live on Render at 10:11 GMT. Verified inside the running container rather than assuming — settle fallback 180s, heartbeat 10s/150s grace, control prefix, all three recovery functions present, 22 DejaVu fonts installed with DejaVuSerif covering the Ghanaian range, the carried font at /app/assets/fonts/, and modal_configured() True.
+  - Answered 'why will 700 break' by measuring. Export at 700 pages: 35s, 123 MB peak RSS, 1.7 MB docx and 1.6 MB pdf. Upload payload for 1200 slots: 101 KB minted in 0.49s. Reading ~13 min at 40 containers; ~$26. None of those break. What would have broken: the 700-job spawn_map ran inside a browser poll, and advance_book had exactly one caller in the repository — the dashboard fragment — so the pipeline ran only while a tab was open.
+  - Committed and deployed the concurrent Codex session's clock work (59a4ee3) after reviewing the money-critical paths: claim_book_status is a conditional UPDATE so two dispatchers cannot both fan a book out, and a stalled-book restart re-dispatches only pending/failed/stale pages, so nothing is read or charged twice. Ran modal deploy as well, which the Render push does not do.
+  - Found EL-099 with a live unattended pilot, and fixed it: the sweep moved a book to inspecting and left it there for good. modal_configured() wants the client library and MDCS_MODAL_APP; Render has both and a Modal container had neither, so start_inspection took its fallback branch and started a detached subprocess inside a container that exits when the function returns. Since the sweep is what puts a book into inspecting, every book it touched would have been stuck — visible only on an unwatched book, which is the one case the sweep exists for. Fixed in e04c044 by putting the modal client in the worker image and baking MDCS_MODAL_APP from APP_NAME rather than trusting a secret that can drift.
+- **Verified:**
+  - .venv/bin/python -m pytest tests -q -> 907 passed, 5 warnings, 70 subtests in 38.91s
+  - Render: 6fc29ff live 10:11:19 GMT, then 59a4ee3, then e04c044 live. Modal: inspect_book, process_page, read_book and sweep all hydrate
+  - Pilot 1 (before the fix): 6 synthetic sheets via real presigned PUT with control markers, left alone -> inspecting at 40s and stuck; sweep.remote() returned 'inspecting' repeatedly; inspect_book.remote() on the same book finished in 9.5s returning source_count 6, total_pages 6, reading_started True
+  - Pilot 2 (after the fix), identical and equally unattended: awaiting_upload 3s -> inspecting 78s -> reading 90s -> 5/6 at 115s -> complete at 127s, 6/6 done 0 failed. Pilot 1 also finished 6/6 with its complete written by the sweep at 531s. Neither book was ever open in a browser
+  - Cleanup: 28 R2 objects deleted across three pilot books, 0 remaining under each prefix, all three rows deleted; only the owner's two books remain, and the sourcebook still reads 45 pages with its 37 orphans intact and next_free_slot 82
+- **Open / next:**
+  - The 700-page run is unblocked. Expect roughly $26 and about 13 minutes of reading after an upload bounded by the uplink — near an hour at the 3.3 Mbps the failed attempt measured.
+  - The remaining unknown is the vision provider's rate limit at 40 concurrent requests, which no pilot at this size has reached. A page refused there falls to the Gemini fallback, which is EL-095 rather than a failure.
+  - Recovery of the owner's damaged book is still a deliberate press: the sweep walks only awaiting_upload/inspecting/ready/reading, so a complete book with orphans is never charged for without someone asking.
+  - The static mdcs-site remains uncommitted and undeployed; render.yaml, site/ and site_src/ were deliberately held back so an urgent app deploy would not create an unrequested service.
+- **Records updated:** BUILD_STATUS rows 9 and 10 marked live with their commits, and a new section 'Proving the clock on the live service'. New EL-099.
+
+## S-017 — 2026-09-02 10:36 GMT — Claude — session-end
+
+- **Repository:** `main` at `e04c044` ("A worker that dispatches work is a client too"), working tree 8 modified, 6 untracked
+- **Done:**
+  - Fixed all five faults from the S-016 audit, plus two smaller ones, and gave each a test that fails without its fix. A concurrent Codex session committed the first wave mid-run as 59a4ee3 and found a real bug in it (EL-099: modal_configured() is false inside a Modal container, so the sweep's start_inspection took the local-subprocess branch and the container exited with it); that fix is in the tree.
+  - The clock (EL-100): advance_book had one caller in the repository — the dashboard's polling fragment — while the upload panel tells people they may close the tab. modal_app.inspect_book now claims the book and spawns read_book; the local inspector is started with --read; a scheduled sweep runs every two minutes on Modal; scripts/mdcs_sweep.py is the same pass as a command and render.yaml carries the cron service commented out for a deployment without Modal.
+  - Claims (EL-101): db.claim_book_status is a conditional update and db.claim_stalled_book adds an age condition evaluated by Postgres rather than the caller's clock. advance_book claims every transition, so two pollers cannot both fan a book out — about 26 dollars of duplicate reading on a 700-page book, invisible afterwards because the second reading writes an identical row.
+  - The wedged book (EL-102): a stall is measured on the page rows, not the book's own record, because a book's row is written once when reading starts and its age grows through a healthy run. After READING_STALL_SECONDS with no page activity the book is claimed and dispatched again, and only outstanding pages go.
+  - The panel's slot cursor (EL-103): it lived inside the send loop, so a second send began at slot 0 and wrote over the opening pages — which is exactly what the summary's 'choose those files again' invites. The cursor now outlives one send, capacity is measured from what is left, and the wording says the files are added after the pages already stored.
+  - Upload liveness (EL-104): a visit is live when its heartbeat is fresh and has not been overtaken by its own done marker, and any live visit outranks every finished one. This closes both the second-send-in-one-visit case and the two-tabs case, either of which planned a book mid-upload.
+  - Also: inspection counts sixteen files at a time and writes stubs in batches of 250, so a timeout no longer discards the whole run and page order still comes from the sorted slot order; the page no longer falls back to listing every owner's books when an identity is missing on a deployment with accounts; and a poll re-reads the book record only when advance_book actually moved it.
+- **Verified:**
+  - .venv/bin/python -m pytest tests -q -> 907 passed, 5 warnings, 70 subtests in 36.25s; 857 at 6fc29ff, so 50 new tests
+  - Regression proof, one fix reverted at a time: panel cursor -> test_a_second_send_does_not_write_over_the_first_send fails (d.jpg lands on slot 0); claims -> both stale-read tests fail; marker liveness -> 3 of 4 TwoPanelsOnOneBookTests fail; reading stall -> 2 of 4 fail; owner scoping -> the missing-identity test fails; poll re-read -> the poll-cost test fails
+  - RENDER_CLI_DISABLE_ANALYTICS=1 render blueprints validate render.yaml -o text -> valid, one pending action (the known mdcs-site addition)
+  - .venv/bin/python scripts/mdcs_doctor.py -> all credentials present, ready to read pages, read them in the cloud, and write PDF
+- **Open / next:**
+  - None of this is deployed. Step 7 (the 700-page run) stays blocked until steps 9 and 10 are live. Codex's EL-099 fix means the worker image changed, so Modal needs redeploying as well as Render.
+  - Deliberately not done, and named as such: the export still builds Word then PDF serially inside the web dyno for the whole book, which is where the person waits and where memory is tested on a 700-page book; moving it to a Modal function is the next real win. A psycopg_pool connection pool for the web process was considered and skipped — it adds a dependency to the hot path — so the poll cost was cut by removing a query instead.
+- **Records updated:** BUILD_STATUS: new baton row 10, step 7 now blocked on 9 and 10, the account of what the audit found rewritten, test count 907 with the regression proof recorded. ERROR_LEARNING: EL-100 to EL-104 appended and renumbered around Codex's concurrent EL-099, with a pointer from EL-100 to it.
+
 ## S-016 — 2026-09-02 10:06 GMT — Claude — session-end
 
 - **Repository:** `main` at `e9b1319` ("Give the pilot's finding a number of its own"), working tree 76 staged, 5 modified, 1 untracked
