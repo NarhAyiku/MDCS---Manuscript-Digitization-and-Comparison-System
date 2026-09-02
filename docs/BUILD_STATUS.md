@@ -38,7 +38,7 @@ destinations and PUTting to R2 from `mdcs.onrender.com`, and the Render
 container's own `modal_configured()`. A short book through the live page
 closes that gap and is the last thing owed before step 7.
 
-The pilot also surfaced EL-094: one page fell through to the Gemini fallback,
+The pilot also surfaced EL-095: one page fell through to the Gemini fallback,
 read correctly, and returned less structure than its neighbours. Nothing
 reported a problem, because nothing was wrong by any count the pipeline
 keeps.

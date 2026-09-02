@@ -63,6 +63,16 @@ without writing it.
 
 <!-- entries below, newest first -->
 
+## S-010 — 2026-09-02 05:11 GMT — Claude — checkpoint
+
+- **Repository:** `main` at `a13d09d` ("Prove the cloud pipeline at twenty pages, and what it hid"), working tree 6 modified, 7 untracked
+- **Done:**
+  - Correcting S-009: the pilot's provider-fidelity entry is EL-095, not EL-094. A concurrent session appended its own EL-094 for the served-document/Streamlit-shell problem at 04:56, thirteen minutes before mine went in, so both carried one identifier and every reference to it was ambiguous. Theirs keeps the number; mine is renumbered with a note saying why, and the BUILD_STATUS reference now points at EL-095.
+  - Noting for the record that commit a13d09d also carried that concurrent session's S-008 entry and its EL-094, because docs/SESSION_LOG.md and docs/ERROR_LEARNING.md were staged whole. Their content is unaltered; only the duplicate number was touched.
+- **Verified:** grep -o '^## EL-[0-9]*' docs/ERROR_LEARNING.md | sort | uniq -d -> EL-042 only, which is the documented entry-plus-resolution pair
+- **Open / next:** Two sessions are writing to this repository at once. The append-only log absorbs that, but shared-file commits do not: staging a whole records file sweeps in whatever the other session has just written.
+- **Records updated:** docs/ERROR_LEARNING.md EL-095 (renumbered, with a note); docs/BUILD_STATUS.md line 41.
+
 ## S-009 — 2026-09-02 05:09 GMT — Claude — session-end
 
 - **Repository:** `main` at `ad29912` ("Open on the cloud when there is a cloud to open on"), working tree 7 modified, 7 untracked

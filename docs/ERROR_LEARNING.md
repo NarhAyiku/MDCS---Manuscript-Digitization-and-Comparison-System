@@ -2599,7 +2599,12 @@ close-up-check failure.
   that was never created returns 200 and looks like success.
 
 
-## EL-094
+## EL-095
+
+> Written as EL-094 and renumbered. A concurrent session claimed that number
+> for the served-document entry above at 04:56, thirteen minutes before this
+> one was appended; two entries under one identifier make every reference to
+> it ambiguous. Same repair as the EL-086 pair in S-002.
 
 - **Date:** 2026-09-02
 - **Status:** Open — understood, not yet fixed
