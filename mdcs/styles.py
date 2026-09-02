@@ -710,6 +710,17 @@ def apply_theme(dark_mode: bool) -> None:
         .st-key-delete_batch_confirm button:not(:disabled) * {{
           color:#FFFFFF !important;
         }}
+        /* The cloud pipeline's book deletion commits with a keyed button
+           of its own, and that deletion is not recoverable. */
+        [class*="st-key-cloud_book_delete_commit_"] button:not(:disabled),
+        [class*="st-key-cloud_open_delete_commit_"] button:not(:disabled) {{
+          background:var(--mdcs-danger) !important;
+          border-color:var(--mdcs-danger) !important;
+        }}
+        [class*="st-key-cloud_book_delete_commit_"] button:not(:disabled) *,
+        [class*="st-key-cloud_open_delete_commit_"] button:not(:disabled) * {{
+          color:#FFFFFF !important;
+        }}
         .mdcs-danger-note {{
           color:var(--mdcs-danger) !important;
           font-size:.8rem; font-weight:700; margin:0 0 .35rem;

@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from cloud_fakes import FakeDatabase, FakeObjectStore  # noqa: E402
 
-from mdcs.cloud import db, objects, progress_view  # noqa: E402
+from mdcs.cloud import db, library, objects, progress_view  # noqa: E402
 
 
 def advancing_dashboard_script() -> None:
@@ -27,6 +27,20 @@ def dashboard_script() -> None:
 
     progress_view.render_book_dashboard(
         "book-1", poll_seconds=60.0, advance=False
+    )
+
+
+def listening_dashboard_script() -> None:
+    """The dashboard with something to tell when a page is corrected."""
+    import streamlit as st
+
+    from mdcs.cloud import progress_view
+
+    progress_view.render_book_dashboard(
+        "book-1",
+        poll_seconds=60.0,
+        advance=False,
+        on_page_changed=lambda: st.session_state.__setitem__("told", True),
     )
 
 
@@ -78,7 +92,9 @@ class StatusWordingTests(unittest.TestCase):
                 self.assertNotIn(word, line.lower())
 
 
-class DashboardTests(unittest.TestCase):
+class DashboardCase(unittest.TestCase):
+    """A book of five pages being read, with nothing finished yet."""
+
     def setUp(self) -> None:
         self.database = FakeDatabase()
         self.store = FakeObjectStore()
@@ -97,6 +113,10 @@ class DashboardTests(unittest.TestCase):
         self.patchers = [
             patch.object(progress_view, "db", self.database),
             patch.object(progress_view, "objects", self.store),
+            # The editor saves through the library, which holds its own
+            # reference to the database module.
+            patch.object(library, "db", self.database),
+            patch.object(library, "objects", self.store),
         ]
         for patcher in self.patchers:
             patcher.start()
@@ -134,6 +154,8 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(list(app.exception), [])
         return app
 
+
+class DashboardTests(DashboardCase):
     def test_the_count_is_shown_before_any_page_is_finished(self) -> None:
         app = self.run_app()
         self.assertIn(
@@ -336,6 +358,177 @@ class ImageUrlTests(unittest.TestCase):
         self.assertEqual(list(app.exception), [])
         self.assertNotEqual(app.markdown[0].value, app.markdown[1].value)
         self.assertEqual(store.mints, 2)
+
+
+class CorrectionTests(DashboardCase):
+    """Once a book is finished, its pages can be corrected in place."""
+
+    GAP = "Ɔdomankoma ⟦unclear⟧ nyinaa."
+    FIXED = "Ɔdomankoma Nyankopɔn nyinaa."
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.document = self.a_document(1)
+        self.store.put(objects.page_image_key(self.book_id, 1), b"png")
+        self.database.write_page_result(
+            book_id=self.book_id,
+            page_number=1,
+            text="\n\n".join(block.text for block in self.document.blocks),
+            document=self.document.model_dump(mode="json"),
+            image_key=objects.page_image_key(self.book_id, 1),
+            provider="openai",
+            model="gpt-5.6-terra",
+            word_count=7,
+            unclear_count=1,
+        )
+        self.database.set_book_status(self.book_id, "complete", total_pages=5)
+
+    def a_document(self, number: int):
+        from mdcs.layout import LayoutBlock, LayoutDocument
+
+        return LayoutDocument(
+            page_id=f"{self.book_id}-p{number:05d}",
+            source_sha256="0" * 64,
+            extraction_id=f"extraction-{number}",
+            provider="openai",
+            model="gpt-5.6-terra",
+            created_at="2026-08-30T00:00:00+00:00",
+            blocks=[
+                LayoutBlock(
+                    id="p1", kind="body_paragraph", order=0, text="Nkyerɛkyerɛmu."
+                ),
+                LayoutBlock(
+                    id="p2",
+                    kind="body_paragraph",
+                    order=1,
+                    text=self.GAP,
+                    needs_review=True,
+                    note="ankoma (blur)",
+                ),
+            ],
+        )
+
+    @staticmethod
+    def labels(app: AppTest) -> list[str]:
+        return [button.label for button in app.button]
+
+    @staticmethod
+    def box(app: AppTest, starts_with: str):
+        return next(
+            area for area in app.text_area if area.label.startswith(starts_with)
+        )
+
+    def row(self) -> dict:
+        return self.database.pages[(self.book_id, 1)]
+
+    def open_editor(self, app: AppTest | None = None) -> AppTest:
+        app = app or self.run_app()
+        app.button(key=f"cloud_page_edit_{self.book_id}_1").click().run()
+        self.assertEqual(list(app.exception), [])
+        return app
+
+    def test_a_finished_book_offers_to_correct_the_page(self) -> None:
+        app = self.run_app()
+        self.assertIn("Correct this page", self.labels(app))
+
+    def test_a_book_still_being_read_does_not(self) -> None:
+        self.database.set_book_status(self.book_id, "reading", total_pages=5)
+        app = self.run_app()
+        self.assertNotIn("Correct this page", self.labels(app))
+
+    def test_the_editor_shows_one_box_per_section_and_names_the_unclear_one(
+        self,
+    ) -> None:
+        app = self.open_editor()
+        labels = [area.label for area in app.text_area]
+        self.assertEqual(
+            labels, ["Paragraph 1", "Paragraph 2 · marked unclear by the reader"]
+        )
+        self.assertEqual(self.box(app, "Paragraph 2").value, self.GAP)
+        self.assertEqual(
+            [box.label for box in app.checkbox],
+            ["It reads correctly as it stands"],
+        )
+        captions = " ".join(caption.value for caption in app.caption)
+        self.assertIn("[...]", captions)
+
+    def test_saving_writes_the_correction_and_shows_it(self) -> None:
+        app = self.open_editor()
+        self.box(app, "Paragraph 2").set_value(self.FIXED).run()
+        app.button(key=f"cloud_page_save_{self.book_id}_1").click().run()
+        self.assertEqual(list(app.exception), [])
+
+        row = self.row()
+        self.assertIsNotNone(row["correction"])
+        self.assertIn(self.FIXED, row["corrected_text"])
+        self.assertEqual(row["unclear_count"], 0)
+        # The reader's own text is exactly where it was.
+        self.assertIn(self.GAP, row["text"])
+        # Back in the viewer, the corrected text is what is shown.
+        shown = app.text_area(key=f"cloud_page_text_{self.book_id}_1")
+        self.assertIn(self.FIXED, shown.value)
+        captions = " ".join(caption.value for caption in app.caption)
+        self.assertIn("Corrected by hand", captions)
+        self.assertIn("first read by openai · gpt-5.6-terra", captions)
+
+    def test_a_saved_correction_tells_the_page_around_it(self) -> None:
+        app = AppTest.from_function(
+            listening_dashboard_script, default_timeout=30
+        ).run()
+        app = self.open_editor(app)
+        self.box(app, "Paragraph 2").set_value(self.FIXED).run()
+        app.button(key=f"cloud_page_save_{self.book_id}_1").click().run()
+        self.assertEqual(list(app.exception), [])
+        self.assertTrue(app.session_state["told"])
+
+    def test_typing_nothing_new_saves_nothing_and_says_nothing(self) -> None:
+        app = self.open_editor()
+        app.button(key=f"cloud_page_save_{self.book_id}_1").click().run()
+        self.assertEqual(list(app.exception), [])
+        self.assertIsNone(self.row()["correction"])
+        self.assertEqual(list(app.error), [])
+
+    def test_confirming_a_marked_section_clears_its_mark(self) -> None:
+        app = self.open_editor()
+        app.checkbox[0].set_value(True).run()
+        app.button(key=f"cloud_page_save_{self.book_id}_1").click().run()
+        self.assertEqual(list(app.exception), [])
+        self.assertEqual(self.row()["unclear_count"], 0)
+        self.assertIn(self.GAP, self.row()["corrected_text"])
+
+    def test_cancel_forgets_what_was_typed(self) -> None:
+        app = self.open_editor()
+        self.box(app, "Paragraph 2").set_value("half a thought").run()
+        app.button(key=f"cloud_page_cancel_{self.book_id}_1").click().run()
+        self.assertEqual(list(app.exception), [])
+        self.assertIsNone(self.row()["correction"])
+        self.assertIn("Correct this page", self.labels(app))
+        app = self.open_editor(app)
+        self.assertEqual(self.box(app, "Paragraph 2").value, self.GAP)
+
+    def test_the_reader_s_text_can_be_brought_back(self) -> None:
+        library.save_page_correction(self.book_id, 1, {"p2": self.FIXED})
+        app = self.open_editor()
+        self.assertEqual(self.box(app, "Paragraph 2").value, self.FIXED)
+        app.button(key=f"cloud_page_restore_{self.book_id}_1").click().run()
+        self.assertEqual(list(app.exception), [])
+        self.assertIsNone(self.row()["correction"])
+        self.assertEqual(self.row()["unclear_count"], 1)
+        captions = " ".join(caption.value for caption in app.caption)
+        self.assertIn("Read by openai", captions)
+
+    def test_without_a_correction_there_is_nothing_to_bring_back(self) -> None:
+        app = self.open_editor()
+        self.assertNotIn("Use the reader's text again", self.labels(app))
+
+    def test_a_failed_page_offers_no_editor(self) -> None:
+        self.database.write_page_failure(
+            book_id=self.book_id, page_number=2, error="refused"
+        )
+        app = self.run_app()
+        # The newest finished page is shown, and it is the failed one.
+        self.assertTrue(app.warning)
+        self.assertNotIn("Correct this page", self.labels(app))
 
 
 class FailedPagePreviewTests(unittest.TestCase):

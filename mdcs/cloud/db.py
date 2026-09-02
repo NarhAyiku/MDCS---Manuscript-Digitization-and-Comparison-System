@@ -73,9 +73,23 @@ STALE_RUNNING_MINUTES = 45
 #: the large one — does not silently start shipping it to every poll.
 _PAGE_SUMMARY_COLUMNS = (
     "book_id, page_number, source_key, source_index, source_name, status, "
-    "image_key, text, provider, model, word_count, unclear_count, attempts, "
-    "error, started_at, completed_at, updated_at"
+    "image_key, text, corrected_text, corrected_at, provider, model, "
+    "word_count, unclear_count, attempts, error, started_at, completed_at, "
+    "updated_at"
 )
+
+#: The columns a person's correction of a page lives in, as one idempotent
+#: statement. ``schema.sql`` carries the same statement for the manual path;
+#: this copy is what :func:`ensure_correction_columns` runs, so a database
+#: set up before corrections existed gains the columns the first time the
+#: pipeline page is drawn rather than failing every page query until
+#: somebody re-runs the file by hand.
+PAGE_CORRECTION_DDL = """
+alter table mdcs_pages
+    add column if not exists correction     jsonb,
+    add column if not exists corrected_text text,
+    add column if not exists corrected_at   timestamptz
+"""
 
 
 
@@ -322,6 +336,18 @@ def apply_schema() -> None:
     with connection() as handle:
         with handle.cursor() as cursor:
             cursor.execute(statements)
+
+
+def ensure_correction_columns() -> None:
+    """Add the page-correction columns to a database that predates them.
+
+    One statement, a no-op where the columns already exist. It is the
+    narrow form of :func:`apply_schema`: the whole file also revokes
+    privileges and switches on row-level security, which a web process has
+    no business re-asserting on every start, whereas three nullable columns
+    it is about to read are exactly its business.
+    """
+    _execute(PAGE_CORRECTION_DDL)
 
 
 # --- Books ------------------------------------------------------------------
@@ -842,15 +868,81 @@ def completed_pages(
 
 
 def get_page(book_id: str, page_number: int) -> dict[str, Any] | None:
-    """One page including its structured document, for a detailed view."""
+    """One page including its structured document, for a detailed view.
+
+    The correction comes too. It is the document the page editor starts
+    from when there is one, and the export is built from it.
+    """
     return _execute(
         f"""
-        select {_PAGE_SUMMARY_COLUMNS}, document
+        select {_PAGE_SUMMARY_COLUMNS}, document, correction
           from mdcs_pages
          where book_id = %s and page_number = %s
         """,
         (book_id, int(page_number)),
         fetch="one",
+    )
+
+
+def save_page_correction(
+    *,
+    book_id: str,
+    page_number: int,
+    text: str,
+    document: dict[str, Any],
+    unclear_count: int,
+) -> None:
+    """Record a person's corrected reading beside the reader's own.
+
+    The reading columns are untouched: ``text`` and ``document`` stay what
+    the worker wrote, so a correction can always be set aside again. What
+    does move is ``unclear_count``, which the progress query sums into the
+    review warning — it now counts what is *still* unclear after the
+    correction, or the warning would go on naming gaps that have been
+    filled. Only a page that was read can be corrected; a failed page has
+    nothing to correct and is offered for reading again instead.
+    """
+    _execute(
+        """
+        update mdcs_pages
+           set correction = %s::jsonb,
+               corrected_text = %s,
+               corrected_at = now(),
+               unclear_count = %s,
+               updated_at = now()
+         where book_id = %s and page_number = %s and status = 'done'
+        """,
+        (
+            json.dumps(document),
+            text,
+            int(unclear_count),
+            book_id,
+            int(page_number),
+        ),
+        must_change=f"Page {page_number} of book {book_id}",
+    )
+
+
+def clear_page_correction(
+    *, book_id: str, page_number: int, unclear_count: int
+) -> None:
+    """Set a person's correction aside, leaving the reader's text in place.
+
+    ``unclear_count`` goes back to what the reader's own document says, so
+    the review warning counts the reader's gaps again.
+    """
+    _execute(
+        """
+        update mdcs_pages
+           set correction = null,
+               corrected_text = null,
+               corrected_at = null,
+               unclear_count = %s,
+               updated_at = now()
+         where book_id = %s and page_number = %s
+        """,
+        (int(unclear_count), book_id, int(page_number)),
+        must_change=f"Page {page_number} of book {book_id}",
     )
 
 
@@ -873,7 +965,7 @@ def pages_in_order(
         parameters.extend(statuses)
     return _execute(
         f"""
-        select {_PAGE_SUMMARY_COLUMNS}, document
+        select {_PAGE_SUMMARY_COLUMNS}, document, correction
           from mdcs_pages
          where book_id = %s {clause}
          order by page_number
@@ -890,6 +982,7 @@ __all__ = [
     "DatabaseError",
     "DatabaseNotConfigured",
     "PAGE_STATUSES",
+    "PAGE_CORRECTION_DDL",
     "PageStub",
     "SCHEMA_PATH",
     "STALE_RUNNING_MINUTES",
@@ -898,6 +991,7 @@ __all__ = [
     "books_in_flight",
     "claim_book_status",
     "claim_stalled_book",
+    "clear_page_correction",
     "completed_pages",
     "connection",
     "create_book",
@@ -906,6 +1000,7 @@ __all__ = [
     "database_url",
     "diagnose_connection_failure",
     "delete_book",
+    "ensure_correction_columns",
     "get_book",
     "get_page",
     "last_page_activity",
@@ -914,6 +1009,7 @@ __all__ = [
     "pages_in_order",
     "planned_source_keys",
     "pending_page_jobs",
+    "save_page_correction",
     "set_book_sources",
     "set_book_status",
     "touch_book",

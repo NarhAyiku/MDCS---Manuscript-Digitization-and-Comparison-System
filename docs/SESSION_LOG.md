@@ -15,10 +15,21 @@ becomes invisible unless it was written down here.
 
 That prints the newest entries, the current branch, commit and working-tree
 state, and — if commits landed after the newest entry was written — says so, so
-unlogged work is visible instead of assumed.
+unlogged work is visible instead of assumed. It also names the files another
+window changed in the last twenty minutes, which are the files you are about to
+collide with.
 
 A `SessionStart` hook in `.claude/settings.json` runs this automatically for
 Claude, on a fresh start and on every resume. Codex runs the command.
+
+## Reconstruct what nobody logged
+
+    python3 scripts/mdcs_session_log.py sweep
+
+The brief says *that* there is unlogged work. This says *what*: every commit
+since the newest entry with its file counts, and every uncommitted path with
+how long ago it was written, newest first. Use it when you inherit a repository
+that moved without an entry to explain it, instead of reading diffs to guess.
 
 ## Write it at the end, and after a break
 
@@ -49,6 +60,29 @@ entry with the time, branch, commit and working-tree state read from git, so
 those facts are never remembered incorrectly. Add `--dry-run` to see the entry
 without writing it.
 
+The write takes an exclusive lock and re-reads the file inside it, so two
+windows finishing at the same moment get two entries with two numbers. Without
+that, both read the same file, both compute the same number, and the second
+write erases the first window's account of itself. See EL-105.
+
+## The safety net, for a window that does not get to write
+
+    python3 scripts/mdcs_session_log.py autolog --assistant Claude
+
+A `SessionEnd` hook runs this. It writes a plainly-labelled machine entry
+**only** if the repository moved past what the newest entry accounts for — a
+commit nobody logged, or a file touched after the newest entry was written. A
+session that logged properly finds nothing to do and writes nothing.
+
+This is a floor, not a substitute. A machine entry can only name files and
+commits; it cannot say what the work was for, what was verified, or what was
+left half-done. When you inherit one, run `sweep`, work out what happened, and
+write the real entry — the machine entry stays where it is, because entries are
+append-only.
+
+Codex has no hook. Run `autolog` by hand before a risky stretch, or just write
+the entry.
+
 ## Rules for an entry
 
 - Newest first. Entries are append-only: correct an old one with a new entry
@@ -62,6 +96,99 @@ without writing it.
   `BUILD_STATUS.md` and `ERROR_LEARNING.md`, and an entry may point at them.
 
 <!-- entries below, newest first -->
+
+## S-024 — 2026-09-02 21:03 GMT — Claude — checkpoint
+
+- **Repository:** `main` at `f988b85` ("A fault in the sign-in must not widen what a visitor can see"), working tree 25 modified, 9 untracked
+- **Done:**
+  - Owner: 'commit and deploy; do all the fixes you find; make sure the books are formatted well and good to read'. Built an eight-page sample book through the cloud adapter (title, contents, chapter openings, an unclear span, a set-off passage, footnotes, a failed page, a corrected page), rendered every PDF page to PNG and looked at each.
+  - Fixed what the pages showed: a chapter label line and its title line listed as two contents entries at the same page (now one entry, 'CHAPTER I · The First Journey', via complete_book.chapter_headings; TocEntry.heading keeps Word's link on the title); the recto running head read CHAPTER I (now the title); the PDF contents was a two-column table with no leaders (now a TocLine flowable with aligned dot leaders and a link per line); footnotes sat under a row of dashes (now a half-point rule); no widow/orphan control (now allowWidows=0/allowOrphans=0); the unread-page placeholder sent cloud readers to the E-Book Studio (now worded for both).
+  - Closed EL-107: the clipped folio note did not reproduce under a plugin that saved every PDF and logged font widths, so it is nondeterministic; draw_note now measures the note in the face it is drawn in, shrinks to 6.5 then 6 pt, and wraps upward if still too wide, so no note can reach the page edge. Found EL-108 on the way: reportlab keeps the first font registered under a name (measured), so the export's candidate loop re-checked the first candidate's coverage under every later name; each candidate now has its own font name.
+  - Committing my work and, as a separate commit described as theirs, the S-020 window's finished session-log tooling (scripts/mdcs_session_log.py, tests/test_session_log.py, the SessionEnd hook, AGENTS.md, .gitignore) so the deployed tree is not 500 lines behind the working tree. Leaving render.yaml and the static site uncommitted: render.yaml adds a second Render service, which is an external action nobody asked for.
+- **Verified:**
+  - .venv/bin/python -m pytest tests -q -p no:warnings -> 1024 passed, 75 subtests in 40.34s (7 new ReadableBookTests)
+  - Rendered pages checked by eye at 80 dpi: contents with leaders and merged entries; corrected page 4 showing the fixed sentence and a rule above its footnotes; recto head THE FIRST JOURNEY with folio 3; footer note whole on the unread page
+- **Open / next:**
+  - Deploy in progress: push to main triggers Render (autoDeploy on commit). Verification of the live service follows in the next entry. No modal deploy: the worker imports none of the changed modules' changed functions.
+  - Not looked at: the Word edition rendered (no LibreOffice here); justified Twi prose without hyphenation still opens rivers on the narrow measure, and an English dictionary would hyphenate Twi wrongly, so none was added.
+- **Records updated:** BUILD_STATUS: baton row 12 extended; a dated paragraph at the top of the export section. ERROR_LEARNING: EL-107 follow-up (Mitigated), new EL-108.
+
+## S-023 — 2026-09-02 20:28 GMT — Claude — session-end
+
+- **Repository:** `main` at `f988b85` ("A fault in the sign-in must not widen what a visitor can see"), working tree 24 modified, 9 untracked
+- **Done:**
+  - Built both things the owner asked for on the cloud pipeline page. Deletion: every book in 'Books in the pipeline' and the open book's header carry a two-step Delete popover (checkbox arms, a button naming the book commits, re-checked in Python and owner-checked in _remove_book). mdcs/cloud/library.py::remove_book clears the bucket directory books/<id>/ first via a new objects.delete_prefix (1,000 keys per DeleteObjects call, refusals named, non-directory prefixes refused) and deletes the rows second, so a refusing bucket leaves a listed, re-deletable book rather than orphaned photographs. This deletion is not recoverable and the confirmation says so.
+  - Corrections: three new nullable columns on mdcs_pages (correction, corrected_text, corrected_at) hold a person's edited reading beside the reader's own, never over it. Once a book is finished the viewer offers 'Correct this page': one text box per block (headings, paragraphs, footnotes, folios), blocks the reader marked unclear labelled so with its note, a checkbox to clear a mark whose text is right, Save / Cancel / 'Use the reader's text again'. library.build_correction applies apply_document_edits, clears needs_review only on changed blocks that no longer carry ⟦unclear⟧, and unclear_count is re-counted so the download warning names what is still unclear. CloudBookStore serves the correction as load_layout_correction/corrected_text so Word and PDF carry it; an uncorrected page still exports gaps as [...], which is the 'download it with the unclear text in there' the owner asked for. A prepared edition is forgotten when a correction is saved.
+  - The columns are added by db.ensure_correction_columns() on the page's first draw per process (one alter table ... add column if not exists), with schema.sql carrying the same statement and a test pinning the two together; a refusal is a warning naming schema.sql, not a dead page. DEPLOYMENT.md says so.
+  - Found and fixed EL-106 on the way: build_book_draft sent every human_review document through the plain-text guess, which turned footnotes into paragraphs and would have exported a corrected cloud page as empty. The plain-text path is now taken only for the legacy plain-text document (model legacy_plain_text).
+  - Left alone and not committed, as before: render.yaml, site/, site_src/, docs/WEBSITE.md, the site build scripts, scripts/mdcs_session_log.py, tests/test_session_log.py, tests/test_site.py, .claude/settings.json, .gitignore, AGENTS.md — another window's work. Nothing committed by this session either; the owner did not ask for a commit or deploy.
+- **Verified:**
+  - .venv/bin/python -m pytest tests -q -p no:warnings -> 1017 passed, 75 subtests (929 before; 88 new across tests/test_cloud_library.py, test_cloud_db.py, test_cloud_objects.py, test_cloud_store_adapter.py, test_cloud_progress.py, test_cloud_pipeline_page.py, test_complete_book.py)
+  - Regression proof for EL-106: CorrectionLayoutTests::test_a_structured_correction_keeps_its_footnote fails on HEAD's condition and passes on the new one
+  - A real fault the tests caught before shipping: the first _delete_book relied on st.rerun() raising to stop after a refusal, so with rerun stubbed a refused deletion fell through and deleted the book; restructured as _remove_book with explicit returns
+  - Observed, not caused: test_a_continuing_sentence_confirms_an_unclear_folio clips the PDF footer or not depending on run order — fails twice on HEAD's complete_book.py run as a whole file, passes on this session's, passed in both full-suite runs. EL-107
+- **Open / next:**
+  - Uncommitted and not deployed: mdcs/cloud/{db,objects,progress_view,schema.sql,store_adapter,library}.py, mdcs/pages/cloud_pipeline.py, mdcs/complete_book.py, mdcs/styles.py, tests/cloud_fakes.py and the seven test files, docs/DEPLOYMENT.md. Deploying needs Render only (the Modal worker imports none of the changed modules except db.py, whose worker-side functions are unchanged) — but a modal deploy is harmless.
+  - Neither feature has touched the live bucket or database. First real use should be on a throwaway book: delete it and confirm the R2 listing under books/<id>/ is empty; correct one page and prepare the files again. The alter table runs on the first draw of the page after deploy — watch for the warning naming schema.sql.
+  - Editing is offered only on a finished book (the panel must have stopped polling). A book still reading shows the text read-only until it completes.
+  - Step 7, the 700-page run, is unblocked and still not attempted (baton row 7 corrected to say so).
+- **Records updated:** BUILD_STATUS: baton row 12 added, row 7 corrected from 'Blocked on deploying step 9' to unblocked per S-021, library.py added to the module table, two capability rows (Cloud book deletion, Cloud page correction). ERROR_LEARNING: EL-106 (resolved), EL-107 (open); last-reviewed date. DEPLOYMENT.md: the self-applied columns.
+
+## S-022 — 2026-09-02 20:08 GMT — Claude — reconnect
+
+- **Repository:** `main` at `f988b85` ("A fault in the sign-in must not widen what a visitor can see"), working tree 8 modified, 7 untracked
+- **Done:** Owner asked for two things on the cloud pipeline page: delete books at will from the 'Books in the pipeline' list, and edit the text read from each page (fix unclear words) or download the book with the unclear marks left in. Before the break this session had only investigated: read cloud_pipeline.py, progress_view.py, db.py, schema.sql, store_adapter.py, tasks.py, objects.py, layout.py (apply_document_edits), complete_book.py (mark_unreadable, build_book_draft's human_review branch), batch_admin.py (the two-step delete pattern) and the cloud tests and fakes. No file was changed.
+- **Open / next:** Building now: a per-page correction stored beside the reading (new columns on mdcs_pages, so schema.sql must be re-run on Supabase), an edit mode in the page viewer, a recoverable-by-confirmation delete for books that also clears their objects under books/<id>/, and the correction feeding the Word/PDF export. Unclear spans already export as [...] and stay that way when not corrected.
+- **Records updated:** none yet
+
+## S-021 — 2026-09-02 15:07 GMT — Claude — session-end
+
+- **Repository:** `main` at `f988b85` ("A fault in the sign-in must not widen what a visitor can see"), working tree 8 modified, 7 untracked
+- **Done:**
+  - Committed and deployed the two S-017 fixes that were recorded as done but had never left the working tree: owner scoping in mdcs/pages/cloud_pipeline.py (_owner_id returned None on a missing identity, and db.list_books reads None as 'every book, whoever owns it' — a broken sign-in showed one person another's manuscripts) and the dashboard poll's unconditional re-read in mdcs/cloud/progress_view.py. Commit f988b85.
+  - Answered the owner's 'are we live with all the fixes' by checking the services rather than the log: Render live at 679f2a3, Modal app deployed with the sweep task, health 200 — but 971 uncommitted lines, two of them app code. That gap is what f988b85 closes.
+  - Confirmed the Modal worker does not import progress_view or pages.cloud_pipeline (mdcs/cloud/modal_app.py imports only tasks, db, ingest), so this deploy needed Render alone and no modal deploy.
+- **Verified:**
+  - .venv/bin/python -m pytest tests -q -> 929 passed, 5 warnings, 70 subtests in 40.34s
+  - Revert proof: with HEAD's progress_view.py and cloud_pipeline.py restored, 3 failed / 105 passed (the two identity tests and the poll-cost test); with the fixes back, 108 passed
+  - Render: f988b85 live at 15:05:15 GMT, 679f2a3 deactivated; https://mdcs.onrender.com/_stcore/health -> 200 in 0.64s
+- **Open / next:**
+  - BUILD_STATUS row 7 still reads 'Blocked on deploying step 9'; steps 9 and 10 are both live, so the 700-page run is unblocked and that row is stale. Another window was editing BUILD_STATUS during this session and may already have corrected it.
+  - The browser half of the upload — through the live page at mdcs.onrender.com — is still unexercised (row 6). The owner is about to send 700+ photographs through exactly that path. Driving it with Playwright at ~5 files first would cost minutes against an hour of uplink.
+  - Deliberately not committed, and left for the window that owns them: render.yaml, site/, site_src/, docs/WEBSITE.md, the build scripts, scripts/mdcs_session_log.py, .claude/settings.json, .gitignore, AGENTS.md and the three docs.
+- **Records updated:** none by this session — ERROR_LEARNING and BUILD_STATUS were being edited by another window and were left untouched
+
+## S-020 — 2026-09-02 14:54 GMT — Claude — session-end
+
+- **Repository:** `main` at `679f2a3` ("Record the clock going live, and the pilot that proved it"), working tree 13 modified, 7 untracked
+- **Done:**
+  - Connected the windows in the only way they can be: through the record, not through memory. The owner asked whether all our context windows are connected. They are not and cannot be — each window starts empty, and Codex and Claude share nothing but this repository — so the answer was to close the gap in what does carry over.
+  - Found the shape of the gap first. The session log was automated in one direction: a SessionStart hook read it at every start and resume, and nothing whatever wrote it. The write was a rule in AGENTS.md addressed to whichever window was still running at the end — which is to say, addressed to exactly the sessions that do not need saving. Commit 6fc29ff had already landed unlogged that morning, and reconstructing it took git show --stat, file timestamps and diffs.
+  - Made the log safe for two writers. cmd_append read the whole file, derived the next entry number from what it read, and wrote it back with no lock. S-017 and S-018 were written by two different windows one minute apart; inside one read-modify-write window both would have computed S-017 and the second write would have erased the first entry outright. insert_entry now holds an exclusive flock across the whole read-modify-write and replaces the file by atomic rename, so a crash leaves the previous log rather than half of a new one.
+  - Gave the log a write side. A SessionEnd hook runs a new autolog subcommand, which appends a plainly-labelled machine entry only if the repository moved past what the newest entry accounts for. It fired for real when this window was interrupted at 10:48 and wrote S-019 — a pointer, not an account, which this entry now supersedes.
+  - Added sweep, which is the archaeology I did by hand at the start of this session as a command: every commit since the newest entry with its file counts, and every uncommitted path with its age, newest first. Also taught brief to name files changed in the last twenty minutes, so a window is told which files another window is still holding before it edits them.
+  - Documented all of it where both assistants read: the SESSION_LOG preamble, and a new 'When another window is working too' section in AGENTS.md saying to describe another window's work as theirs rather than claiming it.
+- **Verified:**
+  - .venv/bin/python -m pytest tests -q -> 929 passed, 5 warnings, 70 subtests in 37.45s; 907 at 679f2a3, so 22 new tests in tests/test_session_log.py
+  - Regression proof, lock disabled by hand: test_two_simultaneous_appends_both_survive fails with '2 != 3 : an entry was overwritten', and test_the_lock_is_exclusive fails with it. Both pass with the lock restored
+  - python3 scripts/mdcs_session_log.py autolog --dry-run under system python 3.11, as the hook runs it -> a correct S-019 entry, exit 0
+  - A test caught a real design fault before it shipped: the first guard compared working-tree file counts against the counts the newest entry recorded, which fires every time because writing an entry dirties the log itself. It now asks whether anything other than the records was touched after the newest entry's timestamp, with a minute of grace for minute-resolution stamps
+- **Open / next:**
+  - This work is uncommitted. It touches .claude/settings.json, .gitignore, AGENTS.md, docs/SESSION_LOG.md, docs/BUILD_STATUS.md, docs/ERROR_LEARNING.md, scripts/mdcs_session_log.py and tests/test_session_log.py, and nothing else.
+  - Not mine, and left alone: mdcs/cloud/progress_view.py, mdcs/pages/cloud_pipeline.py, render.yaml, tests/test_cloud_ingest.py, tests/test_cloud_pipeline_page.py, tests/test_cloud_progress.py, and the untracked site/, site_src/, docs/WEBSITE.md, scripts/build_site.py, scripts/make_site_images.py, tests/test_site.py. Another window wrote those and has not committed them; S-018 names the static site as deliberately held back.
+  - The SessionEnd hook covers Claude only. Codex has no hook and runs autolog by hand or writes the entry itself. A window killed outright — power loss, a closed laptop — still leaves nothing, because SessionEnd never fires.
+  - Step 7, the 700-page run, remains the live line of work and is unblocked. This changed nothing about the pipeline.
+- **Records updated:** BUILD_STATUS baton row 11. New EL-105. AGENTS.md session-log section and a new section on concurrent windows. SESSION_LOG preamble: sweep, autolog, and the locking note.
+
+## S-019 — 2026-09-02 10:48 GMT — Claude — session-end
+
+- **Repository:** `main` at `679f2a3` ("Record the clock going live, and the pilot that proved it"), working tree 10 modified, 7 untracked
+- **Done:**
+  - Written automatically when the window ended, because the repository moved and no entry described it. Nobody has read this work back; treat every line below as a pointer, not an account.
+  - Commits nobody logged: 679f2a3 Record the clock going live, and the pilot that proved it
+  - Uncommitted when the window ended: docs/ERROR_LEARNING.md, .gitignore, .claude/settings.json, scripts/mdcs_session_log.py, tests/test_session_log.py, tests/test_site.py, site_src/, site/ (+9 more)
+- **Open / next:** Reconstruct what this was: `python3 scripts/mdcs_session_log.py sweep`, then replace this entry's account with a real one.
+- **Records updated:** none — machine-written, records untouched
 
 ## S-018 — 2026-09-02 10:37 GMT — Claude — session-end
 

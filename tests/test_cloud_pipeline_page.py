@@ -13,7 +13,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from cloud_fakes import FakeDatabase, FakeObjectStore  # noqa: E402
 
-from mdcs.cloud import ingest, progress_view, store_adapter  # noqa: E402
+from mdcs.cloud import (  # noqa: E402
+    ingest,
+    library,
+    objects,
+    progress_view,
+    store_adapter,
+)
 from mdcs.pages import cloud_pipeline  # noqa: E402
 
 CLOUD_ENVIRONMENT = {
@@ -75,9 +81,14 @@ class ConfiguredTests(unittest.TestCase):
             patch.object(store_adapter, "objects", self.store),
             patch.object(progress_view, "db", self.database),
             patch.object(progress_view, "objects", self.store),
+            patch.object(library, "db", self.database),
+            patch.object(library, "objects", self.store),
         ]
         for patcher in self.patchers:
             patcher.start()
+        # The schema check runs once per process; each test is a process
+        # of its own as far as that is concerned.
+        cloud_pipeline._SCHEMA_READY = False
 
     def tearDown(self) -> None:
         for patcher in reversed(self.patchers):
@@ -495,6 +506,130 @@ class WhoseBooksAreListedTests(ConfiguredTests):
                 app = self.run_app()
         labels = " ".join(button.label for button in app.button)
         self.assertIn("Local book", labels)
+
+
+class DeletingABookTests(DownloadTests):
+    """A book can be removed from the list, and from its own page."""
+
+    def files_of(self, book_id: str) -> list[str]:
+        keys = [
+            objects.source_key(book_id, "b", 0, "sheet.jpg"),
+            objects.page_image_key(book_id, 1),
+            objects.upload_marker_key(book_id, "visit", "done"),
+        ]
+        for key in keys:
+            self.store.put(key, b"x")
+        return keys
+
+    def test_each_listed_book_carries_a_delete_control(self) -> None:
+        first = self.a_read_book()
+        second = self.database.create_book(title="Another")
+        app = self.run_app()
+        for book_id in (first, second):
+            commit = app.button(key=f"cloud_book_delete_commit_{book_id}")
+            self.assertTrue(commit.proto.disabled, "armed before confirming")
+            self.assertIn("Delete", commit.label)
+
+    def test_confirming_deletes_the_book_and_its_files(self) -> None:
+        book_id = self.a_read_book()
+        other = self.database.create_book(title="Another")
+        mine = self.files_of(book_id)
+        theirs = self.files_of(other)
+        app = self.run_app()
+        app.checkbox(key=f"cloud_book_delete_confirm_{book_id}").set_value(True)
+        app.button(key=f"cloud_book_delete_commit_{book_id}").click().run()
+
+        self.assertEqual(list(app.exception), [])
+        self.assertNotIn(book_id, self.database.books)
+        self.assertEqual(
+            [key for key in self.database.pages if key[0] == book_id], []
+        )
+        for key in mine:
+            self.assertNotIn(key, self.store.contents)
+        self.assertIn(other, self.database.books)
+        for key in theirs:
+            self.assertIn(key, self.store.contents)
+        self.assertTrue(app.success)
+        self.assertIn("Kasa Bi was deleted", app.success[0].value)
+        self.assertIn("3 stored files", app.success[0].value)
+        self.assertNotIn("Kasa Bi", " ".join(b.label for b in app.button))
+
+    def test_the_commit_button_alone_does_not_delete(self) -> None:
+        """The confirmation is re-checked in Python, so a click that reaches
+        the handler without the checkbox deletes nothing."""
+        book_id = self.a_read_book()
+        app = self.run_app()
+        app.button(key=f"cloud_book_delete_commit_{book_id}").click().run()
+        self.assertEqual(list(app.exception), [])
+        self.assertIn(book_id, self.database.books)
+
+    def test_another_account_s_book_is_left_alone(self) -> None:
+        book_id = self.database.create_book(title="Theirs", owner_id="user-2")
+        with patch.object(
+            cloud_pipeline, "current_user", lambda: {"id": "user-1"}
+        ):
+            app = self.run_app()
+            # The list does not show it, so the id has to arrive the way a
+            # tampered widget value would: straight into the handler.
+            self.assertFalse(cloud_pipeline._remove_book(book_id))
+        self.assertIn(book_id, self.database.books)
+        self.assertNotIn("Theirs", " ".join(b.label for b in app.button))
+
+    def test_a_bucket_that_refuses_keeps_the_book_and_says_so(self) -> None:
+        book_id = self.a_read_book()
+
+        def refuse(prefix: str, **_) -> int:
+            raise objects.ObjectStoreError("the bucket said no")
+
+        app = self.run_app()
+        app.checkbox(key=f"cloud_book_delete_confirm_{book_id}").set_value(True)
+        with patch.object(self.store, "delete_prefix", refuse):
+            app.button(key=f"cloud_book_delete_commit_{book_id}").click().run()
+        self.assertEqual(list(app.exception), [])
+        self.assertIn(book_id, self.database.books)
+        self.assertTrue(app.error)
+        self.assertIn("could not be deleted", app.error[0].value)
+        self.assertIn("still in the pipeline", app.error[0].value)
+
+    def test_the_open_book_can_be_deleted_from_its_own_page(self) -> None:
+        book_id = self.a_read_book()
+        self.files_of(book_id)
+        app = AppTest.from_function(page_script, default_timeout=30)
+        app.session_state["cloud_open_book_id"] = book_id
+        app.run()
+        app.checkbox(key=f"cloud_open_delete_confirm_{book_id}").set_value(True)
+        app.button(key=f"cloud_open_delete_commit_{book_id}").click().run()
+
+        self.assertEqual(list(app.exception), [])
+        self.assertNotIn(book_id, self.database.books)
+        self.assertNotIn("cloud_open_book_id", app.session_state)
+        # Back on the list, with the form to start a new book.
+        self.assertTrue(app.text_input)
+        self.assertTrue(app.success)
+
+
+class SchemaCheckTests(ConfiguredTests):
+    """An older database gains the correction columns on the first draw."""
+
+    def test_the_columns_are_checked_once_per_process(self) -> None:
+        self.run_app()
+        self.run_app()
+        self.assertEqual(self.database.schema_checks, 1)
+
+    def test_a_database_that_cannot_be_altered_is_reported_not_fatal(
+        self,
+    ) -> None:
+        def refuse() -> None:
+            raise RuntimeError("permission denied for table mdcs_pages")
+
+        with patch.object(self.database, "ensure_correction_columns", refuse):
+            app = self.run_app()
+        self.assertTrue(app.warning)
+        self.assertIn("schema.sql", app.warning[0].value)
+        self.assertIn("permission denied", app.warning[0].value)
+        # The page is still drawn.
+        self.assertTrue(app.text_input)
+        self.assertFalse(cloud_pipeline._SCHEMA_READY)
 
 
 class StudioIsUnchangedTests(unittest.TestCase):

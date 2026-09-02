@@ -31,6 +31,7 @@ class FakeObjectStore:
         self.contents: dict[str, bytes] = {}
         self.modified: dict[str, datetime] = {}
         self.downloads: list[str] = []
+        self.deleted_prefixes: list[str] = []
 
     # -- the parts the pipeline uses -------------------------------------
 
@@ -102,10 +103,30 @@ class FakeObjectStore:
     def get_bytes(self, key: str, **_: Any) -> bytes | None:
         return self.contents.get(key)
 
+    def delete_objects(self, keys: Iterable[str], **_: Any) -> int:
+        requested = [key for key in keys if key]
+        for key in requested:
+            self.contents.pop(key, None)
+            self.modified.pop(key, None)
+        return len(requested)
+
+    def delete_prefix(self, prefix: str, **_: Any) -> int:
+        # The real one refuses a prefix that is not a directory, and the
+        # fake must too: the guard is the difference between deleting one
+        # book and deleting the bucket.
+        if not prefix or not prefix.endswith("/"):
+            raise real_objects.ObjectStoreError(
+                f"Refusing to delete under {prefix!r}"
+            )
+        doomed = [key for key in self.contents if key.startswith(prefix)]
+        self.deleted_prefixes.append(prefix)
+        return self.delete_objects(doomed)
+
     # Key construction is real: it is the part that must not drift.
     compact_upload_pool = staticmethod(real_objects.compact_upload_pool)
     source_key = staticmethod(real_objects.source_key)
     source_prefix = staticmethod(real_objects.source_prefix)
+    book_prefix = staticmethod(real_objects.book_prefix)
     control_prefix = staticmethod(real_objects.control_prefix)
     upload_marker_key = staticmethod(real_objects.upload_marker_key)
     slot_of = staticmethod(real_objects.slot_of)
@@ -121,6 +142,10 @@ class FakeDatabase:
         self.books: dict[str, dict[str, Any]] = {}
         self.pages: dict[tuple[str, int], dict[str, Any]] = {}
         self._next = 0
+        self.schema_checks = 0
+
+    def ensure_correction_columns(self) -> None:
+        self.schema_checks += 1
 
     # -- books -----------------------------------------------------------
 
@@ -291,6 +316,9 @@ class FakeDatabase:
                 "image_key": None,
                 "text": None,
                 "document": None,
+                "correction": None,
+                "corrected_text": None,
+                "corrected_at": None,
                 "provider": None,
                 "model": None,
                 "word_count": None,
@@ -390,6 +418,54 @@ class FakeDatabase:
                 "error": error[:2000],
                 "image_key": image_key or page["image_key"],
                 "completed_at": datetime.now(timezone.utc).isoformat(),
+                "updated_at": datetime.now(timezone.utc),
+            }
+        )
+
+    def save_page_correction(
+        self,
+        *,
+        book_id: str,
+        page_number: int,
+        text: str,
+        document: dict,
+        unclear_count: int,
+    ) -> None:
+        page = self.pages.get((book_id, int(page_number)))
+        if page is None or page["status"] != "done":
+            # The real statement's `where ... and status = 'done'` matches
+            # no row, and `must_change` turns that into this.
+            raise real_db.DatabaseError(
+                f"Nothing was written. Page {page_number} of book {book_id} "
+                "is not in the database, or this connection is not "
+                "permitted to see it. No page was recorded."
+            )
+        page.update(
+            {
+                "correction": document,
+                "corrected_text": text,
+                "corrected_at": datetime.now(timezone.utc),
+                "unclear_count": int(unclear_count),
+                "updated_at": datetime.now(timezone.utc),
+            }
+        )
+
+    def clear_page_correction(
+        self, *, book_id: str, page_number: int, unclear_count: int
+    ) -> None:
+        page = self.pages.get((book_id, int(page_number)))
+        if page is None:
+            raise real_db.DatabaseError(
+                f"Nothing was written. Page {page_number} of book {book_id} "
+                "is not in the database, or this connection is not "
+                "permitted to see it. No page was recorded."
+            )
+        page.update(
+            {
+                "correction": None,
+                "corrected_text": None,
+                "corrected_at": None,
+                "unclear_count": int(unclear_count),
                 "updated_at": datetime.now(timezone.utc),
             }
         )

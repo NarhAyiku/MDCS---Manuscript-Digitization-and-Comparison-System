@@ -301,6 +301,106 @@ class LayoutServingTests(AdapterTestCase):
         )
 
 
+class CorrectionServingTests(AdapterTestCase):
+    """A row's correction is the page's effective reading."""
+
+    FIXED = "This is the corrected body of page 2, every word made out."
+
+    def setUp(self) -> None:
+        from mdcs.layout import apply_document_edits, layout_to_plain_text
+
+        super().setUp()
+        reading = self.documents[2]
+        corrected = apply_document_edits(reading, {"b2-0": self.FIXED})
+        corrected = corrected.model_copy(
+            update={
+                "blocks": [
+                    block.model_copy(update={"needs_review": False})
+                    if block.id == "b2-0"
+                    else block
+                    for block in corrected.blocks
+                ]
+            }
+        )
+        self.database.save_page_correction(
+            book_id=self.book_id,
+            page_number=2,
+            text=layout_to_plain_text(corrected),
+            document=corrected.model_dump(mode="json"),
+            unclear_count=0,
+        )
+
+    def test_the_correction_is_served_as_the_correction(self) -> None:
+        store = self.open_book()
+        correction = store.load_layout_correction(self.page_id(2))
+        self.assertIsNotNone(correction)
+        self.assertEqual(correction.provider, "human_review")
+        self.assertIn(
+            self.FIXED,
+            [block.text for block in store.effective_layout(self.page_id(2)).blocks],
+        )
+
+    def test_the_reading_is_still_the_reading(self) -> None:
+        store = self.open_book()
+        reading = store.load_layout_extraction(self.page_id(2))
+        self.assertEqual(reading.extraction_id, "extraction-2")
+        self.assertIn(BODY.format(number=2), [b.text for b in reading.blocks])
+
+    def test_the_status_reports_a_structured_correction(self) -> None:
+        store = self.open_book()
+        status = store.layout_status(self.page_id(2))
+        self.assertTrue(status["corrected"])
+        self.assertTrue(status["structured_correction"])
+        self.assertFalse(status["stale"])
+        page = store.get_page(self.page_id(2))
+        self.assertEqual(page["status"], "reviewed")
+        self.assertTrue(page["reviewed"])
+        self.assertEqual(page["low_confidence_count"], 0)
+
+    def test_an_uncorrected_page_still_has_no_correction(self) -> None:
+        store = self.open_book()
+        self.assertIsNone(store.load_layout_correction(self.page_id(1)))
+        self.assertIsNone(store.corrected_text(self.page_id(1)))
+        self.assertEqual(store.get_page(self.page_id(1))["status"], "read")
+
+    def test_the_corrected_text_answers_from_the_row(self) -> None:
+        store = self.open_book()
+        self.assertIn(self.FIXED, store.corrected_text(self.page_id(2)))
+        self.assertEqual(
+            store.layout_extraction_metadata(self.page_id(2))["corrected_at"],
+            _as_text_of(self.database.pages[(self.book_id, 2)]["corrected_at"]),
+        )
+
+    def test_the_word_file_carries_the_corrected_wording(self) -> None:
+        import io
+
+        from docx import Document
+
+        from mdcs.complete_book_export import complete_book_docx_bytes
+
+        draft = store_adapter.book_draft(self.open_book())
+        content = complete_book_docx_bytes(draft)
+        text = "\n".join(
+            paragraph.text
+            for paragraph in Document(io.BytesIO(content)).paragraphs
+        )
+        self.assertIn(self.FIXED, text)
+        self.assertNotIn(BODY.format(number=2), text)
+        # The untouched paragraph of the same page is still there.
+        self.assertIn(TWI, text)
+
+    def test_a_correction_that_cannot_be_read_names_the_page(self) -> None:
+        self.database.pages[(self.book_id, 2)]["correction"] = "{oops"
+        with self.assertRaises(CloudBookError) as caught:
+            self.open_book()
+        self.assertIn("correction", str(caught.exception))
+        self.assertIn("2", str(caught.exception))
+
+
+def _as_text_of(value):
+    return value.isoformat() if hasattr(value, "isoformat") else str(value)
+
+
 class DocumentColumnTests(AdapterTestCase):
     """``document`` is jsonb, and drivers disagree about what that is."""
 
@@ -438,7 +538,8 @@ class WordExportTests(AdapterTestCase):
         from mdcs.complete_book_export import complete_book_docx_bytes
 
         text = self.docx_text(complete_book_docx_bytes(self.draft()))
-        self.assertIn("has not been read", text)
+        self.assertIn("has no reading yet", text)
+        self.assertIn("sheet-3.jpg", text)
 
     def test_the_one_call_path_produces_a_named_word_file(self) -> None:
         content, filename = store_adapter.cloud_book_docx(self.book_id)

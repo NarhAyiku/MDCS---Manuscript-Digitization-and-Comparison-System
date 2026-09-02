@@ -152,9 +152,11 @@ def book_filename(title: str, extension: str) -> str:
 
 
 def _unread_placeholder(entry: BookPageEntry) -> str:
+    # Worded for both places a book is read — the studio and the cloud
+    # pipeline — so neither sends its reader to the other's controls.
     return (
-        "[This page has not been read yet. Its photograph is "
-        f"{entry.name}; read it in the E-Book Studio and export again.]"
+        "[This page has no reading yet. Its photograph is "
+        f"{entry.name}; read it and export the book again.]"
     )
 
 
@@ -616,7 +618,7 @@ def complete_book_docx_bytes(
             )
             if entry.level > 1:
                 paragraph.paragraph_format.left_indent = Inches(0.3)
-            anchor = anchors.get(entry.title)
+            anchor = anchors.get(entry.target)
             if anchor:
                 title_part = add_internal_link(paragraph, entry.title, anchor)
             else:
@@ -751,9 +753,9 @@ def complete_book_docx_bytes(
         if item.kind in (CHAPTER, SECTION)
     }
     anchors = {
-        entry.title: safe_anchor(entry.title, index)
+        entry.target: safe_anchor(entry.target, index)
         for index, entry in enumerate(draft.toc)
-        if entry.title in rendered_headings
+        if entry.target in rendered_headings
     }
 
     furniture = _furniture_plan(draft, plan)
@@ -837,19 +839,19 @@ def complete_book_pdf_bytes(
         from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY
         from reportlab.lib.styles import ParagraphStyle
         from reportlab.lib.units import inch
+        from reportlab.lib.utils import simpleSplit
         from reportlab.pdfbase import pdfmetrics
         from reportlab.pdfbase.ttfonts import TTFont
         from reportlab.platypus import (
             BaseDocTemplate,
             Flowable,
             Frame,
+            HRFlowable,
             Image as PdfImage,
             PageBreak,
             PageTemplate,
             Paragraph,
             Spacer,
-            Table,
-            TableStyle,
         )
     except ImportError as exc:  # pragma: no cover - handled by readiness UI
         raise RuntimeError("PDF export support is not installed.") from exc
@@ -878,24 +880,31 @@ def complete_book_pdf_bytes(
     # ever substituted or dropped.
     required = _draft_characters(draft)
     body_font = bold_font = italic_font = ""
-    for candidate in _SERIF_FONT_CANDIDATES:
+    # Each candidate is registered under its own name. reportlab keeps the
+    # first font registered under a name for the life of the process — a
+    # later registration under the same name changes the file that is
+    # embedded but not the widths the text is measured with — so reusing
+    # one name across candidates would, the moment a book needed the second
+    # candidate, measure its text with the first candidate's metrics.
+    for index, candidate in enumerate(_SERIF_FONT_CANDIDATES):
         if not Path(candidate["regular"]).exists():
             continue
-        if not register("MDCSBookSerif", candidate["regular"]):
+        regular_name = f"MDCSBookSerif{index}"
+        if not register(regular_name, candidate["regular"]):
             continue
-        if not covers("MDCSBookSerif", required):
+        if not covers(regular_name, required):
             continue
-        body_font = "MDCSBookSerif"
+        body_font = regular_name
         bold_font = (
-            "MDCSBookSerifBold"
+            f"{regular_name}Bold"
             if Path(candidate["bold"]).exists()
-            and register("MDCSBookSerifBold", candidate["bold"])
+            and register(f"{regular_name}Bold", candidate["bold"])
             else body_font
         )
         italic_font = (
-            "MDCSBookSerifItalic"
+            f"{regular_name}Italic"
             if Path(candidate["italic"]).exists()
-            and register("MDCSBookSerifItalic", candidate["italic"])
+            and register(f"{regular_name}Italic", candidate["italic"])
             else body_font
         )
         break
@@ -1018,6 +1027,10 @@ def complete_book_pdf_bytes(
         firstLineIndent=16,
         textColor=ink,
         spaceAfter=0,
+        # A single line of a paragraph stranded at the foot or head of a
+        # page is the mark of an unset book. The paragraph moves instead.
+        allowWidows=0,
+        allowOrphans=0,
     )
     body_opening = ParagraphStyle(
         "BookBodyOpening",
@@ -1046,13 +1059,6 @@ def complete_book_pdf_bytes(
         leading=11.5,
         firstLineIndent=0,
         spaceAfter=3,
-    )
-    toc_entry_style = ParagraphStyle(
-        "BookTocEntry",
-        parent=body_style,
-        firstLineIndent=0,
-        alignment=0,
-        spaceAfter=4,
     )
     blank_note_style = ParagraphStyle(
         "BookBlankNote",
@@ -1111,6 +1117,29 @@ def complete_book_pdf_bytes(
                     self.title, self.key, level=self.level, closed=False
                 )
 
+    def draw_note(canvas, text: str, baseline: float) -> None:
+        """The small italic note under a doubtful folio, always whole.
+
+        A note wider than the text block is set a size smaller, and one
+        that is still too wide is wrapped, growing upward from the
+        baseline. The alternative — centring it and letting the page edge
+        take the ends — leaves a reader half a sentence (EL-107).
+        """
+        available = page_width - 2 * margin_outer
+        lines = [text]
+        size = 7.0
+        for size in (7.0, 6.5, 6.0):
+            if pdfmetrics.stringWidth(text, italic_font, size) <= available:
+                break
+        else:
+            lines = simpleSplit(text, italic_font, size, available) or [text]
+        canvas.setFont(italic_font, size)
+        leading = size + 1.5
+        for offset, line in enumerate(reversed(lines)):
+            canvas.drawCentredString(
+                page_width / 2, baseline + offset * leading, line
+            )
+
     def paint_furniture(canvas, doc) -> None:
         mode = state["mode"]
         if mode in (_MODE_DISPLAY, _MODE_BLANK):
@@ -1125,10 +1154,7 @@ def complete_book_pdf_bytes(
                 canvas.setFont(body_font, 9)
                 canvas.drawCentredString(page_width / 2, 0.45 * inch, folio)
             if folio_note:
-                canvas.setFont(italic_font, 7)
-                canvas.drawCentredString(
-                    page_width / 2, 0.24 * inch, folio_note
-                )
+                draw_note(canvas, folio_note, 0.24 * inch)
             canvas.restoreState()
             return
         # Normal pages: the running head sits at the top — the book
@@ -1157,10 +1183,7 @@ def complete_book_pdf_bytes(
             else:
                 canvas.drawString(margin_outer, head_y, folio)
         if folio_note:
-            canvas.setFont(italic_font, 7)
-            canvas.drawCentredString(
-                page_width / 2, 0.32 * inch, folio_note
-            )
+            draw_note(canvas, folio_note, 0.32 * inch)
         canvas.restoreState()
 
     def photo_flowable(path: Path) -> PdfImage | None:
@@ -1179,6 +1202,67 @@ def complete_book_pdf_bytes(
             )
         except Exception:
             return None
+
+    class TocLine(Flowable):
+        """One contents entry: title, a dotted leader, the folio; linked.
+
+        The dots are drawn at a fixed pitch from the folio's edge, so they
+        line up down the page the way a typeset contents does, and the
+        whole line is a link to its page. A title too long for the line
+        wraps, and the leader follows its last line.
+        """
+
+        def __init__(self, entry, width: float):
+            Flowable.__init__(self)
+            self.entry = entry
+            self.size = 10.5
+            self.leading = 15.0
+            self.font = bold_font if entry.level == 1 else body_font
+            self.indent = 0.3 * inch if entry.level > 1 else 0.0
+            self.number = entry.display_number or "—"
+            self.number_width = pdfmetrics.stringWidth(
+                self.number, body_font, self.size
+            )
+            available = width - self.indent - self.number_width - 0.4 * inch
+            self.lines = simpleSplit(
+                " ".join(entry.title.split()), self.font, self.size, available
+            ) or [""]
+            # Flowable's own width and height, which platypus reads.
+            self.width = width
+            self.height = self.leading * len(self.lines) + 3
+
+        def wrap(self, available_width, available_height):
+            return (self.width, self.height)
+
+        def draw(self):
+            canvas = self.canv
+            y = self.height - self.leading + 4
+            number_x = self.width - self.number_width
+            last = len(self.lines) - 1
+            for index, line in enumerate(self.lines):
+                canvas.setFillColor(ink)
+                canvas.setFont(self.font, self.size)
+                canvas.drawString(self.indent, y, line)
+                if index == last:
+                    line_end = self.indent + pdfmetrics.stringWidth(
+                        line, self.font, self.size
+                    )
+                    canvas.setFont(body_font, self.size)
+                    canvas.setFillColor(muted)
+                    x = number_x - 0.1 * inch
+                    while x > line_end + 0.1 * inch:
+                        canvas.drawString(x, y, ".")
+                        x -= 3.4
+                    canvas.setFillColor(ink)
+                    canvas.drawRightString(self.width, y, self.number)
+                y -= self.leading
+            canvas.linkRect(
+                "",
+                f"pg-{self.entry.page_id}",
+                (0, 0, self.width, self.height),
+                relative=1,
+                thickness=0,
+            )
 
     outline_ready = False
 
@@ -1255,8 +1339,19 @@ def complete_book_pdf_bytes(
                 flowables.append(Paragraph(escaped(item.text), style))
                 flush_next = False
         if entry.footnotes:
-            flowables.append(Spacer(1, 0.15 * inch))
-            flowables.append(Paragraph("―――――――――――――", footnote_style))
+            # A short rule, as printed books separate their notes — not a
+            # row of dashes, which reads as a typed stand-in for one.
+            flowables.append(Spacer(1, 0.12 * inch))
+            flowables.append(
+                HRFlowable(
+                    width=1.3 * inch,
+                    thickness=0.5,
+                    color=ink,
+                    hAlign="LEFT",
+                    spaceBefore=0,
+                    spaceAfter=5,
+                )
+            )
             for footnote in entry.footnotes:
                 flowables.append(
                     Paragraph(escaped(footnote), footnote_style)
@@ -1335,43 +1430,9 @@ def complete_book_pdf_bytes(
             story.append(Spacer(1, 0.5 * inch))
             story.append(Paragraph("Contents", heading1_style))
             story.append(Spacer(1, 0.25 * inch))
-            rows = []
+            # Each entry links to its page, so the contents navigate.
             for entry in draft.toc:
-                indent = "&nbsp;" * 6 if entry.level > 1 else ""
-                title_markup = escaped(entry.title)
-                if entry.level == 1:
-                    title_markup = f"<b>{title_markup}</b>"
-                # Each entry links to its page, so the contents navigate.
-                rows.append(
-                    [
-                        Paragraph(
-                            f'{indent}<link href="#pg-{entry.page_id}">'
-                            f"{title_markup}</link>",
-                            toc_entry_style,
-                        ),
-                        Paragraph(
-                            escaped(entry.display_number or "—"),
-                            toc_entry_style,
-                        ),
-                    ]
-                )
-            table = Table(
-                rows,
-                colWidths=[frame_width - 0.7 * inch, 0.7 * inch],
-            )
-            table.setStyle(
-                TableStyle(
-                    [
-                        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                        ("ALIGN", (1, 0), (1, -1), "RIGHT"),
-                        ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                        ("TOPPADDING", (0, 0), (-1, -1), 1),
-                        ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
-                    ]
-                )
-            )
-            story.append(table)
+                story.append(TocLine(entry, frame_width))
         elif page.kind == RENDER_BLANK and page.entry is not None:
             # A blank leaf of the original: reproduced blank, with only a
             # small note in the middle of the page and no furniture at

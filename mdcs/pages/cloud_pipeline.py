@@ -27,6 +27,7 @@ from mdcs.cloud import (
     cloud_pipeline_status,
     db,
     ingest,
+    library,
     progress_view,
     store_adapter,
     uploader,
@@ -45,6 +46,14 @@ _UPLOAD_PAYLOAD = "cloud_upload_payload"
 _ADDING_TO = "cloud_adding_to_{}"
 _PREPARED_BOOK = "cloud_prepared_book_files"
 _BOOK_EXPORT_EDITION = "typeset-v2-no-photographs"
+#: A sentence for the top of the page on the next draw — the outcome of a
+#: deletion, which happens on one draw and is read on the next.
+_NOTICE = "cloud_notice"
+
+#: Whether this process has made sure the database has the page-correction
+#: columns. Checked once, on the first draw of a configured page, rather
+#: than on every poll of every viewer.
+_SCHEMA_READY = False
 
 
 #: What to filter the book list by when this deployment has accounts but
@@ -68,6 +77,111 @@ def _owner_id() -> str | None:
     if identifier:
         return str(identifier)
     return _NOBODY if auth_configured() else None
+
+
+def _ensure_correction_columns() -> None:
+    """Give an older database the columns a correction is saved in.
+
+    The statement is a no-op where they already exist. A database that
+    cannot be altered from here is reported, with the manual step named,
+    and the page is drawn anyway: everything but correcting a page still
+    works without the columns... until a query selects one, so the notice
+    is a warning rather than a caption.
+    """
+    global _SCHEMA_READY
+    if _SCHEMA_READY:
+        return
+    try:
+        db.ensure_correction_columns()
+    except Exception as exc:
+        st.warning(
+            "The database could not be checked for the page-correction "
+            f"columns: {exc} Run mdcs/cloud/schema.sql against it once; "
+            "until then, the page viewer and corrections may fail."
+        )
+        return
+    _SCHEMA_READY = True
+
+
+def _show_notice() -> None:
+    notice = st.session_state.pop(_NOTICE, None)
+    if not isinstance(notice, dict):
+        return
+    if notice.get("level") == "error":
+        st.error(str(notice.get("message") or ""))
+    else:
+        st.success(str(notice.get("message") or ""))
+
+
+def _forget_open_book(book_id: str) -> None:
+    """Drop everything this browser remembers about one book."""
+    for key in (
+        _OPEN_BOOK,
+        _UPLOAD_PAYLOAD,
+        _PREPARED_BOOK,
+        _ADDING_TO.format(book_id),
+        f"cloud_page_choice_{book_id}",
+    ):
+        st.session_state.pop(key, None)
+
+
+def _notice(level: str, message: str) -> None:
+    st.session_state[_NOTICE] = {"level": level, "message": message}
+
+
+def _remove_book(book_id: str) -> bool:
+    """Remove a book the visitor owns, and leave a sentence for the next draw.
+
+    Returns whether the book is gone. Every refusal is an explicit return
+    rather than a rerun, so the outcome cannot depend on ``st.rerun``
+    raising to stop the function — which is what it does in the app and
+    exactly what it does not do under a test that stubs it.
+
+    The owner is checked here and not only in the listing. The listing is
+    already filtered to the visitor's books, but the id that reaches this
+    function came from a widget, and a widget's value is the browser's to
+    set. On a deployment without accounts there is no owner to check.
+    """
+    try:
+        book = db.get_book(book_id)
+    except Exception as exc:
+        _notice("error", f"The book library did not answer: {exc}")
+        return False
+    if book is None:
+        _notice("error", "That book is not in the pipeline any more.")
+        _forget_open_book(book_id)
+        return False
+    owner = _owner_id()
+    if owner is not None and str(book.get("owner_id") or "") != owner:
+        _notice(
+            "error",
+            "That book belongs to another account and was left alone.",
+        )
+        return False
+    try:
+        removed = library.remove_book(book_id)
+    except Exception as exc:
+        _notice(
+            "error",
+            f"{book.get('title') or 'The book'} could not be deleted: {exc} "
+            "It is still in the pipeline and can be deleted again.",
+        )
+        return False
+    page_word = "page" if removed.pages == 1 else "pages"
+    file_word = "file" if removed.objects_removed == 1 else "files"
+    _notice(
+        "success",
+        f"{removed.title} was deleted, with its {removed.pages:,} "
+        f"{page_word} and {removed.objects_removed:,} stored {file_word}.",
+    )
+    _forget_open_book(book_id)
+    return True
+
+
+def _delete_book(book_id: str) -> None:
+    """What the delete control calls: remove, then redraw with the outcome."""
+    _remove_book(book_id)
+    st.rerun()
 
 
 def _render_setup_notice(status: dict[str, bool | str]) -> None:
@@ -277,7 +391,10 @@ def _render_download(book: dict) -> None:
     st.caption(
         "The finished files contain clean typeset pages only. Source "
         "photographs remain available here for checking and are not placed "
-        "inside the Word or PDF edition."
+        "inside the Word or PDF edition. Wherever the reader could not make "
+        "out a word, the book shows [...] in its place; correct any page "
+        "in the viewer below and prepare the files again to have your "
+        "wording instead."
     )
     if st.button(
         "Prepare the book-ready files",
@@ -374,6 +491,8 @@ def render(store=None) -> None:
         _render_setup_notice(status)
         return
 
+    _ensure_correction_columns()
+    _show_notice()
     diagnostics = vlm_diagnostics(high_accuracy=True)
     open_book_id = st.session_state.get(_OPEN_BOOK)
     try:
@@ -401,12 +520,17 @@ def render(store=None) -> None:
         except Exception as exc:
             st.error(f"The pipeline could not be reached: {exc}")
             return
-        progress_view.render_book_list(books, on_open=_open)
+        progress_view.render_book_list(
+            books, on_open=_open, on_delete=_delete_book
+        )
         return
 
-    header, action = st.columns([4, 1])
+    header, remove, action = st.columns([4, 1, 1])
     with header:
         st.markdown(f"### {book.get('title') or 'Untitled book'}")
+    progress_view.render_delete_control(
+        book, on_delete=_delete_book, container=remove, key_prefix="cloud_open"
+    )
     with action:
         if st.button("← All books", key="cloud_back", width="stretch"):
             st.session_state.pop(_OPEN_BOOK, None)
@@ -455,7 +579,13 @@ def render(store=None) -> None:
         _render_download(book)
         st.divider()
 
-    progress_view.render_book_dashboard(str(book["id"]), keep_live=adding)
+    # A correction changes the book the download would be built from, so a
+    # prepared edition is forgotten the moment one is saved or set aside.
+    progress_view.render_book_dashboard(
+        str(book["id"]),
+        keep_live=adding,
+        on_page_changed=lambda: st.session_state.pop(_PREPARED_BOOK, None),
+    )
 
     if str(book.get("status")) in {"failed", "complete"}:
         st.divider()

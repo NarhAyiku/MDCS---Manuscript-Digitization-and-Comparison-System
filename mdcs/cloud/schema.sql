@@ -61,6 +61,16 @@ create table if not exists mdcs_pages (
     -- it. The plain text above is a convenience for display and search; the
     -- document is the artifact, and is what any export must be built from.
     document        jsonb,
+    -- A person's corrected reading of the page, in the same shape as
+    -- `document` and saved beside it, never over it. The reader's own text
+    -- stays where it was so a correction can always be set aside again.
+    -- Where a correction exists it is what the viewer shows and what the
+    -- finished book is built from. `corrected_text` is its plain text, for
+    -- the viewer; `corrected_at` says when it was last saved. All three are
+    -- null until somebody edits the page.
+    correction      jsonb,
+    corrected_text  text,
+    corrected_at    timestamptz,
     provider        text,
     model           text,
     word_count      integer,
@@ -78,6 +88,17 @@ create index if not exists mdcs_pages_status_idx
 
 create index if not exists mdcs_pages_completed_idx
     on mdcs_pages (book_id, completed_at desc);
+
+-- A database set up before pages could be corrected gains the three
+-- correction columns here. `add column if not exists` makes this a no-op
+-- everywhere else, which is what keeps the whole file safe to run again.
+-- The application runs this same statement once per process
+-- (`mdcs.cloud.db.ensure_correction_columns`), so a deployment is not one
+-- forgotten manual step away from a viewer that fails on every page.
+alter table mdcs_pages
+    add column if not exists correction     jsonb,
+    add column if not exists corrected_text text,
+    add column if not exists corrected_at   timestamptz;
 
 
 -- ---------------------------------------------------------------------------

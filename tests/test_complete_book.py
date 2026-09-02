@@ -369,6 +369,196 @@ class BookDraftStructureTests(_BookProjectMixin):
         )
 
 
+class CorrectionLayoutTests(_BookProjectMixin):
+    """Which correction is laid out from its text, and which from its blocks."""
+
+    LONG = (
+        "The elders gathered under the tree before the first light and spoke "
+        "at length about the harvest, the roads, the school, the well, and "
+        "the ⟦unclear⟧ that had been promised to the town the year before."
+    )
+    FIXED = LONG.replace("⟦unclear⟧", "clinic")
+
+    def _page_with_a_footnote(self) -> dict:
+        page = self._add_page("IMG_101.png", 101)
+        self._save_reading(
+            page,
+            [
+                _paragraph("p1", 0, self.LONG),
+                LayoutBlock(
+                    id="f1", kind="footnote", order=1, text="A note.", label="1"
+                ),
+            ],
+        )
+        return page
+
+    def test_a_structured_correction_keeps_its_footnote(self) -> None:
+        from mdcs.layout import apply_document_edits
+
+        page = self._page_with_a_footnote()
+        original = self.store.load_layout_extraction(page["id"])
+        self.store.save_layout_correction(
+            apply_document_edits(original, {"p1": self.FIXED}),
+            {"editor": "test"},
+        )
+        entry = build_book_draft(self.store).entries[0]
+        self.assertEqual([item.text for item in entry.items], [self.FIXED])
+        self.assertEqual(entry.footnotes, ["1 A note."])
+        self.assertEqual(entry.unreadable_spans, 0)
+
+    def test_a_plain_text_correction_is_still_laid_out_from_its_text(
+        self,
+    ) -> None:
+        page = self._page_with_a_footnote()
+        self.store.save_correction(page["id"], f"{self.FIXED}\n\nA second one.")
+        entry = build_book_draft(self.store).entries[0]
+        self.assertEqual(
+            [item.text for item in entry.items], [self.FIXED, "A second one."]
+        )
+        self.assertEqual(entry.footnotes, [])
+
+
+class ReadableBookTests(_BookProjectMixin):
+    """What makes the finished book read like a book rather than a dump."""
+
+    BODY = (
+        "The elders gathered under the great tree before first light and "
+        "spoke at length about the harvest, the roads to the coast, the "
+        "school that was promised, and the well that had run dry in the "
+        "long season, and the many small matters a town keeps."
+    )
+
+    def _chaptered_book(self) -> list[dict]:
+        pages = [self._add_page(f"IMG_{i:03d}.png", i) for i in (1, 2, 3)]
+        self._save_reading(
+            pages[0],
+            [
+                _header("h1", 0, "CHAPTER I", "chapter"),
+                _header("h1b", 1, "The First Journey", "chapter"),
+                _paragraph("p1", 2, self.BODY),
+                _page_number("n1", 3, 1),
+            ],
+        )
+        self._save_reading(
+            pages[1],
+            [
+                _header("rh", 0, "AKAN MMEBUSƐM", "running_header"),
+                _paragraph("p2", 1, self.BODY),
+                _page_number("n2", 2, 2),
+            ],
+        )
+        self._save_reading(
+            pages[2],
+            [
+                _header("h3", 0, "Chapter Two", "chapter"),
+                _paragraph("p3", 1, self.BODY),
+                _page_number("n3", 2, 3),
+            ],
+        )
+        return pages
+
+    def _pdf_text(self, draft) -> str:
+        import pymupdf
+
+        pdf = pymupdf.open(stream=complete_book_pdf_bytes(draft), filetype="pdf")
+        try:
+            return "\n".join(page.get_text() for page in pdf)
+        finally:
+            pdf.close()
+
+    def test_a_chapter_label_and_its_title_make_one_contents_entry(self) -> None:
+        self._chaptered_book()
+        draft = build_book_draft(self.store)
+        titles = [entry.title for entry in draft.toc]
+        self.assertEqual(titles, ["CHAPTER I · The First Journey", "Chapter Two"])
+        self.assertEqual(draft.toc[0].heading, "The First Journey")
+        self.assertEqual(draft.toc[0].target, "The First Journey")
+        self.assertIsNone(draft.toc[1].heading)
+
+    def test_the_running_head_carries_the_title_not_the_label(self) -> None:
+        self._chaptered_book()
+        draft = build_book_draft(self.store)
+        self.assertEqual(draft.entries[0].chapter_title, "The First Journey")
+        text = self._pdf_text(draft)
+        # Page 2 is a verso and carries the book title; page 3 opens a
+        # chapter. The recto running head is proven on the Word side, where
+        # the header text is inspectable; here the label must not lead.
+        self.assertNotIn("CHAPTER I\nCHAPTER I", text)
+
+    def test_the_contents_page_has_dot_leaders_and_links(self) -> None:
+        self._chaptered_book()
+        draft = build_book_draft(self.store)
+        import pymupdf
+
+        pdf = pymupdf.open(stream=complete_book_pdf_bytes(draft), filetype="pdf")
+        try:
+            contents = next(
+                page for page in pdf if "Contents" in page.get_text()
+            )
+            text = contents.get_text()
+            self.assertIn("The First Journey", text)
+            self.assertIn(".....", text)
+            self.assertTrue(
+                [link for link in contents.get_links() if link.get("kind") == 1],
+                "no internal links on the contents page",
+            )
+        finally:
+            pdf.close()
+
+    def test_the_word_contents_links_a_merged_entry(self) -> None:
+        self._chaptered_book()
+        draft = build_book_draft(self.store)
+        with zipfile.ZipFile(io.BytesIO(complete_book_docx_bytes(draft))) as archive:
+            body = archive.read("word/document.xml").decode("utf-8")
+        self.assertIn("CHAPTER I · The First Journey", body)
+        # A hyperlink anchor for the merged entry, and a bookmark it points at.
+        self.assertRegex(body, r'<w:hyperlink[^>]*w:anchor="[^"]+"')
+        self.assertIn("The First Journey", body)
+
+    def test_a_long_folio_note_is_never_cut_by_the_page_edge(self) -> None:
+        self._chaptered_book()
+        draft = build_book_draft(self.store)
+        note = (
+            "Original page number unclear · position confirmed by sequence "
+            "and a continuing sentence, and by the catchword at the foot of "
+            "the sheet before it, which the reader could also make out"
+        )
+        from unittest.mock import PropertyMock, patch
+
+        from mdcs.complete_book import BookPageEntry
+
+        with patch.object(
+            BookPageEntry, "folio_note", new_callable=PropertyMock, return_value=note
+        ):
+            text = self._pdf_text(draft).replace("\n", " ")
+        self.assertIn("could also make out", text)
+        self.assertIn("continuing sentence", text)
+
+    def test_footnotes_sit_under_a_rule_not_a_row_of_dashes(self) -> None:
+        page = self._add_page("IMG_009.png", 9)
+        self._save_reading(
+            page,
+            [
+                _paragraph("p1", 0, self.BODY),
+                LayoutBlock(
+                    id="f1", kind="footnote", order=1, text="A note.", label="1"
+                ),
+            ],
+        )
+        draft = build_book_draft(self.store)
+        text = self._pdf_text(draft)
+        self.assertIn("1 A note.", text)
+        self.assertNotIn("―――", text)
+
+    def test_an_unread_page_is_worded_for_either_reader(self) -> None:
+        self._add_page("IMG_077.png", 77)
+        draft = build_book_draft(self.store)
+        text = self._pdf_text(draft)
+        self.assertIn("has no reading yet", text)
+        self.assertIn("IMG_077.png", text)
+        self.assertNotIn("E-Book Studio and export", text)
+
+
 class BookExportTests(_BookProjectMixin):
     def test_word_export_carries_title_contents_and_page_numbers(
         self,

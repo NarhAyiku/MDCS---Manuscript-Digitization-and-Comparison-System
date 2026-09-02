@@ -68,6 +68,20 @@ class FakeClient:
         self.calls.append(("delete_object", request))
         self.objects.pop(request["Key"], None)
 
+    #: Keys the fake refuses to delete, and the reason, for the batch call.
+    refusals: dict[str, str] = {}
+
+    def delete_objects(self, **request):
+        self.calls.append(("delete_objects", request))
+        errors = []
+        for entry in request["Delete"]["Objects"]:
+            key = entry["Key"]
+            if key in self.refusals:
+                errors.append({"Key": key, "Code": "AccessDenied", "Message": self.refusals[key]})
+                continue
+            self.objects.pop(key, None)
+        return {"Errors": errors} if errors else {}
+
 
 BUCKET_ENVIRONMENT = {
     "MDCS_OBJECT_STORE_BUCKET": "mdcs-pages",
@@ -244,6 +258,71 @@ class TransferTests(unittest.TestCase):
         _, request = self.client.calls[-1]
         self.assertEqual(request["ContentType"], "image/png")
         self.assertEqual(request["Key"], "books/b/pages/00001.png")
+
+
+class DeletePrefixTests(TransferTests):
+    """Removing a book's directory: batched, bounded, and honest."""
+
+    def test_every_object_under_the_prefix_goes_in_one_request(self) -> None:
+        for number in range(3):
+            self.client.objects[f"books/b1/pages/{number:05d}.png"] = b"x"
+        self.client.objects["books/b1/source/batch/0000-a.jpg"] = b"x"
+        self.client.objects["books/b2/pages/00000.png"] = b"y"
+
+        removed = objects.delete_prefix("books/b1/")
+
+        self.assertEqual(removed, 4)
+        self.assertEqual(list(self.client.objects), ["books/b2/pages/00000.png"])
+        deletes = [call for call in self.client.calls if call[0] == "delete_objects"]
+        self.assertEqual(len(deletes), 1)
+        self.assertTrue(deletes[0][1]["Delete"]["Quiet"])
+
+    def test_more_than_a_thousand_keys_go_in_more_than_one_request(self) -> None:
+        for number in range(1001):
+            self.client.objects[f"books/b1/pages/{number:05d}.png"] = b"x"
+        removed = objects.delete_prefix("books/b1/")
+        self.assertEqual(removed, 1001)
+        deletes = [call for call in self.client.calls if call[0] == "delete_objects"]
+        self.assertEqual(
+            [len(call[1]["Delete"]["Objects"]) for call in deletes], [1000, 1]
+        )
+        self.assertEqual(self.client.objects, {})
+
+    def test_nothing_under_the_prefix_is_nothing_to_do(self) -> None:
+        self.assertEqual(objects.delete_prefix("books/b1/"), 0)
+        self.assertEqual(
+            [call for call in self.client.calls if call[0] == "delete_objects"], []
+        )
+
+    def test_a_refused_key_is_named(self) -> None:
+        self.client.objects["books/b1/pages/00001.png"] = b"x"
+        self.client.objects["books/b1/pages/00002.png"] = b"x"
+        self.client.refusals = {"books/b1/pages/00002.png": "not yours"}
+        with self.assertRaises(objects.ObjectStoreError) as caught:
+            objects.delete_prefix("books/b1/")
+        self.assertIn("books/b1/pages/00002.png", str(caught.exception))
+        self.assertIn("not yours", str(caught.exception))
+
+    def test_a_prefix_that_is_not_a_directory_is_refused(self) -> None:
+        self.client.objects["books/b1/pages/00001.png"] = b"x"
+        for bad in ("", "books/b1", "books"):
+            with self.subTest(prefix=bad):
+                with self.assertRaises(objects.ObjectStoreError):
+                    objects.delete_prefix(bad)
+        self.assertIn("books/b1/pages/00001.png", self.client.objects)
+
+    def test_the_book_prefix_is_the_directory_the_other_prefixes_share(
+        self,
+    ) -> None:
+        root = objects.book_prefix("b1")
+        self.assertTrue(root.endswith("/"))
+        for inside in (
+            objects.source_prefix("b1"),
+            objects.control_prefix("b1"),
+            objects.page_image_key("b1", 1),
+        ):
+            self.assertTrue(inside.startswith(root), inside)
+        self.assertFalse(objects.page_image_key("b10", 1).startswith(root))
 
 
 class CompactUploadPoolTests(unittest.TestCase):

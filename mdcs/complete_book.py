@@ -98,6 +98,50 @@ _CHAPTER_LINE_PATTERN = re.compile(
 )
 _HEADING_MAX_WORDS = 8
 
+#: A chapter heading that is only a label — "CHAPTER I", "Part 2",
+#: "Chapter Three" — with the chapter's actual title on the line after it.
+#: Books set the two as one contents entry and run the title, not the
+#: label, in the head of the page.
+_BARE_CHAPTER_LABEL = re.compile(
+    r"^(chapter|part|book|section|ti|ɔfa)\b[\s.:·]*"
+    r"([\divxlc]+|one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|"
+    r"nineteen|twenty)?\.?$",
+    re.IGNORECASE,
+)
+
+
+def is_chapter_label(text: str) -> bool:
+    """Whether a heading is a bare chapter label rather than a title."""
+    return bool(_BARE_CHAPTER_LABEL.match(" ".join(text.split())))
+
+
+def chapter_headings(items: Sequence["PageItem"]) -> list[tuple[str, str]]:
+    """The chapter entries a page's items make, as (contents title, heading).
+
+    A label line followed by a title line becomes one entry, its contents
+    title reading "CHAPTER I · The First Journey" and its heading — the
+    text an anchor or a running head points at — the title alone. Any
+    other chapter heading is its own entry.
+    """
+    found: list[tuple[str, str]] = []
+    chapters = [item for item in items if item.kind == CHAPTER]
+    index = 0
+    while index < len(chapters):
+        text = " ".join(chapters[index].text.split())
+        following = (
+            " ".join(chapters[index + 1].text.split())
+            if index + 1 < len(chapters)
+            else ""
+        )
+        if is_chapter_label(text) and following and not is_chapter_label(following):
+            found.append((f"{text} · {following}", following))
+            index += 2
+            continue
+        found.append((text, text))
+        index += 1
+    return found
+
 PARAGRAPH = "paragraph"
 CHAPTER = "chapter"
 SECTION = "section"
@@ -135,6 +179,11 @@ MANUAL_KINDS = (
 
 #: A cover carries at most this many readable words (a title, an author).
 _COVER_MAX_WORDS = 30
+
+#: The model name ``ProjectStore.effective_layout`` gives a document it had
+#: to build out of a saved plain-text correction, because no structured one
+#: exists. It is the one kind of correction whose blocks are a guess.
+LEGACY_PLAIN_TEXT_MODEL = "legacy_plain_text"
 
 #: What the reader writes where it could not make out the text. It never
 #: guesses a word, so this marks a real hole in the page rather than a
@@ -210,10 +259,14 @@ class BookPageEntry:
 
     @property
     def chapter_title(self) -> str | None:
-        for item in self.items:
-            if item.kind == CHAPTER:
-                return item.text
-        return None
+        """The chapter this page opens, as its running head should name it.
+
+        The title, not the label: a page headed "CHAPTER I" and then "The
+        First Journey" is the first journey's opening, and that is what a
+        reader expects to see at the head of its recto pages.
+        """
+        headings = chapter_headings(self.items)
+        return headings[0][1] if headings else None
 
     @property
     def plain_text(self) -> str:
@@ -254,6 +307,14 @@ class TocEntry:
     display_number: str
     page_id: str
     level: int = 1
+    #: The heading text this entry points at, when it differs from the
+    #: title — a merged "CHAPTER I · The First Journey" links to the
+    #: heading "The First Journey".
+    heading: str | None = None
+
+    @property
+    def target(self) -> str:
+        return self.heading or self.title
 
 
 @dataclass
@@ -975,17 +1036,18 @@ def _build_toc(entries: Sequence[BookPageEntry]) -> list[TocEntry]:
             or entry.is_blank
         ):
             continue
-        for item in entry.items:
-            if item.kind == CHAPTER:
-                toc.append(
-                    TocEntry(
-                        title=" ".join(item.text.split()),
-                        display_number=entry.folio_label,
-                        page_id=entry.page_id,
-                        level=1,
-                    )
+        for title, heading in chapter_headings(entry.items):
+            toc.append(
+                TocEntry(
+                    title=title,
+                    display_number=entry.folio_label,
+                    page_id=entry.page_id,
+                    level=1,
+                    heading=heading if heading != title else None,
                 )
-            elif item.kind == SECTION:
+            )
+        for item in entry.items:
+            if item.kind == SECTION:
                 toc.append(
                     TocEntry(
                         title=" ".join(item.text.split()),
@@ -1041,9 +1103,17 @@ def build_book_draft(
             document = store.effective_layout(page["id"])
             gaps = 0
             entry.printed_number = printed_page_number(document)
-            if document.provider == "human_review":
+            if (
+                document.provider == "human_review"
+                and document.model == LEGACY_PLAIN_TEXT_MODEL
+            ):
                 # A plain-text correction replaced the structured layout;
-                # the printed number, if any, came from the AI reading.
+                # the printed number, if any, came from the AI reading. A
+                # *structured* correction — the reviewer edited the blocks
+                # the reader found — keeps its headings and footnotes and is
+                # laid out below like any other document. Routing it through
+                # the plain text here used to turn every footnote into a
+                # closing paragraph.
                 original = store.load_layout_extraction(page["id"])
                 if entry.printed_number is None:
                     entry.printed_number = printed_page_number(original)

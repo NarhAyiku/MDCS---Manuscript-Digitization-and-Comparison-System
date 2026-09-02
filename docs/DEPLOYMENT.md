@@ -270,6 +270,13 @@ Run [`mdcs/cloud/schema.sql`](../mdcs/cloud/schema.sql) against it once
 (Supabase: SQL Editor > New query > paste > Run). It is idempotent, so
 running it again after an upgrade is safe.
 
+A database set up before 2026-09-02 predates the three columns a page's
+correction is saved in (`correction`, `corrected_text`, `corrected_at` on
+`mdcs_pages`). The application adds them itself the first time the cloud
+pipeline page is drawn, with one `alter table ... add column if not exists`
+statement; if that is refused, the page says so and names this file, and
+re-running it by hand adds the same columns.
+
 **Read what that file's last section does before running it.** Supabase
 publishes every table in the `public` schema through PostgREST, so a table
 created without further thought is readable by anyone holding the project's

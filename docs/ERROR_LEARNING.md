@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-08-31 (Africa/Accra)**
+Last reviewed: **2026-09-02 (Africa/Accra)**
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -2766,3 +2766,321 @@ close-up-check failure.
   a worker that dispatches work is a client too, and needs a client's
   configuration. Verifying it from the machine that deploys it proves
   nothing about the machine that runs it (compare EL-094).
+
+## EL-100 — A pipeline whose only clock is a browser tab stops when the tab does
+
+> The sweep this entry introduces had a fault of its own inside a Modal
+> container; EL-099 is the account of it.
+
+- **Date:** 2026-09-02
+- **Status:** Resolved in code; production deployment pending at the time of
+  this entry
+- **Area:** Cloud pipeline / task scheduling / durability
+- **Observation:** An audit of the cloud pipeline found that
+  `ingest.advance_book` — the function that moves a book from
+  `awaiting_upload` to `inspecting` to `ready` to `reading` to `complete` —
+  had exactly one caller in the entire repository: the dashboard's polling
+  fragment in `progress_view.render_book_dashboard`. There was no cron in
+  `render.yaml` and no scheduled Modal function. Meanwhile the upload panel
+  tells the person, in as many words, that once their files are stored
+  "you can close this tab".
+- **Evidence:** `grep` for `advance_book` across `mdcs/` and `scripts/`
+  returned `progress_view.py:402` and nothing else. `modal_app.inspect_book`
+  ended by returning a summary dict; nothing in it or after it started the
+  reading, and `read_book` was reachable only from `modal run`. So the
+  failure was not hypothetical but scheduled: upload settles, the tab is
+  closed as instructed, inspection runs on Modal for the minutes a large
+  book takes, sets the book to `ready`, and returns to nobody. The book then
+  sits at `ready` — every page planned, nothing wrong with it, and nothing
+  coming. The 20-page pilot did not catch this because it drove `ingest`
+  directly rather than through the browser path.
+- **Correction / lesson:** `inspect_book` now claims the book and spawns
+  `read_book` when its inspection succeeds, and the local detached inspector
+  is started with `--read` so it does the same in one process. A `sweep`
+  function runs on Modal's own two-minute schedule and calls `advance_book`
+  for every part-finished book; `scripts/mdcs_sweep.py` is the same pass as a
+  command, for a deployment with no Modal, and `render.yaml` carries the cron
+  service commented out beside it. The lesson generalises past this bug: if
+  the only thing that advances a durable pipeline is a request handler, the
+  pipeline is exactly as durable as somebody's attention. Every other part of
+  this design was already proof against a closed tab — the objects survive
+  it, the rows survive it, the task stubs survive it. Only the thing that
+  noticed was not.
+
+
+## EL-101 — A status change is not a claim, and the difference is the bill
+
+- **Date:** 2026-09-02
+- **Status:** Resolved in code; production deployment pending at the time of
+  this entry
+- **Area:** Cloud pipeline / concurrency / cost control
+- **Observation:** Every transition in `advance_book` was a read followed by
+  an unconditional write: read the book, see `ready`, write `reading`, spawn
+  the fan-out. Two browsers polling the same book — two tabs, two people, a
+  poll racing the new sweep — could both read `ready` before either wrote,
+  and both would fan the same seven hundred pages out to the workers.
+- **Evidence:** `db.set_book_status` is `update mdcs_books set status = %s
+  where id = %s`, with no condition on the current status.
+  `tasks.mark_page_running` is documented as a marker rather than a lock, so
+  nothing downstream would have stopped the duplicate work either. The
+  second reading writes an identical row over the first, so the only trace
+  of it would have been the invoice: at 3.7¢ a page, roughly $26 spent to
+  produce nothing. `tests/test_cloud_ingest.py` contained no concurrency
+  test, and — this is the part worth keeping — the first two tests written
+  for it did not fail against the old code either, because calling
+  `advance_book` twice in sequence lets the second call read a status the
+  first has already written. The bug is a *stale read*, so the test has to
+  hold a stale snapshot.
+- **Correction / lesson:** `db.claim_book_status` is a conditional update
+  (`where id = %s and status = %s`) returning whether it changed a row;
+  Postgres serialises the two updates and the loser matches nothing and does
+  not spawn. `db.claim_stalled_book` does the same with an age condition
+  evaluated against the database's clock, so a container whose clock is fast
+  cannot declare a healthy book dead. Two lessons: a read-then-write across
+  a network is a race whatever the comment above it says, and a concurrency
+  test that does not fail on the unfixed code is testing the sequence, not
+  the race.
+
+
+## EL-102 — A book at `reading` had no way out but success
+
+- **Date:** 2026-09-02
+- **Status:** Resolved in code; production deployment pending at the time of
+  this entry
+- **Area:** Cloud pipeline / failure recovery
+- **Observation:** `advance_book` left the `reading` state only when
+  `db.book_progress(book_id).complete` — that is, when done plus failed
+  reached the total. A fan-out that never landed, or containers taken away
+  mid-run, left the book counting towards a number it could never reach.
+- **Evidence:** `db.pending_page_jobs` already had a `STALE_RUNNING_MINUTES`
+  clause written for exactly this — a page claimed by a worker that died
+  before writing its row — but the only caller of `pending_page_jobs` is
+  `start_reading`, and the only caller of `start_reading` was the `ready`
+  branch. The reclaim was therefore unreachable from the state it was
+  written for. The interface offered nothing either: the "Try the pages that
+  could not be read again" button renders only for `complete` and `failed`.
+- **Correction / lesson:** `advance_book` now measures a stall on the *page*
+  rows rather than the book's own record — a book's row is written once when
+  reading starts, so its age grows through a perfectly healthy run of seven
+  hundred pages, while a page row is touched every time one is claimed, read
+  or given up on. When the newest page activity is older than
+  `READING_STALL_SECONDS` the book is claimed and dispatched again, and only
+  outstanding pages go, so nothing is read or charged for twice. The general
+  form: a state whose only exit is the success condition is a state that
+  needs a second exit, and existing recovery code is worth nothing until
+  something can reach it.
+
+
+## EL-103 — "Choose those files again" wrote them over the first pages of the book
+
+- **Date:** 2026-09-02
+- **Status:** Resolved in code; production deployment pending at the time of
+  this entry
+- **Area:** Browser upload panel / data loss
+- **Observation:** When part of an upload fails, the panel's summary says:
+  "The ones named above were not: choose those files again and send them."
+  Doing that wrote the re-chosen files to slots 0, 1, 2 — over the opening
+  pages of the book the person had just sent.
+- **Evidence:** `start()` in `mdcs/cloud/uploader.py` declared `let cursor =
+  0` inside itself and indexed `slots[index]` from that cursor. The panel is
+  long-lived — choosing files again runs the same `start` in the same scope —
+  so every send began at the first destination. The slot number is the page
+  number, and a PUT over a key that already exists is a successful PUT, so
+  the overwrite was silent at every layer: the browser reported success, the
+  bucket reported success, the page count did not change, and the book came
+  out the right length with the wrong pages in it. The same shape applied to
+  the overflow message, which invites a second send by design.
+- **Correction / lesson:** The cursor now lives outside `start` and advances
+  across every send the panel makes; capacity is measured from what is left
+  rather than from the whole pool; and the wording says the files are added
+  after the pages already stored, never over them. Checked by running the
+  shipped script in node against a stub DOM, sending twice, and asserting the
+  second send lands on slots 3 and 4. The lesson: when a key is also an
+  ordinal, "write" and "overwrite" are the same call, so the only thing
+  standing between a retry and silent data loss is where the counter is
+  declared — and any instruction the interface gives a person is a code path,
+  to be tested as one.
+
+
+## EL-104 — A finishing marker must not speak for an upload that is still going
+
+- **Date:** 2026-09-02
+- **Status:** Resolved in code; production deployment pending at the time of
+  this entry
+- **Area:** Cloud pipeline / upload liveness
+- **Observation:** The heartbeat channel added for EL-097 could still report
+  a live upload as finished. `upload_activity` picked the visit with the
+  freshest *marker* and then answered `finished` if that visit had a `done`
+  marker at all, whatever sat beside it.
+- **Evidence:** Two routes to it, and the panel's own advice takes the first.
+  A second send in one visit writes a new `active` beside the first send's
+  `done` — same visit id, because the id is minted once per payload — and the
+  `done` was read first. And with two tabs on one book, a tab that finished
+  three seconds ago has a fresher marker than a tab still sending whose
+  heartbeat is five seconds old, so the finished tab answered for both. In
+  either case the book is planned mid-upload, which is EL-097's loss reached
+  by a different road.
+- **Correction / lesson:** A visit is live when its heartbeat is fresh *and*
+  has not been overtaken by its own finishing mark, and any live visit now
+  outranks every finished one. The general lesson is about the shape of the
+  question: asking "what is the newest thing I have been told?" is not the
+  same as asking "is anybody still working?", and only the second one is
+  safe to plan a book on.
+
+## EL-105 — A handoff record with a read hook and no write hook loses whoever does not survive to write it
+
+- **Date:** 2026-09-02
+- **Status:** Resolved
+- **Area:** Continuity / the shared session log
+- **Observation:** `docs/SESSION_LOG.md` is how one context window tells the
+  next what happened, and until now it was automated in one direction only. A
+  `SessionStart` hook read it at every start and resume; nothing wrote it. The
+  write was a rule in `AGENTS.md` addressed to whichever assistant was still
+  running at the end — which is to say, addressed to exactly the sessions that
+  do not need saving.
+- **Evidence:** Two faults, and both had already happened in this repository.
+  Commit `6fc29ff` landed at 10:09 and sat unlogged; a window arriving at 10:11
+  could see *that* there was unlogged work but had to reconstruct *what* from
+  `git show --stat`, file timestamps and diffs. Separately, entries S-017 and
+  S-018 were written by two different windows one minute apart. `cmd_append`
+  read the whole file, derived the next entry number from what it read, and
+  wrote the file back; two windows finishing inside the same read-modify-write
+  window would both have computed `S-017`, and the second write would have
+  erased the first entry entirely — a session's account destroyed by the act
+  of recording another one. A minute of margin is not a design.
+- **Correction / lesson:** The log now defends itself rather than relying on
+  the discipline of a window that may not get a last turn. `append` takes an
+  exclusive lock and re-reads inside it, so numbering is allocated against the
+  file as it is at the moment of writing, and the write is an atomic rename so
+  a crash leaves the previous log rather than half of a new one. A `SessionEnd`
+  hook runs `autolog`, which writes a plainly-labelled machine entry *only* if
+  the repository moved past what the newest entry accounts for — a window that
+  logged properly finds nothing to do. `brief` and the new `sweep` report work
+  another window changed minutes ago and has not committed, so a window does
+  not start editing files somebody else is holding.
+- **Second lesson, found while building it:** the first version of the guard
+  compared the working-tree file counts against the counts the newest entry
+  recorded. It fired every time, because writing an entry dirties the log
+  itself, so the tree never matches what the entry says one second later. A
+  detector whose own action changes what it measures will report movement
+  forever. It now asks whether anything *other than the records* was touched
+  after the newest entry's timestamp, with a minute of grace for the fact that
+  an entry heading names the minute and not the second.
+
+## EL-106 — A structured correction was exported through the plain-text guess
+
+- **Date:** 2026-09-02
+- **Status:** Resolved
+- **Area:** E-book export; cloud page corrections
+- **Observation:** `build_book_draft` treated *every* document whose provider
+  is `human_review` as a plain-text correction: it discarded the document's
+  blocks, fetched `store.corrected_text(page_id)`, and rebuilt the page with
+  `_items_from_plain_text`, whose only structure is a guess about whether the
+  first line is a heading. But `apply_document_edits` — the function behind
+  the Digitization Studio's save and now behind the cloud page editor —
+  produces a `human_review` document that still has every block the reader
+  found. Routing it through the plain text turned each footnote into a
+  closing paragraph and every section heading into a chapter opening.
+- **Evidence:** Found while wiring corrections into the cloud export. A
+  new test, `CorrectionLayoutTests::test_a_structured_correction_keeps_its_footnote`
+  in `tests/test_complete_book.py`, fails on the old condition (`footnotes ==
+  []`, the note laid out as body text) and passes on the new one. For the
+  cloud adapter the fault would have been total: `CloudBookStore` had no
+  `corrected_text` at all, so a corrected page would have exported as an
+  *empty* page.
+- **Correction / lesson:** The plain-text path is now taken only for the one
+  document that really is a plain-text correction — the legacy document
+  `effective_layout` builds when a page has a saved `corrected.txt` and no
+  structured correction, recognisable by `model == "legacy_plain_text"`
+  (`mdcs/complete_book.py::LEGACY_PLAIN_TEXT_MODEL`). Everything else is laid
+  out from its blocks. `CloudBookStore` serves the row's `correction` as
+  `load_layout_correction` and its `corrected_text` as `corrected_text`, so
+  the inherited `effective_layout` and `layout_status` are right without a
+  special case. The lesson: a provider name says *who* wrote a document, not
+  *what shape* it has, and a branch keyed on the name will be wrong for the
+  next writer who uses that name.
+- **Prevention / next check:** Both shapes are pinned by
+  `CorrectionLayoutTests`, and the cloud side by
+  `CorrectionServingTests` in `tests/test_cloud_store_adapter.py`, which
+  asserts the corrected wording reaches the Word file and the reader's
+  replaced wording does not.
+
+## EL-107 — The PDF folio-note test fails or passes depending on run order
+
+- **Date:** 2026-09-02
+- **Status:** Open
+- **Area:** PDF export; test determinism
+- **Observation:** `BookDraftStructureTests::test_a_continuing_sentence_confirms_an_unclear_folio`
+  asserts the footer note "…position confirmed by sequence and a continuing
+  sentence" appears in the rendered PDF's text. In one run of six cloud test
+  files plus `tests/test_complete_book.py` it failed with the note clipped at
+  "…a continuing sente"; run alone it passed; the whole file run twice on the
+  unchanged `HEAD` version of `mdcs/complete_book.py` failed both times, and
+  run twice on this session's version passed both times; the full suite then
+  passed. Nothing in this session touched the PDF footer.
+- **Evidence:** The failure text is a *clipped* footer, not a missing one:
+  the word file carried the whole note and the PDF's last word was cut at
+  the page edge. That is a text-width measurement disagreeing with the font
+  that was finally used, which points at font resolution or caching state
+  differing between processes, not at the draft.
+- **Correction / lesson:** Not corrected here — out of this session's
+  scope, and recorded so the next window that sees a red folio test does
+  not attribute it to its own change. Reproduce with the two whole-file runs
+  above before touching anything.
+- **Prevention / next check:** Investigate what `complete_book_pdf_bytes`
+  measures the footer with on first use versus later use of the carried
+  Unicode font (EL-098), and whether a long folio note should wrap rather
+  than be assumed to fit one line.
+- **Follow-up (2026-09-02, later the same day):** Status → **Mitigated.**
+  The failure did not reproduce under a plugin that saved every PDF the
+  file built and logged the registered fonts' widths (all consistent, Times
+  New Roman Italic at 254.5 pt for the note), so the earlier "fails on
+  `HEAD`, passes on this version" was coincidence, not cause: the test is
+  nondeterministic. Two changes make it moot rather than rarer. The note is
+  now drawn by `draw_note`, which measures it with the face it is drawn in,
+  drops to 6.5 pt then 6 pt if it is wider than the text block, and wraps
+  it upward from the baseline if it still is — so no note can reach the
+  page edge whatever the metrics say. And each serif candidate is
+  registered under its own font name (EL-108), removing the one mechanism
+  found by which a note could be measured with one face and drawn with
+  another. `ReadableBookTests::test_a_long_folio_note_is_never_cut_by_the_page_edge`
+  drives a note twice the width of the page through the PDF and finds it
+  whole.
+
+
+## EL-108 — reportlab keeps the first font registered under a name
+
+- **Date:** 2026-09-02
+- **Status:** Mitigated
+- **Area:** PDF export; fonts
+- **Observation:** `complete_book_pdf_bytes` walked its serif candidates —
+  the system Times New Roman, the system DejaVu Serif, the DejaVu Serif MDCS
+  carries — registering each in turn as `MDCSBookSerif` and checking its
+  character map against the book's text. But `pdfmetrics.registerFont` under
+  a name already taken does not replace what text is *measured* with:
+  `pdfmetrics.stringWidth` answered with the first candidate's widths after
+  the second had been registered under the same name (measured: 254.5 pt
+  before and after). So on a machine where the first candidate exists but
+  lacks a character the book needs, the coverage check for every later
+  candidate was silently made against the first, the loop fell through to
+  the single-weight Unicode fallback, and a book that DejaVu Serif could have
+  set as a proper bold-and-italic serif was set in the fallback instead.
+  Worse, any code path that did reuse a name across files would embed one
+  face and justify with another's metrics.
+- **Evidence:** A five-line experiment in a fresh interpreter: register
+  `Same` from Times New Roman Italic, measure; register `Same` from DejaVu
+  Serif Italic, measure again; the width is unchanged. Not observed in a
+  live export — on this Mac the first candidate covers every book so far,
+  and on the Linux container only the carried candidate exists — which is
+  why it had cost nothing yet.
+- **Correction / lesson:** Each candidate is registered under a name of its
+  own (`MDCSBookSerif0`, `MDCSBookSerif1`, …, with `Bold` and `Italic`
+  suffixes), so no registration ever collides with an earlier one and the
+  coverage check always examines the font it names. The lesson is the
+  general one: a registry keyed by name is a global, and "register" can
+  mean "first writer wins" — check what a library does on a second write
+  before building a loop on it.
+- **Prevention / next check:** The whole book-draft suite passes with the
+  renamed fonts (`tests/test_complete_book.py`, 30 tests). A test that
+  forces the second candidate — a first candidate that exists but lacks
+  `ɛ` — would need a font file with that gap and has not been written.

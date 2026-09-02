@@ -290,6 +290,22 @@ class SilentWriteTests(DatabaseTestCase):
                     book_id="b", page_number=1, error="x"
                 ),
             ),
+            (
+                "save_page_correction",
+                lambda: db.save_page_correction(
+                    book_id="b",
+                    page_number=1,
+                    text="",
+                    document={},
+                    unclear_count=0,
+                ),
+            ),
+            (
+                "clear_page_correction",
+                lambda: db.clear_page_correction(
+                    book_id="b", page_number=1, unclear_count=0
+                ),
+            ),
         )
         for name, call in writes:
             with self.subTest(write=name):
@@ -434,6 +450,60 @@ class SelectionTests(DatabaseTestCase):
     def test_the_export_path_does_pull_it(self) -> None:
         db.pages_in_order("b")
         self.assertIn("document", self.sql())
+
+    def test_the_live_viewer_never_pulls_the_correction_either(self) -> None:
+        """A correction is a whole document too, and the viewer needs only
+        its plain text."""
+        db.completed_pages("b", limit=5)
+        self.assertNotIn("correction", self.sql())
+        self.assertIn("corrected_text", self.sql())
+
+    def test_the_editor_and_the_export_pull_the_correction(self) -> None:
+        db.get_page("b", 1)
+        self.assertIn("correction", self.sql())
+        db.pages_in_order("b")
+        self.assertIn("correction", self.sql())
+
+
+class CorrectionWriteTests(DatabaseTestCase):
+    """A person's correction lands beside the reading and never on it."""
+
+    def test_a_correction_is_saved_beside_the_reading(self) -> None:
+        db.save_page_correction(
+            book_id="b",
+            page_number=7,
+            text="fixed",
+            document={"blocks": []},
+            unclear_count=2,
+        )
+        sql, parameters = self.last.statements[-1]
+        self.assertIn("correction = %s::jsonb", sql)
+        self.assertIn("corrected_text = %s", sql)
+        self.assertIn("unclear_count = %s", sql)
+        self.assertNotIn("document =", sql)
+        self.assertNotIn("set text", sql)
+        self.assertIn("status = 'done'", sql)
+        self.assertEqual(parameters, ('{"blocks": []}', "fixed", 2, "b", 7))
+
+    def test_clearing_a_correction_leaves_the_reading_alone(self) -> None:
+        db.clear_page_correction(book_id="b", page_number=7, unclear_count=3)
+        sql, parameters = self.last.statements[-1]
+        self.assertIn("correction = null", sql)
+        self.assertIn("corrected_text = null", sql)
+        self.assertNotIn("document", sql)
+        self.assertEqual(parameters, (3, "b", 7))
+
+    def test_the_columns_are_added_idempotently(self) -> None:
+        db.ensure_correction_columns()
+        sql = self.sql()
+        for column in ("correction", "corrected_text", "corrected_at"):
+            self.assertIn(f"add column if not exists {column}", sql)
+        self.assertTrue(self.last.committed)
+
+    def test_the_schema_file_carries_the_same_statement(self) -> None:
+        """The manual path and the application path must not drift."""
+        schema = db.SCHEMA_PATH.read_text(encoding="utf-8")
+        self.assertIn(db.PAGE_CORRECTION_DDL.strip(), schema)
 
     def test_an_unknown_status_filter_is_refused(self) -> None:
         with self.assertRaises(ValueError):

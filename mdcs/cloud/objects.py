@@ -262,6 +262,15 @@ def page_image_key(book_id: str, page_number: int) -> str:
     )
 
 
+def book_prefix(book_id: str) -> str:
+    """Everything stored for one book: its uploads, page images and markers.
+
+    The three prefixes below all sit under this one, which is what makes
+    removing a book one listing rather than three.
+    """
+    return f"books/{safe_segment(book_id, fallback='book')}/"
+
+
 def source_prefix(book_id: str, batch: str = "") -> str:
     """The prefix every source object for this book lives under."""
     root = f"books/{safe_segment(book_id, fallback='book')}/source/"
@@ -622,6 +631,60 @@ def delete_objects(
     return len(requested)
 
 
+#: The most keys one DeleteObjects request may carry, on S3 and on R2.
+_DELETE_BATCH = 1000
+
+
+def delete_prefix(
+    prefix: str, *, settings: ObjectStoreSettings | None = None
+) -> int:
+    """Remove every object under a prefix, a thousand at a time.
+
+    :func:`delete_objects` is one request per key, which is right for a
+    probe object and wrong for a book: seven hundred photographs and seven
+    hundred page images would be fourteen hundred round trips. S3 and R2
+    both take up to a thousand keys in one call and answer with the keys
+    they refused, so a refusal is reported by name rather than lost in a
+    count.
+
+    The prefix must name a directory — non-empty and ending in a slash. An
+    empty prefix would be the whole bucket, and a bare id would also match
+    every other id it is a prefix of.
+    """
+    if not prefix or not prefix.endswith("/"):
+        raise ObjectStoreError(
+            f"Refusing to delete under {prefix!r}: a prefix to clear must "
+            "end with a slash."
+        )
+    resolved = _require_settings(settings)
+    found = list_objects(prefix, settings=resolved)
+    removed = 0
+    for start in range(0, len(found), _DELETE_BATCH):
+        chunk = found[start : start + _DELETE_BATCH]
+        try:
+            response = client(resolved).delete_objects(
+                Bucket=resolved.bucket,
+                Delete={
+                    "Objects": [{"Key": item.key} for item in chunk],
+                    "Quiet": True,
+                },
+            )
+        except Exception as exc:
+            raise ObjectStoreError(
+                f"The files under {prefix} could not be deleted: {exc}"
+            ) from exc
+        errors = list((response or {}).get("Errors") or [])
+        if errors:
+            first = errors[0]
+            raise ObjectStoreError(
+                f"{len(errors)} file(s) under {prefix} could not be deleted. "
+                f"The first was {first.get('Key')}: "
+                f"{first.get('Message') or first.get('Code') or 'no reason'}."
+            )
+        removed += len(chunk)
+    return removed
+
+
 __all__ = [
     "DEFAULT_DOWNLOAD_TTL_SECONDS",
     "DEFAULT_UPLOAD_TTL_SECONDS",
@@ -630,8 +693,10 @@ __all__ = [
     "ObjectStoreSettings",
     "PresignedUpload",
     "StoredObject",
+    "book_prefix",
     "client",
     "delete_objects",
+    "delete_prefix",
     "control_prefix",
     "download_to",
     "get_bytes",

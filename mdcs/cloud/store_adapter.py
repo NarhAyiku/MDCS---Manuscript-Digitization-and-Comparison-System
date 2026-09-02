@@ -52,7 +52,7 @@ from mdcs.core import (
     safe_display_name,
     utc_now,
 )
-from mdcs.layout import LayoutDocument
+from mdcs.layout import LayoutDocument, layout_to_plain_text
 
 #: The one batch a cloud book becomes. ``batch_workspace()`` maps this id to
 #: the store root itself, so the book's settings file lands beside the
@@ -101,7 +101,9 @@ def _page_id(row: Mapping[str, Any], document: LayoutDocument | None) -> str:
     return f"{row['book_id']}-p{int(row['page_number']):05d}"
 
 
-def _document_from_row(row: Mapping[str, Any]) -> LayoutDocument | None:
+def _document_from_row(
+    row: Mapping[str, Any], column: str = "document"
+) -> LayoutDocument | None:
     """Turn one row's ``document`` column into a validated LayoutDocument.
 
     The column is ``jsonb``. Drivers differ on whether that arrives as a
@@ -109,8 +111,12 @@ def _document_from_row(row: Mapping[str, Any]) -> LayoutDocument | None:
     cannot be validated is a defect worth stopping for rather than a page to
     quietly drop: the reading exists, and returning the book without it
     would present a shortened book as a complete one.
+
+    ``column`` is ``"correction"`` for the person's corrected reading, which
+    has the same shape and the same rules.
     """
-    value = row.get("document")
+    what = "reading" if column == "document" else "correction"
+    value = row.get(column)
     if value in (None, "", {}):
         return None
     if isinstance(value, (str, bytes)):
@@ -118,19 +124,19 @@ def _document_from_row(row: Mapping[str, Any]) -> LayoutDocument | None:
             value = json.loads(value)
         except ValueError as exc:
             raise CloudBookError(
-                f"Page {row.get('page_number')} holds a reading that is not "
+                f"Page {row.get('page_number')} holds a {what} that is not "
                 "readable JSON."
             ) from exc
     if not isinstance(value, dict):
         raise CloudBookError(
-            f"Page {row.get('page_number')} holds a reading of an "
+            f"Page {row.get('page_number')} holds a {what} of an "
             f"unexpected shape ({type(value).__name__})."
         )
     try:
         return LayoutDocument.model_validate(value)
     except ValueError as exc:
         raise CloudBookError(
-            f"Page {row.get('page_number')} holds a reading that does not "
+            f"Page {row.get('page_number')} holds a {what} that does not "
             f"match the structured page format: {exc}"
         ) from exc
 
@@ -140,6 +146,7 @@ def _page_record(
     document: LayoutDocument | None,
     *,
     order: int,
+    corrected: bool = False,
 ) -> dict[str, Any]:
     """One manifest page entry, shaped exactly as an imported page is.
 
@@ -167,14 +174,20 @@ def _page_record(
         "sha256": document.source_sha256 if document is not None else "",
         "width": 0,
         "height": 0,
-        "status": "read" if document is not None else "uploaded",
+        # ``reviewed`` is what the local store sets when a correction is
+        # saved, so a corrected cloud page reports itself the same way.
+        "status": (
+            "reviewed"
+            if corrected
+            else ("read" if document is not None else "uploaded")
+        ),
         "ocr_confidence": None,
         "word_count": int(row.get("word_count") or 0),
         "low_confidence_count": int(row.get("unclear_count") or 0),
         "capture_quality_status": "not_assessed",
         "capture_warning_count": 0,
         "probable_clipped_edges": [],
-        "reviewed": False,
+        "reviewed": bool(corrected),
         "source_checked": False,
         "source_checked_fingerprint": None,
         "correction_stale": False,
@@ -191,7 +204,9 @@ class CloudBookStore(ProjectStore):
     methods still work, and a caller who wants to save a correction into the
     temporary directory may — but nothing written is sent back to the
     database, and the directory is discarded with the object. Treat it as a
-    view for exporting, not as a workspace.
+    view for exporting, not as a workspace. Corrections are made elsewhere
+    (``mdcs.cloud.library``) and arrive here already saved, in the row's
+    ``correction`` column; this class only serves them.
     """
 
     def __init__(
@@ -211,6 +226,8 @@ class CloudBookStore(ProjectStore):
         super().__init__(resolved)
 
         self._documents: dict[str, LayoutDocument] = {}
+        self._corrections: dict[str, LayoutDocument] = {}
+        self._corrected_text: dict[str, str] = {}
         self._metadata: dict[str, dict[str, Any]] = {}
         pages: list[dict[str, Any]] = []
         order = 0
@@ -218,8 +235,15 @@ class CloudBookStore(ProjectStore):
             document = _document_from_row(row)
             if document is None and not include_unread:
                 continue
+            correction = (
+                _document_from_row(row, "correction")
+                if document is not None
+                else None
+            )
             order += 1
-            record = _page_record(row, document, order=order)
+            record = _page_record(
+                row, document, order=order, corrected=correction is not None
+            )
             pages.append(record)
             if document is not None:
                 # The document's own page_id is what the store now knows
@@ -236,7 +260,15 @@ class CloudBookStore(ProjectStore):
                     "source_key": row.get("source_key"),
                     "source_index": row.get("source_index"),
                     "image_key": row.get("image_key"),
+                    "corrected_at": _as_text(row.get("corrected_at")),
                 }
+            if correction is not None:
+                self._corrections[record["id"]] = correction.model_copy(
+                    update={"page_id": record["id"]}
+                )
+                self._corrected_text[record["id"]] = str(
+                    row.get("corrected_text") or layout_to_plain_text(correction)
+                )
 
         clean_title = safe_display_name(title or "Untitled book")[:80]
         #: What the owner called this book when they created it. It is the
@@ -276,14 +308,24 @@ class CloudBookStore(ProjectStore):
         return self._documents.get(page_id)
 
     def load_layout_correction(self, page_id: str) -> LayoutDocument | None:
-        """There are no corrections in the pipeline database.
+        """The person's corrected reading, when the row carries one.
 
-        A worker writes a reading; nobody edits one there. Saying so
-        explicitly keeps the inherited ``effective_layout`` and
-        ``layout_status`` correct rather than having them consult a
-        directory that will always be empty.
+        Served from memory like the reading, and for the same reason. Where
+        there is none the answer is ``None``, said explicitly so the
+        inherited ``effective_layout`` and ``layout_status`` do not consult
+        a directory that is always empty.
         """
-        return None
+        return self._corrections.get(page_id)
+
+    def corrected_text(self, page_id: str) -> str | None:
+        """The correction's plain text, for the code paths that want text.
+
+        ``build_book_draft`` treats a ``human_review`` document as a
+        correction and asks for its plain text by this name; the local
+        store answers from a file it wrote when the correction was saved.
+        The row carries the same text, so this answers from the row.
+        """
+        return self._corrected_text.get(page_id)
 
     def layout_extraction_metadata(self, page_id: str) -> dict[str, Any]:
         return dict(self._metadata.get(page_id, {}))

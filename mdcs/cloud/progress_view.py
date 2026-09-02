@@ -36,11 +36,13 @@ climbs.
 from __future__ import annotations
 
 import time
+from datetime import datetime
 from typing import Any, Callable, Mapping, Sequence
 
 import streamlit as st
 
-from mdcs.cloud import db, ingest, objects
+from mdcs.cloud import db, ingest, library, objects
+from mdcs.layout import document_fingerprint
 
 #: How often the live panel asks the database what has changed. Fast enough
 #: that a page appears while a person is still looking at the previous one,
@@ -252,10 +254,162 @@ def _preload_images(pages: Sequence[Mapping[str, Any]]) -> None:
         st.markdown("".join(tags), unsafe_allow_html=True)
 
 
+def _corrected_when(value: Any) -> str:
+    """" on 2 Sep 2026", or nothing when the moment is unreadable."""
+    if value is None:
+        return ""
+    moment = value
+    if not hasattr(moment, "strftime"):
+        try:
+            moment = datetime.fromisoformat(str(value))
+        except ValueError:
+            return ""
+    return f" on {moment.strftime('%-d %b %Y')}"
+
+
+def _editing_key(page: Mapping[str, Any]) -> str:
+    return (
+        f"cloud_page_editing_{page.get('book_id')}_{page.get('page_number')}"
+    )
+
+
+def _set_editing(key: str, value: bool) -> None:
+    """A click callback. It runs before the next draw, which is the only
+    time session state may be changed for a draw to read."""
+    st.session_state[key] = value
+
+
+def _forget_typed(keys: Sequence[str], editing_key: str) -> None:
+    """Cancel: drop what was typed, so the editor opens on the saved text."""
+    for key in keys:
+        st.session_state.pop(key, None)
+    st.session_state[editing_key] = False
+
+
+def _editor_height(text: str) -> int:
+    lines = text.count("\n") + max(1, len(text) // 70) + 1
+    return max(90, min(420, 26 * lines))
+
+
+def _render_page_editor(
+    page: Mapping[str, Any],
+    editing_key: str,
+    *,
+    on_changed: Callable[[], None] | None,
+) -> None:
+    """One text box per section of the page, and three ways out.
+
+    The sections are the reader's own blocks — headings, paragraphs,
+    footnotes — rather than one box holding the whole page, so a correction
+    keeps the page's structure and the finished book keeps its footnotes.
+    Where the reader marked a section unclear, the box says so and carries
+    the reader's note about what it could see.
+    """
+    book_id = str(page.get("book_id"))
+    number = int(page.get("page_number") or 0)
+    back_key = f"cloud_page_edit_back_{book_id}_{number}"
+    try:
+        row = db.get_page(book_id, number)
+        reading, previous = library.page_documents(row or {})
+    except Exception as exc:
+        st.error(f"This page could not be opened for editing: {exc}")
+        st.button("Back", key=back_key, on_click=_set_editing, args=(editing_key, False))
+        return
+    if reading is None:
+        st.caption("This page's reading has no sections to edit.")
+        st.button("Back", key=back_key, on_click=_set_editing, args=(editing_key, False))
+        return
+
+    current = previous or reading
+    blocks = library.editable_blocks(current)
+    # The saved text is part of every box's identity, so a box that was
+    # typed into is forgotten the moment a different saved text is shown
+    # in its place.
+    stamp = document_fingerprint(current)[:10]
+    st.caption(
+        "Fix what the reader could not make out. ⟦unclear⟧ marks a word "
+        "it did not guess at: put the word from the photograph in its "
+        "place, or leave it and the finished book shows [...] there."
+    )
+    typed: dict[str, str] = {}
+    confirmed: list[str] = []
+    widget_keys: list[str] = []
+    for block in blocks:
+        key = f"cloud_block_{book_id}_{number}_{stamp}_{block.id}"
+        widget_keys.append(key)
+        title = block.title + (
+            " · marked unclear by the reader" if block.needs_review else ""
+        )
+        typed[block.id] = st.text_area(
+            title,
+            value=block.text,
+            key=key,
+            height=_editor_height(block.text),
+            help=block.note or None,
+        )
+        if block.needs_review:
+            ok_key = f"cloud_block_ok_{book_id}_{number}_{stamp}_{block.id}"
+            widget_keys.append(ok_key)
+            if st.checkbox(
+                "It reads correctly as it stands",
+                key=ok_key,
+                help="Clears the reader's mark without changing the words.",
+            ):
+                confirmed.append(block.id)
+
+    save_column, cancel_column, restore_column = st.columns(3)
+    saved = save_column.button(
+        "Save the corrected text",
+        type="primary",
+        key=f"cloud_page_save_{book_id}_{number}",
+        width="stretch",
+    )
+    cancel_column.button(
+        "Cancel",
+        key=f"cloud_page_cancel_{book_id}_{number}",
+        width="stretch",
+        on_click=_forget_typed,
+        args=(tuple(widget_keys), editing_key),
+    )
+    restore = previous is not None and restore_column.button(
+        "Use the reader's text again",
+        key=f"cloud_page_restore_{book_id}_{number}",
+        width="stretch",
+        help=(
+            "Sets your corrections aside. The reader's own text comes "
+            "back, marks and all."
+        ),
+    )
+    if saved:
+        try:
+            outcome = library.save_page_correction(
+                book_id, number, typed, confirmed=confirmed
+            )
+        except Exception as exc:
+            st.error(f"The correction could not be saved: {exc}")
+            return
+        st.session_state[editing_key] = False
+        if outcome.changed and on_changed is not None:
+            on_changed()
+        st.rerun()
+    if restore:
+        try:
+            library.discard_page_correction(book_id, number)
+        except Exception as exc:
+            st.error(f"The reader's text could not be brought back: {exc}")
+            return
+        st.session_state[editing_key] = False
+        if on_changed is not None:
+            on_changed()
+        st.rerun()
+
+
 def render_page_preview(
     page: Mapping[str, Any],
     *,
     preload: Sequence[Mapping[str, Any]] = (),
+    editable: bool = False,
+    on_changed: Callable[[], None] | None = None,
 ) -> None:
     """Draw one finished page: the photograph beside what was read from it.
 
@@ -263,6 +417,10 @@ def render_page_preview(
     copied through the application and a URL scraped out of the page stops
     working within the quarter hour. ``preload`` names the pages a person is
     one click away from, and their images are fetched now rather than then.
+
+    With ``editable`` the text can be corrected in place, section by
+    section; ``on_changed`` is told when a correction was saved or set
+    aside, so whatever was built from the old text can be forgotten.
     """
     image_column, text_column = st.columns(2, gap="medium")
     with image_column:
@@ -294,7 +452,12 @@ def render_page_preview(
                 "the reason is cleared."
             )
             return
-        text = str(page.get("text") or "").strip()
+        editing_key = _editing_key(page)
+        if editable and st.session_state.get(editing_key):
+            _render_page_editor(page, editing_key, on_changed=on_changed)
+            return
+        corrected = str(page.get("corrected_text") or "").strip()
+        text = corrected or str(page.get("text") or "").strip()
         if not text:
             st.caption("This page was read as blank.")
             return
@@ -311,8 +474,24 @@ def render_page_preview(
             for part in (page.get("provider"), page.get("model"))
             if part
         )
-        if source:
+        if corrected:
+            st.caption(
+                f"Corrected by hand{_corrected_when(page.get('corrected_at'))}"
+                + (f" · first read by {source}" if source else "")
+            )
+        elif source:
             st.caption(f"Read by {source}")
+        if editable:
+            st.button(
+                "Correct this page",
+                key=f"cloud_page_edit_{page.get('book_id')}_{page.get('page_number')}",
+                on_click=_set_editing,
+                args=(editing_key, True),
+                help=(
+                    "Fix words the reader could not make out. The reader's "
+                    "own text is kept and can be brought back."
+                ),
+            )
 
 
 def render_progress(book: Mapping[str, Any], progress: db.BookProgress) -> None:
@@ -360,6 +539,7 @@ def render_book_dashboard(
     advance: bool = True,
     on_missing: Callable[[], None] | None = None,
     keep_live: bool = False,
+    on_page_changed: Callable[[], None] | None = None,
 ) -> None:
     """Watch one book, live, and keep it moving while anyone is watching.
 
@@ -381,6 +561,11 @@ def render_book_dashboard(
     sent yet. Set this while a panel is open and the fragment keeps polling
     instead, so the new pages are noticed without the rerun that would lose
     them.
+
+    ``on_page_changed`` is called when somebody corrects a page's text or
+    sets a correction aside. Pages can be corrected only once the panel has
+    stopped polling — a finished book — because an editor that is redrawn
+    every three seconds is not an editor.
     """
 
     try:
@@ -398,6 +583,7 @@ def render_book_dashboard(
         )
         else poll_seconds
     )
+    editable = run_every is None and initial_book is not None
 
     @st.fragment(run_every=run_every)
     def _panel() -> None:
@@ -538,18 +724,89 @@ def render_book_dashboard(
                 for offset in (position - 1, position + 1)
                 if 0 <= offset < len(numbers)
             ],
+            editable=editable,
+            on_changed=on_page_changed,
         )
 
     _panel()
+
+
+def render_delete_control(
+    book: Mapping[str, Any],
+    *,
+    on_delete: Callable[[str], None],
+    container: Any = None,
+    key_prefix: str = "cloud_book",
+) -> None:
+    """A two-step delete for one book, in a popover.
+
+    The shape is the one ``mdcs.batch_admin`` uses for the local products:
+    a plain control opens the confirmation, a checkbox arms it, and the
+    committing button names the book in words rather than relying on its
+    colour. What differs is the warning. A batch deleted locally is moved
+    to a folder and can be recovered from disk; a book deleted here is rows
+    and objects that are gone, and the confirmation says so.
+    """
+    holder = st if container is None else container
+    book_id = str(book["id"])
+    title = str(book.get("title") or "Untitled book")
+    total = int(book.get("total_pages") or 0)
+    status = str(book.get("status") or "")
+    page_word = "page" if total == 1 else "pages"
+    with holder.popover(
+        "Delete",
+        key=f"{key_prefix}_delete_{book_id}",
+        help=f"Remove {title} from the pipeline, for good.",
+        width="stretch",
+    ):
+        st.markdown(
+            '<p class="mdcs-danger-note">Delete this book</p>',
+            unsafe_allow_html=True,
+        )
+        st.markdown(f"**{title}**")
+        st.caption(
+            _STATUS_WORDS.get(status, "Working")
+            + (f" · {total:,} {page_word}" if total else "")
+        )
+        st.caption(
+            "Its uploaded files, its page images, everything the reader "
+            "wrote and every correction leave storage with it. Nothing is "
+            "kept anywhere, so this cannot be undone."
+        )
+        if status in {"inspecting", "reading"}:
+            st.caption(
+                "This book is still being read. Pages in flight are "
+                "discarded with it."
+            )
+        confirmed = st.checkbox(
+            f"I want to delete {title}",
+            key=f"{key_prefix}_delete_confirm_{book_id}",
+        )
+        requested = st.button(
+            f"Delete {title}"
+            + (f" and its {total:,} {page_word}" if total else ""),
+            type="primary",
+            disabled=not confirmed,
+            key=f"{key_prefix}_delete_commit_{book_id}",
+        )
+        # Re-checked in Python: a disabled button alone never decides
+        # whether a book leaves the pipeline.
+        if requested and confirmed:
+            on_delete(book_id)
 
 
 def render_book_list(
     books: Sequence[Mapping[str, Any]],
     *,
     on_open: Callable[[str], None],
+    on_delete: Callable[[str], None] | None = None,
     key_prefix: str = "cloud_book",
 ) -> None:
-    """List the books in the pipeline, newest first."""
+    """List the books in the pipeline, newest first.
+
+    With ``on_delete``, each book also carries its delete control, beside
+    the button that opens it.
+    """
     if not books:
         st.caption("No books have been sent to the pipeline yet.")
         return
@@ -558,12 +815,24 @@ def render_book_list(
         total = int(book.get("total_pages") or 0)
         state = _STATUS_WORDS.get(str(book.get("status") or ""), "Working")
         summary = f"{state}" + (f" · {total:,} pages" if total else "")
-        if st.button(
-            f"{book.get('title') or 'Untitled book'} — {summary}",
-            key=f"{key_prefix}_open_{book_id}",
-            width="stretch",
+        label = f"{book.get('title') or 'Untitled book'} — {summary}"
+        if on_delete is None:
+            if st.button(label, key=f"{key_prefix}_open_{book_id}", width="stretch"):
+                on_open(book_id)
+            continue
+        open_column, delete_column = st.columns(
+            (5, 1), vertical_alignment="center"
+        )
+        if open_column.button(
+            label, key=f"{key_prefix}_open_{book_id}", width="stretch"
         ):
             on_open(book_id)
+        render_delete_control(
+            book,
+            on_delete=on_delete,
+            container=delete_column,
+            key_prefix=key_prefix,
+        )
 
 
 __all__ = [
@@ -572,6 +841,7 @@ __all__ = [
     "image_url",
     "render_book_dashboard",
     "render_book_list",
+    "render_delete_control",
     "render_page_preview",
     "render_progress",
     "status_line",
