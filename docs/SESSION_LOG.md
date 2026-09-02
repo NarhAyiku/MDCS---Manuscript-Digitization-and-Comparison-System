@@ -97,6 +97,31 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-026 — 2026-09-02 22:15 GMT — Claude — session-end
+
+- **Repository:** `main` at `009d42b` ("Make the handoff survive the window that writes it"), working tree 3 modified, 6 untracked
+- **Done:**
+  - Committed and deployed. 9997a68: book deletion, page correction, the export readability fixes, EL-106/107/108, and the three records (which also carry S-019, S-020, EL-105 and baton row 11 from another window, committed as theirs). 009d42b: the S-020 window's finished session-log tooling — scripts/mdcs_session_log.py, tests/test_session_log.py, the SessionEnd hook, AGENTS.md, .gitignore — unchanged, so the deployed tree matches the working tree except for the static site.
+  - Left uncommitted on purpose: render.yaml (adds a second Render service — an external action nobody asked for), site/, site_src/, docs/WEBSITE.md, scripts/build_site.py, scripts/make_site_images.py, tests/test_site.py. The static site is still held back by its owner (S-018).
+- **Verified:**
+  - git push origin main at 21:03 GMT; Render deploy dep-dac8u361egvs738jtsm0 for 009d42b build_in_progress 21:03:08, live 21:04:09 GMT; f988b85 deactivated
+  - curl https://mdcs.onrender.com/_stcore/health -> 200 in 1.3s then 3.6s; /?app=ebook -> 200 text/html
+  - No modal deploy: the worker (tasks.py, ingest.py, modal_app.py) is untouched and the db.py functions it calls are unchanged
+- **Open / next:**
+  - First real use of both features is still ahead: delete a throwaway book and confirm the R2 listing under books/<id>/ is empty; correct one page of a finished book and prepare the files again. On the first draw of the pipeline page after this deploy the app adds the three correction columns — a warning naming schema.sql means it could not.
+  - Step 7, the 700-page run, remains unblocked and unattempted. The static site and render.yaml remain uncommitted.
+- **Records updated:** BUILD_STATUS baton row 12 -> done and live, with the deploy id and times. This entry.
+
+## S-025 — 2026-09-02 22:14 GMT — Claude — session-end
+
+- **Repository:** `main` at `009d42b` ("Make the handoff survive the window that writes it"), working tree 1 modified, 6 untracked
+- **Done:**
+  - Written automatically when the window ended, because the repository moved and no entry described it. Nobody has read this work back; treat every line below as a pointer, not an account.
+  - Commits nobody logged: 009d42b Make the handoff survive the window that writes it; 9997a68 Let a person delete a cloud book, correct its pages, and read the result as a book
+  - Uncommitted when the window ended: tests/test_site.py, site_src/, site/, scripts/make_site_images.py, scripts/build_site.py, docs/WEBSITE.md, render.yaml
+- **Open / next:** Reconstruct what this was: `python3 scripts/mdcs_session_log.py sweep`, then replace this entry's account with a real one.
+- **Records updated:** none — machine-written, records untouched
+
 ## S-024 — 2026-09-02 21:03 GMT — Claude — checkpoint
 
 - **Repository:** `main` at `f988b85` ("A fault in the sign-in must not widen what a visitor can see"), working tree 25 modified, 9 untracked
