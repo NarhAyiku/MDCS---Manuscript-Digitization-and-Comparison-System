@@ -14,6 +14,13 @@ from cloud_fakes import FakeDatabase, FakeObjectStore  # noqa: E402
 from mdcs.cloud import db, objects, progress_view  # noqa: E402
 
 
+def advancing_dashboard_script() -> None:
+    """The same dashboard with its clock on, for the poll-cost tests."""
+    from mdcs.cloud import progress_view
+
+    progress_view.render_book_dashboard("book-1", poll_seconds=0.0)
+
+
 def dashboard_script() -> None:
     """The app under test: one dashboard for the book the fake holds."""
     from mdcs.cloud import progress_view
@@ -216,6 +223,67 @@ class DashboardTests(unittest.TestCase):
             app = self.run_app()
         self.assertEqual(list(app.exception), [])
         self.assertEqual(intervals, [None])
+
+
+class WhatOnePollCostsTests(DashboardTests):
+    """Each poll should read the book record once, not twice.
+
+    `mdcs.cloud.db` opens a connection per statement, which is the right
+    trade for forty workers each writing one row and the wrong one for a
+    viewer polling the same book every three seconds for an hour. The panel
+    used to fetch the record, advance the book, and then fetch the record
+    again to see whether anything had changed — which, on the poll that
+    finds a book still reading, it had not.
+    """
+
+    def counted_get_book(self) -> list[str]:
+        seen: list[str] = []
+        real = self.database.get_book
+
+        def counting(book_id: str):
+            seen.append(book_id)
+            return real(book_id)
+
+        self.database.get_book = counting  # type: ignore[method-assign]
+        return seen
+
+    #: A full draw reads the record twice whatever happens: once outside the
+    #: fragment, to settle whether this book still needs a timer at all, and
+    #: once inside it. A poll on its own reruns only the fragment, so it is
+    #: the *third* read — the one taken after advancing — that this is
+    #: about.
+    DRAW_READS = 2
+
+    def run_with(self, outcome: str) -> int:
+        seen = self.counted_get_book()
+        with patch.object(
+            progress_view.ingest, "advance_book", return_value=outcome
+        ):
+            AppTest.from_function(
+                advancing_dashboard_script, default_timeout=30
+            ).run()
+        return len(seen)
+
+    def test_a_poll_that_changes_nothing_does_not_read_the_book_again(
+        self,
+    ) -> None:
+        self.assertEqual(self.run_with("reading"), self.DRAW_READS)
+
+    def test_a_poll_that_finishes_the_book_reads_it_again(self) -> None:
+        # Here the extra read is the point: the panel has to see the new
+        # status to cross the terminal boundary and stop polling.
+        self.assertEqual(self.run_with("complete"), self.DRAW_READS + 1)
+
+    def test_a_poll_that_starts_the_reading_reads_it_again(self) -> None:
+        # "reading" is what advance_book answers both when it has just
+        # started the reading and when the book was already reading, so the
+        # panel compares it with the status it is holding rather than
+        # trusting the word.
+        self.database.set_book_status(self.book_id, "ready")
+        self.assertEqual(self.run_with("reading"), self.DRAW_READS + 1)
+
+    def test_a_restart_is_treated_as_a_change(self) -> None:
+        self.assertEqual(self.run_with("reading-again"), self.DRAW_READS + 1)
 
 
 class ImageUrlTests(unittest.TestCase):

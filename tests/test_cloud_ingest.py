@@ -531,37 +531,67 @@ class OnlyOneCallerStartsTheWorkTests(IngestTestCase):
         self.inspect(session.book_id)
         return session.book_id
 
-    def test_only_one_of_two_pollers_starts_the_reading(self) -> None:
+    def test_a_second_poller_acting_on_a_stale_read_does_not_fan_out_again(
+        self,
+    ) -> None:
+        """The race, as it actually happens.
+
+        Two browsers poll a book within the same millisecond. Both read
+        ``ready`` — the second one's read lands before the first one's write
+        — and both then act on what they saw. Calling ``advance_book`` twice
+        in a row does not reproduce this, because the second call reads a
+        status the first has already changed; the stale snapshot is the
+        whole of the bug, so the test has to hold one.
+        """
         book_id = self.a_ready_book()
-        self.assertEqual(
-            self.database.get_book(book_id)["status"], "ready"
-        )
+        stale = dict(self.database.get_book(book_id))
+        self.assertEqual(stale["status"], "ready")
         spawns: list[str] = []
         with patch.object(
             ingest,
             "start_reading",
             lambda book: (spawns.append(book), "modal")[1],
         ):
-            first = ingest.advance_book(book_id)
-            second = ingest.advance_book(book_id)
-        self.assertEqual(first, "reading")
-        self.assertEqual(second, "reading")
+            self.assertEqual(ingest.advance_book(book_id), "reading")
+            with patch.object(self.database, "get_book", return_value=stale):
+                self.assertEqual(
+                    ingest.advance_book(book_id), "already-moving"
+                )
         self.assertEqual(
-            spawns, [book_id], "the pages were handed out twice"
+            spawns, [book_id], "every page would have been read twice"
         )
 
-    def test_only_one_of_two_pollers_starts_the_inspection(self) -> None:
+    def test_a_second_poller_acting_on_a_stale_read_does_not_inspect_again(
+        self,
+    ) -> None:
         session = self.a_book()
         self.upload(session, 0, b"page", age=600.0)
+        stale = dict(self.database.get_book(session.book_id))
+        self.assertEqual(stale["status"], "awaiting_upload")
         starts: list[str] = []
         with patch.object(
             ingest, "start_inspection", lambda book: starts.append(book)
         ):
-            first = ingest.advance_book(session.book_id)
-            second = ingest.advance_book(session.book_id)
-        self.assertEqual(first, "inspecting")
-        self.assertEqual(second, "inspecting")
+            self.assertEqual(
+                ingest.advance_book(session.book_id), "inspecting"
+            )
+            with patch.object(self.database, "get_book", return_value=stale):
+                self.assertEqual(
+                    ingest.advance_book(session.book_id), "already-moving"
+                )
         self.assertEqual(starts, [session.book_id])
+
+    def test_the_ordinary_sequential_case_still_moves_the_book(self) -> None:
+        book_id = self.a_ready_book()
+        spawns: list[str] = []
+        with patch.object(
+            ingest,
+            "start_reading",
+            lambda book: (spawns.append(book), "modal")[1],
+        ):
+            self.assertEqual(ingest.advance_book(book_id), "reading")
+            self.assertEqual(ingest.advance_book(book_id), "reading")
+        self.assertEqual(spawns, [book_id])
 
     def test_the_loser_does_not_report_that_it_moved_the_book(self) -> None:
         book_id = self.a_ready_book()
@@ -710,6 +740,83 @@ class TheSweepTests(IngestTestCase):
         self.assertEqual(
             ingest.advance_book(session.book_id), "waiting-for-upload"
         )
+
+
+class TheWorkContinuesWithoutABrowserTests(IngestTestCase):
+    """Inspection must hand on to reading by itself.
+
+    This is the hole the whole upload panel stood over. Inspection ended by
+    setting the book to ``ready``, and the only thing in MDCS that moved a
+    book from ``ready`` to ``reading`` was the dashboard's polling fragment
+    — while the panel told the person, correctly as far as the bytes went,
+    that they could close the tab. Closing it during inspection left a fully
+    planned book that nothing would ever read.
+    """
+
+    def test_the_local_inspector_goes_on_to_read_the_book(self) -> None:
+        seen: list[list[str]] = []
+        with patch.object(ingest, "modal_configured", return_value=False):
+            with patch.object(
+                ingest.subprocess, "Popen", lambda argv, **_: seen.append(argv)
+            ):
+                self.assertEqual(ingest.start_inspection("book-1"), "local")
+        self.assertEqual(len(seen), 1)
+        self.assertIn("--read", seen[0])
+        self.assertIn("book-1", seen[0])
+
+    def test_the_local_reader_does_not_inspect_all_over_again(self) -> None:
+        # Re-inspecting would download the whole upload a second time to
+        # learn nothing that is not already in the page rows.
+        session = self.a_book()
+        self.upload(session, 0, b"page", age=600.0)
+        self.inspect(session.book_id)
+        seen: list[list[str]] = []
+        with patch("mdcs.cloud.tasks.db", self.database):
+            with patch.object(ingest, "modal_configured", return_value=False):
+                with patch.object(
+                    ingest.subprocess, "Popen", lambda argv, **_: seen.append(argv)
+                ):
+                    self.assertEqual(
+                        ingest.start_reading(session.book_id), "local"
+                    )
+        self.assertEqual(len(seen), 1)
+        self.assertIn("--read-only", seen[0])
+        self.assertNotIn("--read", seen[0])
+
+
+class TheDeployedWorkerContinuesTooTests(unittest.TestCase):
+    """The same two guarantees on the Modal side, read from its source.
+
+    ``modal`` is not installed here — the deployment file cannot be
+    imported, only read — so these are checks on the text. That is weaker
+    than running it and much stronger than nothing: the failure they guard
+    against is somebody removing the hand-off, and the hand-off is one
+    identifiable line.
+    """
+
+    def source(self) -> str:
+        return Path("mdcs/cloud/modal_app.py").read_text(encoding="utf-8")
+
+    def test_inspection_starts_the_reading_when_it_finishes(self) -> None:
+        body = self.source().split("def inspect_book(", 1)[1].split("\n@app", 1)[0]
+        self.assertIn("claim_book_status", body)
+        self.assertIn("read_book.spawn", body)
+
+    def test_it_claims_the_book_rather_than_assuming_it(self) -> None:
+        # A browser poll may have got there first. Both must not fan out.
+        body = self.source().split("def inspect_book(", 1)[1].split("\n@app", 1)[0]
+        self.assertIn('expected="ready"', body)
+        self.assertIn('new="reading"', body)
+
+    def test_there_is_a_scheduled_sweep(self) -> None:
+        source = self.source()
+        self.assertIn("schedule=modal.Period", source)
+        self.assertIn("ingest.sweep_books()", source)
+
+    def test_a_book_with_nothing_left_to_read_is_still_settled(self) -> None:
+        body = self.source().split("def read_book(", 1)[1].split("\n@app", 1)[0]
+        head = body.split("db.set_book_status", 1)[0]
+        self.assertIn("finish_book", head, "an early return left it reading")
 
 
 class InspectingManyFilesAtOnceTests(IngestTestCase):

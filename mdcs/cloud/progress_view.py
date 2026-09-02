@@ -77,6 +77,24 @@ _URL_CACHE_LIMIT = 64
 # indicator alive forever and also reruns controls placed around the viewer.
 _TERMINAL_BOOK_STATUSES = frozenset({"complete", "failed"})
 
+#: The words ``advance_book`` returns for a transition it actually made and
+#: that are not themselves a book status. Everything else it returns is
+#: either a status — which is a change only when it differs from the one the
+#: panel already holds — or a reason it did nothing.
+#:
+#: The distinction is worth drawing because ``advance_book`` answers
+#: "reading" both when it has just started the reading and when the book was
+#: already reading, and only the first is a reason to fetch the record
+#: again.
+_ADVANCE_MOVED_THE_BOOK = frozenset(
+    {
+        "inspecting-again",
+        "reading-again",
+        "inspecting-late-arrivals",
+        "abandoned",
+    }
+)
+
 _STATUS_WORDS = {
     "awaiting_upload": "Waiting for the files to arrive in storage",
     "inspecting": "Working out how many pages this book has",
@@ -399,8 +417,20 @@ def render_book_dashboard(
             book_id, poll_seconds
         ):
             try:
-                ingest.advance_book(book_id)
-                book = db.get_book(book_id) or book
+                was = str(book.get("status") or "")
+                moved = ingest.advance_book(book_id)
+                # Re-read only when the book actually went somewhere. Every
+                # poll used to pay for a second `get_book` to discover, in
+                # the overwhelmingly common case, that nothing had changed
+                # since the first one a few milliseconds earlier — and each
+                # of those is its own connection, because `mdcs.cloud.db`
+                # opens one per statement. That is right for forty workers
+                # writing a row each and wasteful here, where one viewer
+                # polls the same book every three seconds for an hour.
+                if moved in _ADVANCE_MOVED_THE_BOOK or (
+                    moved in db.BOOK_STATUSES and moved != was
+                ):
+                    book = db.get_book(book_id) or book
             except Exception as exc:
                 # A book that cannot be advanced is still a book that can be
                 # watched. The reason is shown and the panel keeps polling,

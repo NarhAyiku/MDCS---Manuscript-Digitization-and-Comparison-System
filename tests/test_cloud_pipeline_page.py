@@ -457,6 +457,46 @@ class PartialExportTests(DownloadTests):
         self.assertIn("fonts-dejavu", app.error[0].value)
 
 
+class WhoseBooksAreListedTests(ConfiguredTests):
+    """A visitor with no usable identity must be shown nothing, not everything.
+
+    ``db.list_books(owner_id=None)`` means "every book, whoever owns it".
+    That is deliberate and right for a laptop with no sign-in, and it was
+    also what this page fell back to when ``current_user()`` returned a
+    record with no ``id`` — which on a deployment with accounts would have
+    shown one person's manuscripts to another.
+    """
+
+    def test_a_signed_in_visitor_sees_only_their_own_books(self) -> None:
+        self.database.create_book(title="Mine", owner_id="user-1")
+        self.database.create_book(title="Somebody else's", owner_id="user-2")
+        with patch.object(
+            cloud_pipeline, "current_user", lambda: {"id": "user-1"}
+        ):
+            app = self.run_app()
+        labels = " ".join(button.label for button in app.button)
+        self.assertIn("Mine", labels)
+        self.assertNotIn("Somebody else's", labels)
+
+    def test_an_identity_that_did_not_arrive_sees_nothing(self) -> None:
+        self.database.create_book(title="Somebody else's", owner_id="user-2")
+        with patch.object(cloud_pipeline, "current_user", lambda: {}):
+            with patch.object(cloud_pipeline, "auth_configured", lambda: True):
+                app = self.run_app()
+        labels = " ".join(button.label for button in app.button)
+        self.assertNotIn("Somebody else's", labels)
+
+    def test_a_deployment_with_no_accounts_still_sees_its_own_work(self) -> None:
+        # The laptop case. There is nobody to scope to, and hiding the work
+        # would leave the page permanently empty.
+        self.database.create_book(title="Local book")
+        with patch.object(cloud_pipeline, "current_user", lambda: None):
+            with patch.object(cloud_pipeline, "auth_configured", lambda: False):
+                app = self.run_app()
+        labels = " ".join(button.label for button in app.button)
+        self.assertIn("Local book", labels)
+
+
 class StudioIsUnchangedTests(unittest.TestCase):
     """The studio must look exactly as it did where nothing is configured."""
 

@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import streamlit as st
 
-from mdcs.auth import current_user
+from mdcs.auth import auth_configured, current_user
 from mdcs.cloud import (
     cloud_pipeline_status,
     db,
@@ -47,12 +47,27 @@ _PREPARED_BOOK = "cloud_prepared_book_files"
 _BOOK_EXPORT_EDITION = "typeset-v2-no-photographs"
 
 
+#: What to filter the book list by when this deployment has accounts but
+#: this visitor has no usable identity. ``db.list_books`` takes ``None`` to
+#: mean "every book, whoever owns it" — which is right for a laptop with no
+#: sign-in and exactly wrong here, where it would show one person's
+#: manuscripts to another. A value no book can carry shows nothing instead,
+#: which is the safe direction to fail in.
+_NOBODY = "00000000-0000-0000-0000-000000000000"
+
+
 def _owner_id() -> str | None:
+    """The signed-in account's id, or a filter that matches no book.
+
+    ``None`` is returned only where there are no accounts at all. On a
+    deployment with sign-in configured, an absent or malformed identity is
+    a fault, and a fault must not widen what somebody can see.
+    """
     user = current_user()
-    if not user:
-        return None
-    identifier = user.get("id")
-    return str(identifier) if identifier else None
+    identifier = (user or {}).get("id")
+    if identifier:
+        return str(identifier)
+    return _NOBODY if auth_configured() else None
 
 
 def _render_setup_notice(status: dict[str, bool | str]) -> None:
