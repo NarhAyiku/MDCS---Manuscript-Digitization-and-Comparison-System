@@ -2535,3 +2535,34 @@ close-up-check failure.
   interpreter import the client, and has the remote side any record of ever
   being called? `modal secret list` showing **Last used at: –** was the
   decisive evidence here and cost nothing to look at.
+
+## EL-093
+
+- **Date:** 2026-09-02
+- **Status:** Resolved
+- **Area:** Deployment / packaging
+- **Observation:** Every environment variable Modal needs was set on the Render
+  web service — `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, `MDCS_MODAL_APP` — and
+  the service would still have read every page in a detached local process
+  inside its single container, reporting nothing wrong.
+- **Cause:** `modal` was listed in `requirements-cloud.txt`, and the
+  `Dockerfile` installs `requirements.txt` only. `ingest.modal_configured()`
+  checks `MDCS_MODAL_APP` *and* imports `modal`; the import would have failed
+  in the image, the function would have returned False, and False is the
+  documented signal to fall back — not an error. This is EL-092's failure
+  wearing different clothes: there the client was missing from `.venv`, here
+  from the deployed image. The first fix made the local path work and left the
+  deployed path broken in exactly the same way.
+- **Correction:** `modal>=0.64,<2` moved into `requirements.txt`, with a
+  comment in both files saying why. PyMuPDF stays in `requirements-cloud.txt`,
+  where its AGPL licence remains the deployer's decision — the split is about
+  licensing, not about optionality, and treating it as "optional extras"
+  is what let a required client sit in it. Verified after deploy by reading
+  `modal-1.5.5` out of the build log's `Successfully installed` line.
+- **Lesson:** Configuration and code ship through different pipes, and setting
+  a credential proves nothing about whether the library that reads it is
+  present. When a dependency file is not installed by the build, everything in
+  it is absent from production however carefully the variables were set — so
+  check what the *image* installs, not what the repository lists. A file named
+  for a category ("cloud extras") invites exactly this: name it for the
+  decision it encodes instead.

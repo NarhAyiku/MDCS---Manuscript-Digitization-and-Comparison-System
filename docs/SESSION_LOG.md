@@ -63,6 +63,25 @@ without writing it.
 
 <!-- entries below, newest first -->
 
+## S-007 — 2026-09-02 04:18 GMT — Claude — session-end
+
+- **Repository:** `main` at `eaac1b9` ("Read the book in the cloud, not on one machine"), working tree 2 modified
+- **Done:**
+  - Took the cloud pipeline live on Render. Committed the 45-file working tree as eaac1b9 and pushed to main; Render auto-deployed it and the previous Aug-29 build is deactivated.
+  - Fixed a silent production trap before pushing: modal lived in requirements-cloud.txt, which the Dockerfile never installs, so the service had MODAL_TOKEN_ID/SECRET and MDCS_MODAL_APP but no client — modal_configured() would have returned False and every run would have fallen back to a detached local process without saying so. Moved modal>=0.64,<2 into requirements.txt; PyMuPDF stays optional because its AGPL licence is the deployer's decision.
+  - Audited what Codex's unlogged Render session had actually accomplished: all 19 env vars present on the service, dedicated Modal token, R2 CORS extended to the production origin.
+- **Verified:**
+  - .venv/bin/python -m pytest tests -q -> 737 passed, 24 subtests, 5 warnings in 23.69s
+  - pip install --dry-run --ignore-installed -r requirements.txt -> resolves clean, adding modal introduces no conflict
+  - scripts/mdcs_doctor.py --check-upload --origin https://mdcs.onrender.com -> write, read-back, CORS PUT and delete all ok
+  - Render deploy dep-dabq42vqj5pc73dg2mg0 -> live 04:13:47 GMT on eaac1b9; previous deploy deactivated
+  - Build log 'Successfully installed' -> modal-1.5.5, boto3-1.43.86, psycopg-3.3.5 in the image; none were in the previous one
+  - curl https://mdcs.onrender.com/?app=ebook -> 200; /_stcore/health -> ok; app log shows a clean Streamlit start at 04:13:24 with no traceback
+- **Open / next:**
+  - The deployed pipeline has not read one real page. modal_configured() is True there by construction (variable set, library installed) but was not observed returning True inside the container — render ssh was blocked by the permission classifier, so that check is still owed.
+  - Smoke test 2 is now doubly important: it is both the close-tab continuation test and the first proof that R2, Postgres and Modal work together from Render. Do not put the 700-page book through as the first real run.
+- **Records updated:** BUILD_STATUS work-in-flight: step 4 note corrected, new step 4b for the Render deployment, summary paragraph rewritten. New EL-093.
+
 ## S-006 — 2026-09-02 03:28 GMT — Codex — session-end
 
 - **Repository:** `main` at `4599786` ("Record post-release auth and handoff audit"), working tree 17 modified, 18 untracked

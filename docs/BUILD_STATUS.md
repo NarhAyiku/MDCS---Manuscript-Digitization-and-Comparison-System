@@ -23,13 +23,17 @@ scales before entrusting it with a 700-page book.
 | 1 | Four pre-deployment fixes: schema access control, `prepare_threshold`, the zero-row write guard, corrected deployment docs | **Done 2026-08-30**, 680 tests green | assistant |
 | 2 | Create the R2 bucket, its CORS rule, and an Object Read & Write token | **Done 2026-08-30** — bucket, CORS rule, and write token all verified by `--check-upload` | **owner** |
 | 3 | Run `mdcs/cloud/schema.sql` on Supabase; take the port-6543 pooler string | **Done 2026-08-30**, verified live | **owner** + assistant |
-| 4 | `modal deploy`, create `mdcs-secrets`, wire `MDCS_MODAL_APP` | **Done and reverified 2026-09-02** — app `mdcs` is live with three functions, the nine-setting worker secret is in use, `MDCS_MODAL_APP=mdcs` is set, and one-page remote fan-out completed. `MODAL_TOKEN_ID`/`SECRET` on Render still matter only when the web UI is hosted there | owner + assistant |
+| 4 | `modal deploy`, create `mdcs-secrets`, wire `MDCS_MODAL_APP` | **Done and reverified 2026-09-02** — app `mdcs` is live with three functions, the nine-setting worker secret is in use, `MDCS_MODAL_APP=mdcs` is set, and one-page remote fan-out completed. `MODAL_TOKEN_ID`/`SECRET` are now set on Render too — see step 4b | owner + assistant |
+| 4b | Deploy the web service itself to Render | **Done 2026-09-02** — `eaac1b9` is live at https://mdcs.onrender.com, all 19 environment variables set, R2 CORS allows the production origin, and `modal-1.5.5` is in the image. Never yet exercised by a real upload | assistant |
 | 5 | Smoke test 1 — a 3-page synthetic PDF, end to end | **Done 2026-08-31** — real browser upload, storage, local reader, Postgres results, Word and PDF export all verified; 3/3 read, 0 failed | shared |
 | 6 | Smoke test 2 — a 20-page book; close the tab midway; build the Word file | **Ready next** — a one-page synthetic `spawn_map` run has proved the remote path; close-tab continuation and multi-page ordering still need this test | shared |
 | 7 | Smoke test 3 — the 700-page book; watch time, memory, and the bill | Blocked on 6 | shared |
 
-Steps 2–5 are complete. Step 6 needs a disposable 20-page pilot and active
-observation; step 7 must wait for its result.
+Steps 2–5 are complete and the service is deployed. Step 6 needs a disposable
+20-page pilot and active observation; step 7 must wait for its result. The
+deployed pipeline has not read a single real page yet — the 20-page pilot is
+now also the first proof that R2, Postgres and Modal work *together from
+Render*, which no test on this machine can stand in for.
 
 `scripts/mdcs_doctor.py` reports which credentials are present (names only,
 never values) and whether the pipeline would start; `--check-connections`
