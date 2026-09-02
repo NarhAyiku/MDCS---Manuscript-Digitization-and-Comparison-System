@@ -26,14 +26,22 @@ scales before entrusting it with a 700-page book.
 | 4 | `modal deploy`, create `mdcs-secrets`, wire `MDCS_MODAL_APP` | **Done and reverified 2026-09-02** — app `mdcs` is live with three functions, the nine-setting worker secret is in use, `MDCS_MODAL_APP=mdcs` is set, and one-page remote fan-out completed. `MODAL_TOKEN_ID`/`SECRET` are now set on Render too — see step 4b | owner + assistant |
 | 4b | Deploy the web service itself to Render | **Done 2026-09-02** — `eaac1b9` is live at https://mdcs.onrender.com, all 19 environment variables set, R2 CORS allows the production origin, and `modal-1.5.5` is in the image. Never yet exercised by a real upload | assistant |
 | 5 | Smoke test 1 — a 3-page synthetic PDF, end to end | **Done 2026-08-31** — real browser upload, storage, local reader, Postgres results, Word and PDF export all verified; 3/3 read, 0 failed | shared |
-| 6 | Smoke test 2 — a 20-page book; close the tab midway; build the Word file | **Ready next** — a one-page synthetic `spawn_map` run has proved the remote path; close-tab continuation and multi-page ordering still need this test | shared |
-| 7 | Smoke test 3 — the 700-page book; watch time, memory, and the bill | Blocked on 6 | shared |
+| 6 | Smoke test 2 — a 20-page book; close the tab midway; build the Word file | **Done 2026-09-02 for the pipeline, not the UI** — 20 disposable pages via presigned PUT, `spawn_map`, and export: 20/20 read, 0 failed, 46s wall clock against 347s of summed read time (7.5x), body order strictly ascending, both editions built. Nothing polled while it ran. The browser half — uploading through the live page at mdcs.onrender.com — is still unexercised | shared |
+| 7 | Smoke test 3 — the 700-page book; watch time, memory, and the bill | Unblocked, with one thing owed first: a short upload through the live UI, since step 6 drove the pipeline directly rather than through the browser. `max_containers=40` caps the fan-out, so 700 pages is roughly 40 pages in flight at a median 14.5s each | shared |
+| 8 | Give MDCS a public face: static site, real page sources, custom 404 | **Done 2026-09-02** — `site/` built from `site_src/`, `mdcs-site` added to `render.yaml`, app shell rebranded at image-build time. Not yet deployed; the custom domain and a contact address are owner decisions | assistant + **owner** |
 
-Steps 2–5 are complete and the service is deployed. Step 6 needs a disposable
-20-page pilot and active observation; step 7 must wait for its result. The
-deployed pipeline has not read a single real page yet — the 20-page pilot is
-now also the first proof that R2, Postgres and Modal work *together from
-Render*, which no test on this machine can stand in for.
+Steps 2–6 are complete and the service is deployed. The 20-page pilot proved
+R2, Postgres and Modal working together, unattended, with correct page order
+and both editions built — but it drove `ingest` directly, so what remains
+unproven is the browser path *from Render*: the upload panel minting its
+destinations and PUTting to R2 from `mdcs.onrender.com`, and the Render
+container's own `modal_configured()`. A short book through the live page
+closes that gap and is the last thing owed before step 7.
+
+The pilot also surfaced EL-094: one page fell through to the Gemini fallback,
+read correctly, and returned less structure than its neighbours. Nothing
+reported a problem, because nothing was wrong by any count the pipeline
+keeps.
 
 `scripts/mdcs_doctor.py` reports which credentials are present (names only,
 never values) and whether the pipeline would start; `--check-connections`
@@ -95,6 +103,47 @@ region and generation (`aws-1`, not `aws-0`) are assigned per project and
 cannot be guessed — a Render deployment needs the same string, set as an
 environment variable there. `.env.example` had contradicted
 `docs/DEPLOYMENT.md` on this point and has been corrected; see EL-078.
+
+## The site in front of the application (2026-09-02)
+
+Until this date the deployed service answered *every* address — `/`,
+`/robots.txt`, `/sitemap.xml`, a mistyped URL — with the same 7 KB Streamlit
+shell, HTTP 200, whose source read `<title>Streamlit</title>`. That is what a
+crawler indexed and what a chat window showed when the link was pasted. The
+application could not fix it: Streamlit fills its HTML in from JavaScript
+after the page loads, so `st.set_page_config` never reaches the served
+document.
+
+Two changes, in two places:
+
+- **A static site**, `site_src/` → `site/`, published as the free
+  `mdcs-site` service in `render.yaml`. Six pages with their own titles,
+  descriptions, canonicals, breadcrumbs, JSON-LD, share cards and alt text,
+  plus `robots.txt`, `sitemap.xml`, `llms.txt`, a favicon and a real 404.
+  They ship **no JavaScript**; the workspace costs about 2.1 MB of it before
+  drawing anything, which is a poor way to read a paragraph about whether the
+  product suits you.
+- **`scripts/brand_app_shell.py`**, run by the Dockerfile, which rewrites
+  Streamlit's installed `index.html` to carry MDCS's title, description,
+  social card and a `noindex` directive. It runs again with `--check`
+  immediately after, so a Streamlit upgrade that moves the anchors fails the
+  build rather than silently restoring the framework's name.
+
+`scripts/build_site.py` is also the site's linter and refuses to write output
+on a duplicate title or description, a page with more or fewer than one
+`<h1>`, an `<img>` without `alt`, a dangling internal link, or placeholder
+text. `site/` is committed and `tests/test_site.py` fails if it drifts from
+`site_src/`, so Render needs no build step.
+
+**Deliberately absent, and not an oversight:** no analytics or cookies, no
+`LocalBusiness`/`Review`/`AggregateRating` structured data, no testimonials,
+no case study, no team photograph. MDCS has no premises and has not yet read
+a book for anybody; asserting otherwise to a search engine would be false.
+The 700-page pilot is what turns that into real material.
+
+Owner decisions still open are listed at the end of `docs/WEBSITE.md`: a
+custom domain, a contact address for the privacy page, and whether to load
+analytics at all.
 
 ## Upload capacity (2026-08-30)
 

@@ -2566,3 +2566,66 @@ close-up-check failure.
   check what the *image* installs, not what the repository lists. A file named
   for a category ("cloud extras") invites exactly this: name it for the
   decision it encodes instead.
+
+## EL-094
+
+- **Date:** 2026-09-02
+- **Status:** Resolved
+- **Area:** Deployment / the served document
+- **Observation:** The live service returned HTTP 200 and the same 7 KB of
+  HTML for `/robots.txt`, `/sitemap.xml`, `/llms.txt`, `/favicon.ico` and any
+  mistyped address, and the source of every one of them read
+  `<title>Streamlit</title>`. Nothing in the application was broken and no
+  test failed; `app.py` sets a perfectly good `page_title`.
+- **Cause:** Two properties of a single-page framework, neither visible from
+  inside it. The HTML shell is filled in by JavaScript *after* it is served,
+  so `st.set_page_config` cannot alter what a crawler, a link preview, or a
+  browser tab reads before the bundle loads. And the server routes every
+  unmatched path to that same shell, so there is no 404 and no room for a
+  file the application does not already know about.
+- **Correction:** Fixed in front of the framework, not inside it: a static
+  site (`site_src/` → `site/`) published as its own Render service, and
+  `scripts/brand_app_shell.py` rewriting the installed shell during the
+  Docker build with a `--check` run straight after so an upgrade breaks the
+  build instead of the branding.
+- **Lesson:** Verify what the *server sends*, not what the framework was
+  configured to send — `curl` the deployed URL and read the source. A
+  single-page application's configuration describes the page it will build in
+  the browser, which is a different artefact from the document it serves, and
+  everything that reads a site without running its JavaScript — search
+  engines, chat previews, the tab during load — only ever sees the second.
+  The same shape hid a second defect: a framework that answers every path
+  cannot report a missing one, so *no URL can 404*, and a probe for a file
+  that was never created returns 200 and looks like success.
+
+
+## EL-094
+
+- **Date:** 2026-09-02
+- **Status:** Open — understood, not yet fixed
+- **Area:** Page reading / provider fallback
+- **Observation:** In the 20-page cloud pilot, page 12 came back correct but
+  thinner than its neighbours. Its text was complete and in the right place;
+  what was missing was structure. Where an OpenAI page produced five blocks —
+  three `title`, one body, one `printed_page_number` — the same sheet through
+  the fallback produced four, with `role` set on the first alone and no
+  printed page number at all. In the finished Word file that page contributed
+  one Contents line where every other page contributed three.
+- **Cause:** Page 12 was read by `gemini/gemini-3.7-flash` rather than
+  `openai/gpt-5.6-terra`: the primary provider failed for that one page and
+  `MDCS_VLM_FALLBACK_PROVIDERS` did exactly what it is for, inside a single
+  attempt (`attempts=1`). The fallback is not a worse reader — the
+  transcription is right — but it populates the structured document more
+  sparsely, and nothing downstream distinguishes "this page has no headings"
+  from "this page's headings were not labelled".
+- **Correction:** None yet. Recorded here because it is invisible by design:
+  the run reported 20/20 done and 0 failed, which is true, and the difference
+  only shows up in the table of contents of the finished book.
+- **Lesson:** A fallback that succeeds still changes the output. Provider
+  agreement was checked on *whether* a page reads, never on *how much
+  structure* comes back, so the chain was tested for availability and not for
+  fidelity. On a long book the affected pages are unpredictable and few, which
+  makes this the kind of defect that ships: worth asserting block-role parity
+  across providers, and worth showing the provider per page where a reader can
+  see it. First live exercise of the Gemini fallback, which until now had
+  never been called against the real API.

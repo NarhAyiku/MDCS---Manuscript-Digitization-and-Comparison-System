@@ -63,6 +63,51 @@ without writing it.
 
 <!-- entries below, newest first -->
 
+## S-009 — 2026-09-02 05:09 GMT — Claude — session-end
+
+- **Repository:** `main` at `ad29912` ("Open on the cloud when there is a cloud to open on"), working tree 7 modified, 7 untracked
+- **Done:**
+  - Step 1: set MDCS_PUBLIC_URL=https://mdcs.onrender.com on the Render service (its absence would have sent password-reset emails to whatever the Supabase Site URL still points at), and made the cloud the default reading location when the pipeline is configured — commit ad29912, live on Render.
+  - Step 2: ran the 20-page pilot against live R2, Postgres and Modal. Disposable synthetic sheets, uploaded through a real presigned PUT, dispatched with spawn_map, left completely unwatched, then verified and exported. Everything created was deleted afterwards.
+  - Found EL-094 in the pilot: page 12 fell through to the Gemini fallback, read correctly, and returned a sparser structured document than the OpenAI pages — one Contents line instead of three, and no printed page number. 20/20 done and 0 failed is true and hides it.
+- **Verified:**
+  - .venv/bin/python -m pytest tests -q -> 761 passed, 70 subtests (up from 737; the old test pinning the studio default was rewritten to pin the cloud, with its inverse added)
+  - Render deploy dep for ad29912 -> live 04:54:01 GMT; that deploy carried the new MDCS_PUBLIC_URL
+  - Pilot phase A: presigned PUT -> 200, 20 pages found from one source, 20 stubs written, status ready
+  - Pilot phase B/C: start_reading -> modal in 13.6s; checked once at 220s with nothing polling -> 20/20 done, 0 failed. Wall clock 46.0s against 347s of summed per-page time, a 7.5x fan-out; per page min 11.8s, median 14.5s, max 44.3s
+  - Ordering: body paragraphs for pages 1..20 land at strictly ascending positions, no duplicates, none missing. Pages 1-2 are used as front matter by the typesetter, which is by design
+  - Export: cloud_book_exports -> 86,094-byte docx and 149,232-byte pdf built from rows that were never on this machine
+  - advance_book() promotes reading -> complete; progress_view.py:356 calls it on render, so a returning reader sees the finished state
+  - Cleanup: 21 R2 objects deleted (0 remaining under the book prefix), book row and all pages deleted; only the owner's 'LORD' book remains
+- **Open / next:**
+  - The browser half is still unproven: uploading through the live page at mdcs.onrender.com, and the Render container's own modal_configured(). The pilot drove ingest directly from this machine. A short book through the live UI closes it.
+  - EL-094 has no fix. Worth asserting block-role parity across providers and showing the provider per page, before a long book where the affected pages are few and unpredictable.
+- **Records updated:** BUILD_STATUS steps 6 and 7 and the summary paragraph; new EL-094.
+
+## S-008 — 2026-09-02 04:56 GMT — Claude — session-end
+
+- **Repository:** `main` at `ad29912` ("Open on the cloud when there is a cloud to open on"), working tree 6 modified, 7 untracked
+- **Done:**
+  - Diagnosed why the deployed site looked unfinished: Streamlit serves one JS-filled shell, so the source read <title>Streamlit</title>, and every path — /robots.txt, /sitemap.xml, /llms.txt, a mistyped URL — returned that same 7 KB document with HTTP 200. Neither is fixable from inside the app.
+  - Built a static public site: site_src/ (pages.toml + HTML fragments + CSS) compiled by scripts/build_site.py into a committed site/. Six pages plus a real 404, each with its own title, description, canonical, breadcrumbs, JSON-LD, share card and alt text; robots.txt, sitemap.xml, llms.txt, favicon and manifest generated from the same table so they cannot drift.
+  - Made the generator the site's linter: it refuses to write on a duplicate title or description, a page without exactly one h1, an img with no alt, a dangling internal link, a title/description outside displayable length, or placeholder text (the word Streamlit included).
+  - Added scripts/brand_app_shell.py, run by the Dockerfile, which rewrites Streamlit's installed index.html with MDCS's title, description, social card and noindex, then re-runs with --check so a Streamlit upgrade fails the build instead of silently restoring the framework's name. Also replaces the pre-boot favicon with the MDCS seal.
+  - Generated icons and three social share cards from existing brand and landing assets (scripts/make_site_images.py); added mdcs-site as a free static service in render.yaml; excluded site/ and site_src/ from the app image.
+  - Removed a dead duplicate assignment in mdcs/landing.py:69 (pending_app_mode set twice; PRODUCT_MANUSCRIPT == 'manuscript', so the removal is a no-op).
+- **Verified:**
+  - .venv/bin/python -m pytest tests -q -> 761 passed, 70 subtests, 5 warnings in 26.18s
+  - python3 scripts/build_site.py --check -> site/ is up to date (24 files)
+  - Every internal href/src across all 7 built pages fetched over a local server -> 15/15 resolve 200; the only script tags are application/ld+json, so the pages ship no executable JavaScript
+  - Layout measured in a real 390px viewport via same-origin iframes -> scrollWidth == clientWidth on all 7 pages, no horizontal overflow
+  - scripts/brand_app_shell.py run three times -> Rebranded, then 'Already branded' twice; byte-identical output, self-healing
+  - Streamlit static dir contains 0 .map files, so there were no production source maps to remove; the app's eager bundle measures ~2.1 MB across 104 chunks, which the static pages avoid entirely
+- **Open / next:**
+  - mdcs-site is not deployed. After the first deploy, confirm two things against the live service rather than assuming: a wrong URL returns 404 (not the old soft 200) and /robots.txt returns the file (not HTML).
+  - Three owner decisions, listed at the end of docs/WEBSITE.md: buy a custom domain and point apex + app. at the two services (then change origin/app_origin in site_src/pages.toml); set site.contact so the privacy page has a real address; decide whether to load analytics at all (off by default, MDCS_SITE_ANALYTICS is the switch).
+  - No testimonials, ratings, case study or team photograph, and no LocalBusiness/Review/AggregateRating schema — MDCS has no premises and has not read a book for anyone yet. The 700-page pilot is what makes that content real.
+  - Smoke test 2 (20-page close-tab run) is still the next pipeline step and is untouched by this work.
+- **Records updated:** New docs/WEBSITE.md. BUILD_STATUS: new baton row 8 and a new section 'The site in front of the application (2026-09-02)'. New EL-094 on verifying what the server sends rather than what the framework was configured to send.
+
 ## S-007 — 2026-09-02 04:18 GMT — Claude — session-end
 
 - **Repository:** `main` at `eaac1b9` ("Read the book in the cloud, not on one machine"), working tree 2 modified
