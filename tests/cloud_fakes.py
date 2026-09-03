@@ -346,6 +346,29 @@ class FakeDatabase:
             )
         return highest
 
+    def page_positions(self, book_id: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "page_number": int(page["page_number"]),
+                "source_key": str(page["source_key"]),
+                "source_index": int(page["source_index"]),
+            }
+            for key, page in sorted(self.pages.items())
+            if key[0] == book_id
+        ]
+
+    def renumber_pages(self, book_id: str, moves) -> int:
+        pairs = [(int(old), int(new)) for old, new in moves if int(old) != int(new)]
+        parked = {old: self.pages.pop((book_id, old)) for old, _ in pairs}
+        for old, new in pairs:
+            page = parked[old]
+            page["page_number"] = new
+            page["updated_at"] = datetime.now(timezone.utc)
+            # The real table's primary key would refuse this; so does the fake.
+            assert (book_id, new) not in self.pages, f"page {new} is already taken"
+            self.pages[(book_id, new)] = page
+        return len(pairs)
+
     def pending_page_jobs(self, book_id: str) -> list[dict[str, Any]]:
         stale_before = datetime.now(timezone.utc) - timedelta(
             minutes=real_db.STALE_RUNNING_MINUTES

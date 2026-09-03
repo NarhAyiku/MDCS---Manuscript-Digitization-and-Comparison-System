@@ -49,8 +49,17 @@ EXPOSE 8501
 # Streamlit must bind every interface behind the platform proxy. These CLI
 # flags take precedence over the 127.0.0.1 development address in
 # .streamlit/config.toml, which stays as it is for local runs.
+#
+# disconnectedSessionTTL is how long a session outlives its websocket.
+# Streamlit's default is two minutes, so a connection that drops for longer
+# — a twelve-minute stall in the middle of an hour-long upload — comes back
+# to a fresh session: signed out, on the landing page, with the upload
+# panel and every file still queued in it gone (EL-111). Two hours covers
+# an upload's worth of outages. There is one instance, so the reconnect
+# needs no session stickiness.
 CMD streamlit run app.py \
       --server.port=${PORT:-8501} \
       --server.address=0.0.0.0 \
       --server.headless=true \
-      --server.runOnSave=false
+      --server.runOnSave=false \
+      --server.disconnectedSessionTTL=7200

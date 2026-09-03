@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -443,6 +444,121 @@ class OrderOfRecoveryTests(DownloadTests):
             self.database.get_book(book_id)["status"], "complete"
         )
 
+
+class InterruptedUploadTests(DownloadTests):
+    """A known short upload must not look like a finished e-book."""
+
+    def _mark_interrupted(
+        self,
+        book_id: str,
+        *,
+        expected: int = 4,
+        stored: int = 2,
+        age_seconds: float = 900.0,
+    ) -> None:
+        self.store.put(
+            objects.upload_marker_key(book_id, "stopped", "active"),
+            json.dumps(
+                {"expected": expected, "stored": stored, "failed": 0}
+            ).encode("utf-8"),
+            age_seconds=age_seconds,
+        )
+
+    def test_an_awaiting_book_asks_for_the_full_set_again(self) -> None:
+        session = ingest.open_upload(title="Interrupted")
+        for slot in range(2):
+            self.store.put(
+                objects.source_key(
+                    session.book_id, session.upload_batch, slot
+                ),
+                b"page",
+                age_seconds=600.0,
+            )
+        self._mark_interrupted(session.book_id)
+        app = AppTest.from_function(page_script, default_timeout=60)
+        app.session_state["cloud_open_book_id"] = session.book_id
+        app.run()
+        self.assertEqual(list(app.exception), [])
+        warnings = " ".join(item.value for item in app.warning)
+        self.assertIn("2 of 4 numbered file places", warnings)
+        self.assertIn("has not started reading", warnings)
+
+    def test_a_partial_terminal_book_hides_both_exports(self) -> None:
+        book_id = self.a_read_book()
+        book = self.database.get_book(book_id)
+        for slot in range(2):
+            self.store.put(
+                objects.source_key(
+                    book_id, str(book["upload_batch"]), slot
+                ),
+                b"page",
+                age_seconds=600.0,
+            )
+        self._mark_interrupted(book_id)
+        app = AppTest.from_function(page_script, default_timeout=60)
+        app.session_state["cloud_open_book_id"] = book_id
+        app.run()
+        self.assertEqual(list(app.exception), [])
+        errors = " ".join(item.value for item in app.error)
+        self.assertIn("partial book", errors)
+        self.assertNotIn(
+            "Prepare the book-ready files",
+            [button.label for button in app.button],
+        )
+
+    def test_a_partial_terminal_book_offers_to_be_finished_in_place(self) -> None:
+        """The owner's direction: continue from here, not start again."""
+        book_id = self.a_read_book()
+        book = self.database.get_book(book_id)
+        for slot in range(2):
+            self.store.put(
+                objects.source_key(book_id, str(book["upload_batch"]), slot),
+                b"page",
+                age_seconds=600.0,
+            )
+        self._mark_interrupted(book_id)
+        app = AppTest.from_function(page_script, default_timeout=60)
+        app.session_state["cloud_open_book_id"] = book_id
+        app.run()
+        self.assertEqual(list(app.exception), [])
+        labels = [button.label for button in app.button]
+        self.assertIn("Finish this upload", labels)
+        self.assertNotIn("Add more pages to this book", labels)
+        captions = " ".join(item.value for item in app.caption)
+        self.assertNotIn("Starting clean is necessary", captions)
+
+        app.button(key=f"cloud_finish_{book_id}").click().run()
+        self.assertEqual(list(app.exception), [])
+        payload = app.session_state["cloud_upload_payload"]
+        self.assertTrue(payload["fill"])
+        self.assertEqual(payload["expected"], 4)
+        self.assertEqual(sorted(payload["stored"]), [0, 1])
+        headings = " ".join(item.value for item in app.markdown)
+        self.assertIn("Finish this upload", headings)
+
+    def test_a_live_marker_cannot_make_a_partial_terminal_book_exportable(
+        self,
+    ) -> None:
+        book_id = self.a_read_book()
+        book = self.database.get_book(book_id)
+        for slot in range(2):
+            self.store.put(
+                objects.source_key(
+                    book_id, str(book["upload_batch"]), slot
+                ),
+                b"page",
+                age_seconds=1.0,
+            )
+        self._mark_interrupted(book_id, age_seconds=1.0)
+        app = AppTest.from_function(page_script, default_timeout=60)
+        app.session_state["cloud_open_book_id"] = book_id
+        app.run()
+        self.assertEqual(list(app.exception), [])
+        self.assertIn("partial book", " ".join(item.value for item in app.error))
+        self.assertNotIn(
+            "Prepare the book-ready files",
+            [button.label for button in app.button],
+        )
 
 class PartialExportTests(DownloadTests):
     """Whichever edition built is handed over, and the other says why."""

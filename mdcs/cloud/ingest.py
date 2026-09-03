@@ -248,7 +248,6 @@ class UploadActivity:
     def known(self) -> bool:
         return self.live or self.finished
 
-
 def upload_activity(
     book_id: str,
     *,
@@ -283,6 +282,30 @@ def upload_activity(
     if not seen:
         return UploadActivity()
 
+    # Keep the largest selection count any visit reported. A browser that
+    # disappears mid-upload is restarted with a new visit, and the person may
+    # accidentally choose only the files that did not arrive. Believing the
+    # smaller new count would make a 731-file book look complete at 681. The
+    # old visit is durable evidence of the original target, so it remains the
+    # target until all of those numbered slots exist (EL-109).
+    counts: dict[tuple[str, str], dict[str, int | None]] = {}
+    targets: list[int] = []
+    for visit, ages in seen.items():
+        for kind in ages:
+            measured = _marker_counts(
+                objects.upload_marker_key(book_id, visit, kind)
+            )
+            counts[(visit, kind)] = measured
+            if measured["expected"] is not None:
+                targets.append(int(measured["expected"]))
+    target = max(targets, default=None)
+
+    def measured(visit: str, kind: str) -> dict[str, int | None]:
+        answer = dict(counts[(visit, kind)])
+        if target is not None:
+            answer["expected"] = target
+        return answer
+
     live = [name for name, ages in seen.items() if _visit_is_live(ages, grace_seconds)]
     if live:
         # A live visit outranks every finished one, and it does so across
@@ -294,9 +317,7 @@ def upload_activity(
         return UploadActivity(
             live=True,
             seconds_since_seen=seen[visit]["active"],
-            **_marker_counts(
-                objects.upload_marker_key(book_id, visit, "active")
-            ),
+            **measured(visit, "active"),
         )
 
     finished = [name for name, ages in seen.items() if "done" in ages]
@@ -305,9 +326,7 @@ def upload_activity(
         return UploadActivity(
             finished=True,
             seconds_since_seen=seen[visit]["done"],
-            **_marker_counts(
-                objects.upload_marker_key(book_id, visit, "done")
-            ),
+            **measured(visit, "done"),
         )
 
     # Every marker is a heartbeat that stopped without ever saying it had
@@ -316,7 +335,7 @@ def upload_activity(
     visit = min(seen, key=lambda name: seen[name]["active"])
     return UploadActivity(
         seconds_since_seen=seen[visit]["active"],
-        **_marker_counts(objects.upload_marker_key(book_id, visit, "active")),
+        **measured(visit, "active"),
     )
 
 
@@ -480,8 +499,20 @@ def open_upload_destinations(
     *,
     slot_count: int = DEFAULT_UPLOAD_SLOTS,
     continuing: bool = False,
+    fill: bool = False,
 ) -> dict[str, Any]:
     """Mint a fresh pool of destinations for a book that already exists.
+
+    ``fill`` is for *finishing* an upload that stopped part-way. The person
+    chooses the whole set again, first file to last, and the panel puts
+    each file at its position in that sorted set — the same arithmetic the
+    first visit used, so the same file gets the same place. The payload
+    therefore carries what is already there (``stored``: slot to size), so
+    those places are skipped rather than sent twice and a set that is not
+    the original one is caught by its sizes; and the size of the original
+    selection (``expected``, from the upload markers), so a partial
+    re-selection is caught by its count. Slots start at zero, and the pool
+    is at least as large as that selection.
 
     A browser that was restarted, or a second person opening the same book,
     needs URLs of their own: a pre-signed URL expires, and the ones minted
@@ -495,6 +526,20 @@ def open_upload_destinations(
     of them. It costs one listing, which is why it is not the default for
     the ordinary case of a browser that reloaded before sending anything.
     """
+    if fill:
+        found = discover_uploads(book_id, upload_batch)
+        stored = {
+            objects.slot_of(item.key): int(item.size)
+            for item in found
+            if objects.slot_of(item.key) >= 0
+        }
+        expected = upload_activity(book_id).expected
+        pool = max(int(slot_count), int(expected or 0), max(stored, default=-1) + 1)
+        payload = _mint_session(book_id, upload_batch, pool, first_slot=0).as_payload()
+        payload["fill"] = True
+        payload["stored"] = stored
+        payload["expected"] = expected
+        return payload
     return _mint_session(
         book_id,
         upload_batch,
@@ -572,7 +617,6 @@ def inspect_uploads(
         # first inspection from sitting in the bucket for ever, which is how
         # 82 stored photographs became a 45-page book (EL-097).
         planned = db.planned_source_keys(book_id)
-        page_number = max(planned.values(), default=0)
         already = len(planned)
 
         stubs: list[db.PageStub] = []
@@ -587,7 +631,30 @@ def inspect_uploads(
         outstanding = [item for item in found if item.key not in planned]
         counted = _count_pages(outstanding, root)
 
-        for item in outstanding:
+        # Numbering walks *every* stored file in slot order — the ones that
+        # already have pages and the ones counted just now alike — so a file
+        # that arrived late lands where its slot says and not at the end of
+        # the book. A page that already exists keeps its reading and merely
+        # moves if the walk puts it elsewhere; those are `moves`, applied
+        # before the new stubs are written so no two rows ever claim one
+        # number. This is what lets an upload that stopped at 49 of 731 be
+        # finished in place: the missing photographs take their own places
+        # and the pages read already shift to make room.
+        positions: dict[str, list[dict[str, Any]]] = {}
+        for row in db.page_positions(book_id):
+            positions.setdefault(row["source_key"], []).append(row)
+        page_number = 0
+        moves: list[tuple[int, int]] = []
+        for item in found:
+            if item.key in planned:
+                for row in sorted(
+                    positions.get(item.key, []),
+                    key=lambda row: (row["source_index"], row["page_number"]),
+                ):
+                    page_number += 1
+                    if row["page_number"] != page_number:
+                        moves.append((row["page_number"], page_number))
+                continue
             outcome = counted.get(item.key)
             if isinstance(outcome, str):
                 # One unreadable file must not cost the rest of the book.
@@ -620,6 +687,29 @@ def inspect_uploads(
                 "None of the uploaded files could be read as pages. "
                 + (" ".join(skipped[:3]) if skipped else "")
             )
+
+        if moves and db.book_progress(book_id).running:
+            # A worker holds its page by number, and a page moved from under
+            # it would take another page's reading. Nothing in the pipeline
+            # inspects a book while it is being read, so this is a guard and
+            # not a path: leave every existing page where it is and number
+            # the new ones after the highest, as before.
+            highest = max(planned.values(), default=0)
+            moves = []
+            renumbered: list[db.PageStub] = []
+            for stub in stubs:
+                highest += 1
+                renumbered.append(
+                    db.PageStub(
+                        page_number=highest,
+                        source_key=stub.source_key,
+                        source_index=stub.source_index,
+                        source_name=stub.source_name,
+                    )
+                )
+            stubs = renumbered
+            page_number = highest
+        db.renumber_pages(book_id, moves)
 
         written = 0
         for start in range(0, len(stubs), STUB_WRITE_CHUNK):
@@ -856,6 +946,33 @@ def uploads_have_settled(
     return newest >= settle_seconds
 
 
+def upload_selection_complete(
+    found: Sequence[objects.StoredObject], expected: int | None
+) -> bool:
+    """Whether every numbered place in a browser selection reached storage.
+
+    Counts alone are insufficient. A 731-file selection with three failed
+    PUTs and three later files still has 728 objects, but the holes are pages
+    in the middle of the book. Initial uploads always start at slot zero, so
+    the complete witness is the uninterrupted range ``0..expected-1``.
+
+    ``expected=None`` is a markerless upload made by the older panel. There
+    is no promised target to enforce for it, so the settle timer remains its
+    only witness.
+    """
+    if expected is None:
+        return True
+    target = max(0, int(expected))
+    if target == 0:
+        return True
+    slots = {
+        objects.slot_of(item.key)
+        for item in found
+        if objects.slot_of(item.key) >= 0 and item.size > 0
+    }
+    return all(slot in slots for slot in range(target))
+
+
 def advance_book(book_id: str) -> str:
     """Move a book to its next stage if it is ready for one.
 
@@ -903,7 +1020,22 @@ def advance_book(book_id: str) -> str:
                 )
                 return "abandoned"
             return "waiting-for-upload"
-        if not uploads_have_settled(found, activity=activity):
+        # A stale heartbeat is proof that the browser stopped, not proof that
+        # its selection was complete. The second real long-book attempt made
+        # this distinction concrete: it announced 731 files, went quiet for
+        # twelve minutes, and the 180-second fallback bound the 49 numbered
+        # slots then present into another partial book. If a target is known,
+        # every target slot must exist; otherwise the book stays resumable and
+        # no partial edition is presented as finished (EL-109).
+        selection_complete = upload_selection_complete(found, activity.expected)
+        if not selection_complete:
+            return "upload-interrupted"
+        # When the browser told us the selection size, complete numbered-slot
+        # coverage is stronger evidence than either a delayed final marker or
+        # a silence timer. Markerless legacy uploads still need the timer.
+        if activity.expected is None and not uploads_have_settled(
+            found, activity=activity
+        ):
             return "upload-in-progress"
         # Claim, do not merely announce. Two pollers reaching this line
         # together used to both write the status and both spawn the task.
@@ -1099,5 +1231,6 @@ __all__ = [
     "UPLOAD_HEARTBEAT_GRACE_SECONDS",
     "UPLOAD_HEARTBEAT_SECONDS",
     "uploads_have_settled",
+    "upload_selection_complete",
     "next_free_slot",
 ]

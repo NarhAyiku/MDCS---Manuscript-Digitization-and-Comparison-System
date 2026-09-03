@@ -5,6 +5,11 @@ maxUploadSize = 400
 # Rerun automatically when source files change, so the "File change.
 # Rerun / Always rerun" prompt never appears in the top-right corner.
 runOnSave = true
+# A session outlives its websocket for this long, so a browser whose
+# connection drops mid-upload reconnects to the same session — still signed
+# in, the upload panel still holding its files — rather than to a fresh one.
+# The default is 120 seconds; the Dockerfile passes the same value.
+disconnectedSessionTTL = 7200
 
 [browser]
 gatherUsageStats = false

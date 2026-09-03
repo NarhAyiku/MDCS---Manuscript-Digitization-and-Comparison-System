@@ -40,6 +40,10 @@ from mdcs.vlm import PAGE_LANGUAGE_LABELS, PAGE_LANGUAGES, vlm_diagnostics
 #: book's pages, and this page is behind the sign-in gate for that reason.
 _OPEN_BOOK = "cloud_open_book_id"
 _UPLOAD_PAYLOAD = "cloud_upload_payload"
+#: Set while a person is finishing an upload that stopped part-way: the
+#: whole set chosen again, the stored places skipped, the missing ones
+#: filled in, and the book numbered by file order once it is whole.
+_FILLING = "cloud_filling_{}"
 #: Set while this browser is adding files to a book that already has pages.
 #: Formatted with the book id, because two books open in two tabs must not
 #: share the answer.
@@ -245,22 +249,79 @@ def _render_new_book(diagnostics: dict) -> None:
     st.rerun()
 
 
-def _render_upload_step(book: dict, *, continuing: bool = False) -> None:
+def _interrupted_upload(
+    book: dict, *, include_live: bool = False
+) -> tuple[ingest.UploadActivity, int] | None:
+    """A known browser selection whose numbered slots are not all stored.
+
+    A stale heartbeat by itself is not an error — the tab may have slept —
+    but it still carries the number of files the person selected. That
+    durable target is what prevents a partial book from being called finished
+    after a long browser pause (EL-109).
+    """
+    try:
+        activity = ingest.upload_activity(str(book["id"]))
+        if activity.expected is None or (activity.live and not include_live):
+            return None
+        found = ingest.discover_uploads(
+            str(book["id"]), str(book.get("upload_batch") or "")
+        )
+    except Exception:
+        return None
+    if ingest.upload_selection_complete(found, activity.expected):
+        return None
+    return activity, len(found)
+
+
+def _render_upload_step(
+    book: dict, *, continuing: bool = False, filling: bool = False
+) -> None:
+    # An upload that stopped part-way is finished the same way whether the
+    # book was still waiting for it or had already been planned from what
+    # arrived: the whole set chosen again, the stored places skipped.
+    interrupted = None if (continuing or filling) else _interrupted_upload(book)
+    fill = filling or interrupted is not None
     payload = st.session_state.get(_UPLOAD_PAYLOAD)
-    if not payload or payload.get("book_id") != str(book["id"]):
-        # The destinations were minted for a different book, or this browser
-        # has been restarted since. Fresh ones cost nothing: signing is local
-        # arithmetic, and the previous set stays valid until it expires.
+    if (
+        not payload
+        or payload.get("book_id") != str(book["id"])
+        or bool(payload.get("fill")) != fill
+    ):
+        # The destinations were minted for a different book or a different
+        # purpose, or this browser has been restarted since. Fresh ones cost
+        # nothing: signing is local arithmetic, and the previous set stays
+        # valid until it expires.
         try:
             payload = ingest.open_upload_destinations(
                 str(book["id"]),
                 str(book.get("upload_batch") or ""),
                 continuing=continuing,
+                fill=fill,
             )
         except Exception as exc:
             st.error(f"Upload links could not be made: {exc}")
             return
         st.session_state[_UPLOAD_PAYLOAD] = payload
+    if filling:
+        stored = len(payload.get("stored") or {})
+        expected = int(payload.get("expected") or 0)
+        st.markdown("### Finish this upload")
+        uploader.render_uploader(
+            payload,
+            headline="Choose the whole set again, first file to last",
+            subline=(
+                f"{stored:,} of {expected:,} are already in storage and are "
+                "not sent again; the missing ones go to their own places. "
+                "Once everything is there the book is numbered by the order "
+                "of the file names, and nothing already read is read again."
+            ),
+        )
+        st.caption(
+            "The panel checks that this is the same set: the same number of "
+            "files, and the same file at every place already stored. A "
+            "different set is refused rather than mixed in."
+        )
+        return
     if continuing:
         st.markdown("### Add more pages to this book")
         uploader.render_uploader(
@@ -279,7 +340,26 @@ def _render_upload_step(book: dict, *, continuing: bool = False) -> None:
         )
         return
     st.markdown("### 2 · Send the files")
-    uploader.render_uploader(payload)
+    if interrupted is not None:
+        activity, arrived = interrupted
+        expected = int(activity.expected or 0)
+        st.warning(
+            f"The earlier upload stopped with {arrived:,} of {expected:,} "
+            "numbered file places stored. This book has not started reading "
+            "and nothing partial will be presented as finished.",
+            icon="⏸️",
+        )
+        uploader.render_uploader(
+            payload,
+            headline="Choose the whole set again, first file to last",
+            subline=(
+                f"Choose the full original set of {expected:,} files again — "
+                f"not only the remainder. The {arrived:,} already stored are "
+                "not sent twice; the missing places are filled in."
+            ),
+        )
+    else:
+        uploader.render_uploader(payload)
     st.caption(
         "Leave this panel on screen until it says every file is stored — "
         "the files are sent from this tab, so closing it stops the ones "
@@ -343,6 +423,46 @@ def _render_missing_pages_notice(book: dict) -> bool:
             st.session_state.pop(_PREPARED_BOOK, None)
             st.rerun()
     return True
+
+
+def _render_incomplete_finished_book(
+    book: dict,
+) -> tuple[ingest.UploadActivity, int] | None:
+    """Block a legacy partial book from presenting itself as book-ready."""
+    interrupted = _interrupted_upload(book, include_live=True)
+    if interrupted is None:
+        return None
+    activity, arrived = interrupted
+    expected = int(activity.expected or 0)
+    st.error(
+        f"This upload stopped after {arrived:,} of {expected:,} numbered file "
+        "places reached storage. The pages shown below are only a partial "
+        "book, so Word and PDF downloads are hidden.",
+        icon="📕",
+    )
+    if st.session_state.get(_FILLING.format(book["id"])):
+        return interrupted
+    # Finishing in place, not starting over: the pages already read keep
+    # their readings and move to make room, so nothing is paid for twice.
+    if st.button(
+        "Finish this upload",
+        key=f"cloud_finish_{book['id']}",
+        help=(
+            "Choose the same set of files again, first to last. What is "
+            "already in storage is not sent again; what is missing goes to "
+            "its own place; the book is numbered by file order once it is "
+            "whole."
+        ),
+    ):
+        st.session_state[_FILLING.format(book["id"])] = True
+        st.session_state.pop(_UPLOAD_PAYLOAD, None)
+        st.rerun()
+    st.caption(
+        "Or delete this book and start again with the full set. Finishing "
+        "keeps the pages already read; starting again reads them a second "
+        "time."
+    )
+    return interrupted
 
 
 def _render_download(book: dict) -> None:
@@ -536,10 +656,17 @@ def render(store=None) -> None:
             st.session_state.pop(_OPEN_BOOK, None)
             st.session_state.pop(_PREPARED_BOOK, None)
             st.session_state.pop(_ADDING_TO.format(book["id"]), None)
+            st.session_state.pop(_FILLING.format(book["id"]), None)
             st.rerun()
 
     status = str(book.get("status") or "")
     adding = bool(st.session_state.get(_ADDING_TO.format(book["id"])))
+    filling = bool(st.session_state.get(_FILLING.format(book["id"])))
+    if filling and status not in {"failed", "complete"}:
+        # The missing files arrived and the book is being planned or read
+        # again; the fill panel has done its work.
+        st.session_state.pop(_FILLING.format(book["id"]), None)
+        filling = False
 
     # The uploader is drawn first and always in the same place, whatever the
     # book's state. That is not a layout preference: this panel is an iframe
@@ -552,13 +679,21 @@ def render(store=None) -> None:
     elif adding:
         _render_upload_step(book, continuing=True)
         st.divider()
+    elif filling:
+        _render_upload_step(book, filling=True)
+        st.divider()
 
     # Once a book is terminal, put the action the person came for above the
     # page-by-page inspection strip. On a long book the download should not
     # be hidden below the viewer after progress reaches 100%.
+    incomplete = None
     if status in {"failed", "complete"}:
-        _render_missing_pages_notice(book)
-        if not adding and st.button(
+        incomplete = (
+            None if adding else _render_incomplete_finished_book(book)
+        )
+        if incomplete is None:
+            _render_missing_pages_notice(book)
+        if incomplete is None and not adding and st.button(
             "Add more pages to this book",
             key=f"cloud_add_more_{book['id']}",
             help=(
@@ -576,18 +711,20 @@ def render(store=None) -> None:
             st.session_state[_ADDING_TO.format(book["id"])] = True
             st.session_state.pop(_UPLOAD_PAYLOAD, None)
             st.rerun()
-        _render_download(book)
+        if incomplete is None:
+            _render_download(book)
         st.divider()
 
     # A correction changes the book the download would be built from, so a
     # prepared edition is forgotten the moment one is saved or set aside.
     progress_view.render_book_dashboard(
         str(book["id"]),
-        keep_live=adding,
+        advance=incomplete is None,
+        keep_live=adding or filling,
         on_page_changed=lambda: st.session_state.pop(_PREPARED_BOOK, None),
     )
 
-    if str(book.get("status")) in {"failed", "complete"}:
+    if incomplete is None and str(book.get("status")) in {"failed", "complete"}:
         st.divider()
         if st.button(
             "Try the pages that could not be read again",

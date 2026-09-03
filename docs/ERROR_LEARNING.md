@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-09-02 (Africa/Accra)**
+Last reviewed: **2026-09-03 (Africa/Accra)**
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -3084,3 +3084,215 @@ close-up-check failure.
   renamed fonts (`tests/test_complete_book.py`, 30 tests). A test that
   forces the second candidate — a first candidate that exists but lacks
   `ɛ` — would need a font file with that gap and has not been written.
+
+## EL-110 — A transfer that stops moving never fails, and an outage spends the retry budget in seconds
+
+- **Date:** 2026-09-03
+- **Status:** Resolved in code; production deployment pending at the time of
+  this entry
+- **Area:** Browser upload panel (`mdcs/cloud/uploader.py`)
+- **Observation:** The owner's second attempt at the 731-photograph book
+  (2026-09-02, book created 22:43:12 GMT) stopped in its tracks. The panel's
+  screenshot at 22:48:59 shows four files "sending" at 100%, 95%, 13% and
+  83% and "49 of 731 sent to storage"; nothing moved for twelve minutes.
+  Two faults in the panel made that stall total. First, a file's request had
+  no stall detection: a PUT on a connection that has died does not fail, it
+  waits for as long as the browser cares to wait, which is minutes — and on
+  a slow line the panel runs four workers, so four hung requests were the
+  whole upload. Second, when a request did fail, the three retries backed
+  off for half a second, one second and two seconds and were spent inside
+  the outage; the marker the panel last managed to write says `failed: 2`.
+  The heartbeat writes had no timeout either, so one fired every ten seconds
+  onto a dead connection and queued up behind the last.
+- **Evidence:** The `.active` marker for visit 05f02266abcb (expected 731,
+  stored 50, failed 2, at 23:01:52 GMT). Source object timestamps: slots
+  0000–0049 landed between 22:44:04 and 22:48:10 (0048 never did), then a
+  740-second gap, then 0053 at 23:00:31, 0054 at 23:01:02 and 0051 at
+  23:02:15 — the in-flight requests completing when the line returned — and
+  nothing after. The browser console shows `net::ERR_TIMED_OUT` on the
+  `.active` PUT and on Render's health endpoint at the same time, so the
+  outage was the owner's link, not either service: Render's logs show the
+  same instance (`-4dgkl`) serving since 21:04 with no restart and no 5xx in
+  its request log for the evening. Counts and timestamps only; no page
+  content was read.
+- **Correction / lesson:** Each transfer now carries a watchdog: a request
+  that has delivered no progress event for `_STALL_SECONDS` (60) is
+  abandoned and sent again, because a live transfer delivers one every few
+  hundred milliseconds at any line speed. A failure with no status is now
+  asked which kind it is — the panel writes a heartbeat as a probe, the
+  smallest request there is to the same host — and if the probe fails too,
+  every worker shares one wait for the line to return (polling every 15 s
+  for up to 30 minutes) and *no retry is spent*; only a refusal on a live
+  line counts against the three attempts. Marker writes have a 20-second
+  timeout and never overlap, and the finishing mark is carried across an
+  outage the same way, since it is what lets the server start reading. The
+  lesson: a retry budget is for requests the service refused; an outage is
+  not a series of refusals, and treating it as one turns every minute
+  without a connection into files a person has to find and choose again.
+- **Prevention / next check:** `tests/test_cloud_uploader.py::PanelRunTests`
+  runs the shipped script in node against a request that hangs (every file
+  is abandoned once and stored on the second attempt) and against a line
+  that is down for the first part of the run (every file stored, none
+  reported failed, a heartbeat landing before the first file does). The
+  constants are pinned in `PanelConstantTests`. Not yet exercised in a real
+  browser against R2 through a real outage — the next upload on a weak line
+  is the verification, and the row text "connection lost · waiting for it
+  to return" is what to look for.
+
+## EL-111 — A two-minute session lifetime turns a dropped connection into a lost upload
+
+- **Date:** 2026-09-03
+- **Status:** Mitigated in code; the reconnect behaviour of the panel is
+  not yet observed in a browser
+- **Area:** Deployment configuration (`Dockerfile`, `.streamlit/config.toml`)
+- **Observation:** When the owner's link returned at about 23:00 GMT, the
+  three requests still in flight landed and then the upload stopped for
+  good, with 682 files never sent. The tab had lost its websocket for
+  twelve minutes. Streamlit keeps a disconnected session for
+  `server.disconnectedSessionTTL` seconds — 120 by default — and discards
+  it after that, so the browser's reconnect (which presents its previous
+  session id) was answered with a fresh session: signed out, on the landing
+  page, with the upload panel — an iframe holding the chosen files in
+  memory — unmounted and its queue gone. Everything EL-097 did to keep the
+  panel mounted across *reruns* was defeated by a *reconnect*.
+- **Evidence:** The console: nineteen "Cannot send rerun backMessage when
+  disconnected from server", then "Streamlit server is not responding. Are
+  you connected to the internet?". Render logs: no restart, no deploy, no
+  5xx between 21:04 and 23:30 GMT. Streamlit 1.60's
+  `web/server/starlette/starlette_websocket.py` parses
+  `existing_session_id` from the websocket subprotocols and passes it to
+  `Runtime.connect_session`, which reuses the session only while
+  `MemorySessionStorage` still holds it (TTL from
+  `server.disconnectedSessionTTL`).
+- **Correction / lesson:** `--server.disconnectedSessionTTL=7200` in the
+  image's start command and `disconnectedSessionTTL = 7200` in the local
+  config, so a session outlives its websocket by two hours — an upload's
+  worth of outages. The service runs one instance, so no session stickiness
+  is needed for the reconnect to reach the same process. The lesson is that
+  "the panel stays mounted" is a promise about the frontend's element tree,
+  which only survives if the *session* survives; a deployment setting most
+  people never see decided whether an hour of uploading could be lost to a
+  two-minute dropout.
+- **Prevention / next check:** What has not been observed: whether the
+  reconnected session redraws the panel with the same `srcdoc` (the payload
+  is held in `st.session_state`, so it should) and whether the browser then
+  keeps the iframe's DOM node and its file list. Watch for it on the next
+  real upload: pull the network for three minutes, restore it, and the panel
+  should carry on from where it was without a sign-in. If the iframe is
+  remounted instead, the remaining design is an uploader that opens in its
+  own window and has no websocket to lose.
+
+## EL-112 — A fallback that succeeds erases why the first reader failed, and a dead leg in the chain is invisible
+
+- **Date:** 2026-09-03
+- **Status:** Open — understood; the recording fix is not yet made
+- **Area:** Page reading / provider fallback
+  (`mdcs/vlm.py::process_manuscript_vlm`, `mdcs/cloud/tasks.py`)
+- **Observation:** In the owner's sourcebook (`c855c530…`, 52 pages) pages 6
+  and 48 — files `0005` and `0047` — show "Read by gemini ·
+  gemini-3.7-flash" in the viewer, while the other 50, including the three
+  read at 05:30 GMT today, show `openai / gpt-5.6-terra`. The owner asked
+  why the reader had switched when the OpenAI account is well funded.
+- **Evidence:** Postgres: both pages `attempts=1`, `error` null, read
+  22:53:28→22:54:42 and 22:53:56→22:54:49 GMT on 2026-09-02, inside the
+  49-page fan-out. A one-word, non-manuscript probe of the OpenAI account at
+  05:33 GMT answered 200 with 5,000 requests/min and 2,000,000 tokens/min of
+  headroom, so neither credit nor a rate limit was the cause — 49 requests in
+  thirty seconds is one percent of the request limit, and an empty balance
+  would have failed every page, not two. The worker's Modal log holds no line
+  about any page read (the worker prints nothing) — only container
+  preemptions at 12:04, 16:51, 20:09 and 20:45 GMT, all before this book was
+  read. The worker secret carries `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and
+  `GEMINI_API_KEY` and no `MDCS_VLM_FALLBACK_PROVIDERS`, so the chain on the
+  worker is openai → claude → gemini. A one-word request to Claude with the
+  worker's own key answers 400 "Your credit balance is too low to access the
+  Anthropic API"; the same request to Gemini answers 200. (Both probes were
+  made from inside Modal with the deployed secret; no value was printed.)
+- **Cause:** Two things, one designed and one not. (1)
+  `process_manuscript_vlm` catches the primary's `VLMError`, tries each
+  fallback in turn and, when one succeeds, returns *its* document; the first
+  error is neither logged nor stored, and `tasks.py` writes `error` only when
+  every provider fails. So a page that fell back looks exactly like a page
+  that did not, except for the provider name. (2) The Claude leg has been
+  dead since its balance emptied (2026-07-31, see the provider memory), and
+  `_provider_is_configured` only checks that a key exists, so every fallback
+  first pays a failed Claude call and then lands on Gemini. This is the
+  second live book to show that shape — EL-095's page 12 went to Gemini the
+  same way.
+- **What is known about OpenAI's failure on those two pages:** only its
+  shape. Not a timeout (300 s allowed; each page, Gemini included, finished
+  in 74 s and 53 s), not quota, not a rate limit. What remains is a momentary
+  server or connection error after the SDK's own two retries, an answer
+  OpenAI marked incomplete, a refusal, or a layout that failed validation.
+  Which one is unrecoverable now.
+- **Lesson:** A fallback that succeeds is still a failure of the primary, and
+  the reason is the most useful thing about it — record it. And "configured"
+  is not "working": a key with no credit turns a fallback leg into a
+  guaranteed extra failure, paid on every page that needs one.
+- **Prevention / next check:** Carry the primary's failure reason into the
+  page row (a `fallback_reason` column, or the document's metadata) and
+  print one line per fallback in the worker so the Modal log shows it; show
+  it in the viewer beside "Read by". Either fund the Anthropic account or set
+  `MDCS_VLM_FALLBACK_PROVIDERS=gemini` in `mdcs-secrets` so a page that needs
+  a fallback does not pay a dead call first. Pages 6 and 48 read correctly on
+  Gemini (page 6: 346 words, no gaps); they can be re-read on OpenAI later if
+  the owner wants EL-095's structural parity.
+
+## EL-113 — A book numbered before its upload finished cannot be finished by appending
+
+- **Date:** 2026-09-03
+- **Status:** Resolved in code; production deployment pending (Render *and*
+  `modal deploy`, since inspection and page reading run in the worker)
+- **Area:** Cloud ingestion / page numbering / finishing an interrupted upload
+- **Observation:** The owner's direction after the 731-file upload stopped
+  at 49 pages was to continue from there, not start again: choose the whole
+  set once more, have the app say which files are already in storage and
+  leave those alone, send only what is missing, and end with one full book
+  and no duplicated pages. Two things in the pipeline stood in the way.
+  Inspection numbered late arrivals *after* the pages a book already had —
+  by 05:30 GMT the three strays (slots 51, 53, 54) had been bound as pages
+  50–52 behind slot 49, and photograph 48, still on a dead connection when
+  the book was planned, would have gone after them; the S-028 window's
+  page therefore advised deleting the book, which throws away readings
+  already paid for. And the upload panel had no notion of "already there":
+  re-choosing the set would have sent all 731 again, the stored ones
+  included, and only within one panel lifetime did a failed file remember
+  its slot.
+- **Evidence:** `inspect_uploads` began numbering at
+  `max(planned.values())`; the page's caption read "Starting clean is
+  necessary because this partial attempt was already numbered before the
+  missing places were known." The owner's book at 05:44 GMT: pages 1–49
+  hold slots 0–47 and 49, pages 50–52 hold slots 51, 53 and 54; slots 48,
+  50 and 52 never landed.
+- **Correction / lesson:** Numbering now walks every stored file in slot
+  order, existing pages and new ones alike. An existing page keeps its
+  reading, its correction and its picture and simply moves if the walk puts
+  it elsewhere (`db.renumber_pages`, two phases in one transaction so no two
+  rows ever claim one number; guarded so nothing moves while a worker holds
+  a page by number). Because a page's number is no longer for ever, a page
+  image's key carries a token of its own, so a later reading under a moved
+  page's old number cannot write over its picture. The panel gained a fill
+  mode: the payload names the stored places and their sizes and the size of
+  the original selection; the panel puts each file at its position in the
+  sorted set (the same arithmetic as the first visit), skips the places
+  already stored and says so on screen, and refuses a set that does not
+  match — by count, so choosing only the remainder cannot land on the
+  opening pages, and by size, so a different set cannot be mixed in. A
+  partial finished book offers **Finish this upload** instead of deletion.
+  The lesson: an interrupted upload is resumed by *identity* — the same
+  file goes to the same place — and a page number is a derived position,
+  not an identity; anything that treated it as one (a picture keyed by it,
+  an append-only plan) had to change once a plan can be completed later.
+- **Prevention / next check:** `tests/test_cloud_ingest.py::LateArrivalTests`
+  (a lower slot arriving late takes its place and moves the read page after
+  it, reading and picture intact; nothing moves from under a worker; the
+  fill payload names what is stored), `tests/test_cloud_db.py::RenumberingTests`
+  (park-then-place in one committed connection),
+  `tests/test_cloud_uploader.py::PanelRunTests` (only the missing places are
+  sent; the remainder alone is refused; a size mismatch is refused; a set
+  that is all there only tells the server),
+  `tests/test_cloud_pipeline_page.py` (a partial finished book offers
+  Finish, and the fill payload is minted on the press). First real use is
+  the owner's book: after the fill, expect photograph 48 at page 49, the
+  old page 49 at 50 with its text unchanged, and the three strays at 52,
+  54 and 55.

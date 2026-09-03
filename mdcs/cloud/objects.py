@@ -254,12 +254,20 @@ def source_key(book_id: str, batch: str, slot: int, name: str = "") -> str:
     )
 
 
-def page_image_key(book_id: str, page_number: int) -> str:
-    """Where a worker puts the rendered image of one page."""
-    return (
-        f"books/{safe_segment(book_id, fallback='book')}"
-        f"/pages/{int(page_number):05d}.png"
-    )
+def page_image_key(book_id: str, page_number: int, *, token: str = "") -> str:
+    """Where a worker puts the rendered image of one page.
+
+    ``token`` makes the key unique to one reading. A page's number is not
+    for ever: a photograph that arrives late with a lower slot moves the
+    pages after it, and a moved page keeps pointing at the image it has.
+    Were the key only the number, the next page to be read under that
+    number would write its image over the moved page's, and the viewer
+    would show one page's picture beside another's words.
+    """
+    stem = f"{int(page_number):05d}"
+    if token:
+        stem += "-" + safe_segment(token, fallback="r")
+    return f"books/{safe_segment(book_id, fallback='book')}/pages/{stem}.png"
 
 
 def book_prefix(book_id: str) -> str:

@@ -679,6 +679,68 @@ def planned_source_keys(book_id: str) -> dict[str, int]:
     }
 
 
+def page_positions(book_id: str) -> list[dict[str, Any]]:
+    """Every page's number and source, without its reading, in page order.
+
+    What re-planning needs and nothing more: on a seven-hundred-page book
+    the rows carry the readings, and numbering must not have to load them.
+    """
+    rows = _execute(
+        """
+        select page_number, source_key, source_index
+          from mdcs_pages
+         where book_id = %s
+         order by page_number
+        """,
+        (book_id,),
+        fetch="all",
+    ) or []
+    return [
+        {
+            "page_number": int(row["page_number"]),
+            "source_key": str(row["source_key"]),
+            "source_index": int(row["source_index"] or 0),
+        }
+        for row in rows
+    ]
+
+
+def renumber_pages(book_id: str, moves: Sequence[tuple[int, int]]) -> int:
+    """Move pages to new numbers — readings, corrections and all — at once.
+
+    A file that arrives late with a *lower* slot than pages already planned
+    belongs before them, and the only way to put it there is to move them.
+    Two phases inside one transaction, because ``(book_id, page_number)``
+    is the primary key and a page cannot take a number another page still
+    holds: every moving page is first parked at its own number negated,
+    then each is set to its new number. Nothing about the page changes but
+    the number, and a worker's result written by number in the meantime is
+    exactly what the caller must rule out before calling this.
+    """
+    pairs = [(int(old), int(new)) for old, new in moves if int(old) != int(new)]
+    if not pairs:
+        return 0
+    with connection() as handle:
+        with handle.cursor() as cursor:
+            cursor.executemany(
+                """
+                update mdcs_pages
+                   set page_number = -page_number
+                 where book_id = %s and page_number = %s
+                """,
+                [(book_id, old) for old, _ in pairs],
+            )
+            cursor.executemany(
+                """
+                update mdcs_pages
+                   set page_number = %s, updated_at = now()
+                 where book_id = %s and page_number = %s
+                """,
+                [(new, book_id, -old) for old, new in pairs],
+            )
+    return len(pairs)
+
+
 def pending_page_jobs(book_id: str) -> list[dict[str, Any]]:
     """The pages still to be read, in page order.
 

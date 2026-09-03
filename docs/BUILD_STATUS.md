@@ -1,6 +1,6 @@
 # MDCS Build Status and Context Handoff
 
-Last verified: **2026-09-02 (Africa/Accra)**
+Last verified: **2026-09-03 (Africa/Accra)**
 
 Current state: **authenticated Render web app with live R2, Postgres and Modal workers; not production-ready**
 
@@ -33,6 +33,8 @@ scales before entrusting it with a 700-page book.
 | 10 | Give the pipeline a clock, and make every transition a claim | **Done and live 2026-09-02** — `59a4ee3` on Render plus `modal deploy`, with `e04c044` for EL-099; proven unattended twice — scheduled sweep, inspection chained into reading, conditional status claims, stalled-fan-out recovery, parallel and batched inspection, a slot cursor that outlives one send, upload liveness that a stale `done` cannot override. 907 tests green. EL-099 to EL-104 | assistant |
 | 11 | Make the handoff survive the window that writes it | **Done in code 2026-09-02, uncommitted** — the session log was automated in one direction only: a `SessionStart` hook read it, nothing wrote it. Now `append` locks and re-reads so two windows cannot overwrite each other's entry, a `SessionEnd` hook writes a machine entry when the repository moved and nothing described it, `sweep` reconstructs what nobody logged, and the brief names files another window is holding. 929 tests green. EL-105 | assistant |
 | 12 | Let a person delete a cloud book, and correct what the reader wrote | **Done and live 2026-09-02** — `9997a68` (this work) and `009d42b` (the S-020 log tooling, committed as theirs) pushed at 21:03 GMT; Render deploy `dep-dac8u361egvs738jtsm0` live at 21:04:09 GMT, health 200, `/?app=ebook` 200. Neither feature has yet been used on a real book through the live page — owner direction: books in the pipeline list must be deletable at will, and the text read from each page must be editable so unclear words can be fixed, or left and downloaded as they are. Deletion is a two-step popover on the list and on the open book, owner-checked in Python, removing the bucket directory first and the rows second so a refusing bucket leaves a visible book rather than orphaned photographs. Corrections are saved beside the reading in three new `mdcs_pages` columns, edited block by block in the viewer once a book is finished, counted into the review warning, and served to the Word/PDF export; an uncorrected page still exports its gaps as `[...]`. The columns are added by the app on first draw (`ensure_correction_columns`), so no manual schema step is required. Then, at the owner's 'format the books well': the finished PDF gained one contents entry per chapter (a 'CHAPTER I' label and its title line merged, dot leaders, links), the chapter *title* in recto running heads, a real footnote rule, widow/orphan control, a folio note that shrinks or wraps instead of running off the page, per-candidate font names, and an unread-page placeholder worded for both readers. 1,024 tests green. EL-106, EL-107, EL-108 | assistant |
+| 13 | Make the upload panel survive a stall, an outage and a dropped websocket | **Done in code 2026-09-03, uncommitted** — the owner's second 731-file attempt (22:43 GMT, 2026-09-02) stalled for twelve minutes on four hung transfers, the server planned the 49 files present, and the tab's reconnect came back to a fresh session with 682 files gone. Three faults, three fixes: a 60-second no-progress watchdog abandons and resends a hung transfer; a failure with no status is probed with a heartbeat and, if the line is down, every worker shares one wait of up to 30 minutes that spends no retry; `server.disconnectedSessionTTL=7200` in the image and the local config so the session, the sign-in and the panel outlive a dropout. The server side — never binding a book until every numbered slot of the announced selection exists, hiding the exports of a partial book, a failed file keeping its slot — is the S-028 Codex window's concurrent work in the same tree. EL-110, EL-111; the server rule is EL-109 | assistant |
+| 14 | Finish an interrupted upload in place, without duplicates and in order | **Done in code 2026-09-03, uncommitted; needs Render and `modal deploy`** — owner direction: continue the sourcebook rather than delete it. The panel gained a fill mode (choose the whole set again; the places already stored are skipped and counted on screen; only the missing files go, each to its own place; a wrong set is refused by count and by size). Inspection now numbers pages by slot order and moves existing pages — readings, corrections and pictures intact — when a lower slot arrives late (`db.renumber_pages`, two-phase); page image keys carry a token so a moved page's picture cannot be overwritten. A partial finished book offers **Finish this upload**. 1,060 tests green. EL-113 | assistant |
 
 Steps 2–6 are complete and the service is deployed. The 20-page pilot proved
 R2, Postgres and Modal working together, unattended, with correct page order
@@ -171,6 +173,70 @@ The 700-page pilot is what turns that into real material.
 Owner decisions still open are listed at the end of `docs/WEBSITE.md`: a
 custom domain, a contact address for the privacy page, and whether to load
 analytics at all.
+
+## The 731-file upload, and what stopped it (2026-09-03)
+
+The owner tried the sourcebook again through the live page on the evening of
+2026-09-02 (book `c855c530…`, created 22:43:12 GMT, 731 files chosen). The
+finished book had 49 pages; the three strays that landed when the line
+returned (`0051`, `0053`, `0054`) were read at 05:30 GMT on 2026-09-03 and
+it now has 52, out of order. This is the sequence, from the bucket's object
+timestamps, the panel's own marker, the database, and Render's logs; nothing
+here required reading a page.
+
+| When (GMT) | What |
+|---|---|
+| 22:44:04 – 22:48:10 | Slots 0000–0049 land, except 0048. Four workers, about twelve files a minute. |
+| 22:48:10 – 23:00:31 | Nothing lands. The panel shows four files at 100%, 95%, 13% and 83% (screenshot 22:48:59). Heartbeat PUTs and Render health checks both time out in the browser — the owner's link, not the services: Render's instance never restarted and served no 5xx. |
+| ~22:50:40 | The heartbeat is 150 s stale; the server stops believing the panel. |
+| ~22:51:10 | The newest object is 180 s old; the settle timer says the upload ended. The sweep plans the 49 files present. |
+| 22:53:43 – 22:56:45 | The 49 pages are read; the book is `complete`. The panel is still on screen with 682 files queued. |
+| 23:00:31 – 23:02:15 | The line returns; the three in-flight requests land (0053, 0054, 0051). The marker's last word: expected 731, stored 50, failed 2. |
+| 23:02 | The tab's websocket reconnects. Streamlit discarded the session after 120 s, so the browser gets a fresh one: signed out, panel unmounted, queue gone. |
+
+Three layers failed, and each has a fix in the working tree:
+
+1. **The panel could not tell a dead socket from a slow one.** A request on a
+   connection that has died waits for minutes without failing, and with one
+   per worker the upload stood still; the retries that did happen were spent
+   inside the outage. Now a transfer with no progress for 60 s is abandoned
+   and resent, a failure with no status is probed with a heartbeat, and if
+   the line is down every worker shares one wait of up to 30 minutes that
+   costs no retry. EL-110.
+2. **The server read silence as the end.** A heartbeat past its grace fell
+   back to the settle timer, and the timer cannot tell "the tab closed" from
+   "the line dropped". The S-028 window's rule replaces the guess: a book
+   whose panel announced 731 files is not planned until slots 0–730 all
+   exist, a partial finished book hides its exports and says so, and a
+   failed file keeps its numbered slot for the retry. EL-109 (theirs).
+3. **The session did not outlive the dropout.** `disconnectedSessionTTL` is
+   now 7200 s in the image and the local config, so a reconnect inside two
+   hours lands in the same session, still signed in, with the panel still
+   drawn. Whether the browser keeps the iframe's file list across that
+   reconnect has not been watched yet. EL-111.
+
+**Two of its pages were read by Gemini, not OpenAI** — pages 6 and 48,
+files `0005` and `0047`, which the viewer shows as "Read by gemini". That
+is the per-page fallback doing its job, not a credit problem: the OpenAI
+account answered a probe on 2026-09-03 with full headroom, and 50 of the 52
+pages went through it. What the fallback hides is that Claude, the first
+leg of the chain on the worker, has no credit and fails every call, and
+that the reason OpenAI failed on those two pages was never recorded.
+EL-112.
+
+**What the owner should do with `c855c530…`.** Finish it in place — the
+owner's own direction (05:05 GMT), and cheaper than starting again. Once
+this tree is deployed (Render *and* `modal deploy`, because inspection and
+reading run in the worker), open the book: it says the upload stopped at
+52 of 731 places and offers **Finish this upload**. Choose all 731 files
+again, first to last. The panel reports "52 already there, not sent again"
+and sends the other 679 to their own places; if the line drops, leave the
+tab open and it carries on by itself. When the last file lands the book is
+re-planned by slot order — photograph 48 becomes page 49, the old page 49
+moves to 50 with its reading unchanged, the three strays move from 50–52
+to 52, 54 and 55 — and the 679 unread pages are read (about $25, roughly
+15 minutes). **Add more pages to this book** remains the way to add a
+second sitting's photographs to a finished book.
 
 ## Upload capacity (2026-08-30)
 

@@ -97,6 +97,120 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-038 — 2026-09-03 05:49 GMT — Claude — session-end
+
+- **Repository:** `main` at `fc8d533` ("Record the corrections and deletion going live [skip render]"), working tree 21 modified, 14 untracked
+- **Done:**
+  - Written automatically when the window ended, because the repository moved and no entry described it. Nobody has read this work back; treat every line below as a pointer, not an account.
+  - Uncommitted when the window ended: assets/fonts/LICENSE-Liberation.txt, assets/fonts/LiberationSerif-BoldItalic.ttf, assets/fonts/LiberationSerif-Italic.ttf, assets/fonts/LiberationSerif-Bold.ttf, assets/fonts/LiberationSerif-Regular.ttf, docs/SESSION_LOG.md, docs/BUILD_STATUS.md, docs/ERROR_LEARNING.md (+27 more)
+- **Open / next:** Reconstruct what this was: `python3 scripts/mdcs_session_log.py sweep`, then replace this entry's account with a real one.
+- **Records updated:** none — machine-written, records untouched
+
+## S-037 — 2026-09-03 05:46 GMT — Claude — session-end
+
+- **Repository:** `main` at `fc8d533` ("Record the corrections and deletion going live [skip render]"), working tree 21 modified, 9 untracked
+- **Done:**
+  - S-033's work, finished: an interrupted upload can be completed in place. ingest.open_upload_destinations(fill=True) mints slots from zero and carries stored (slot -> size, from the bucket) and expected (the original selection, from the markers). The panel in fill mode puts each file at its position in the sorted set, skips the stored places and says '52 already there, not sent again', refuses a set of the wrong count (the remainder alone would land on the opening pages) and a set whose file at a stored place differs in size, and writes done alone when nothing is missing. inspect_uploads numbers pages by slot order and moves existing pages (readings, corrections, pictures intact) with db.renumber_pages (park at the negative, then place, one transaction); a page moves only when no worker holds a page by number, otherwise the old append. objects.page_image_key takes a token and tasks.process_page passes one, so a moved page's picture cannot be overwritten by a later reading under its old number. cloud_pipeline: a partial finished book offers 'Finish this upload' (the S-028 caption advising deletion is gone), the fill panel is drawn while filling, and an awaiting book whose upload stopped also gets the fill payload.
+  - Other windows meanwhile: S-035 (Gemini pages, EL-112, book now 52 pages after the strays were folded in at 05:30) and S-036 (facsimile edition, export files). Neither touched my files; I touched none of theirs. S-031 and S-034 are machine-written ends that are not this window's; left for their owners.
+- **Verified:** .venv/bin/python -m pytest tests -q -p no:warnings -> 1060 passed, 75 subtests in 44.97s. New: LateArrivalTests (a lower slot arriving late takes its place and moves the read page after it with text and image_key intact; nothing moves from under a running worker; the fill payload names stored {0:3, 2:5} and expected 4), RenumberingTests in test_cloud_db.py (two executemany on one committed connection: park (-page_number) then place), four PanelRunTests in node (only the missing places are sent to slot-1/slot-3 and done says 4 of 4; the remainder alone sends nothing; a size mismatch sends nothing and names place 3 / c.jpg; an all-there set writes done only), a page test (a partial terminal book offers Finish and not Add more; the press mints a fill payload with expected 4 and stored [0, 1]). test_cloud_tasks adjusted for the tokened image key.
+- **Open / next:** Nothing committed or deployed; the owner did not ask. Deploying this needs Render AND modal deploy (inspection and reading run in the worker). First real use is the owner's sourcebook: open it, press Finish this upload, choose all 731 files; expect 679 sent, then re-planning: photograph 48 at page 49, old 49 at 50, strays at 52/54/55; then 679 pages read (~25 dollars). Unobserved in a browser: the fill panel against R2, and the reconnect keeping the panel (EL-111). The other windows' work (facsimile export, provider-fallback recording) is in the same tree and must be green before any deploy.
+- **Records updated:** ERROR_LEARNING: EL-113 (finishing an upload in place; resolved in code). BUILD_STATUS: baton row 14; the c855c530 paragraph replaced with the finish-in-place path (S-035's superseded note absorbed). This entry.
+
+## S-036 — 2026-09-03 05:42 GMT — Claude — checkpoint
+
+- **Repository:** `main` at `fc8d533` ("Record the corrections and deletion going live [skip render]"), working tree 21 modified, 9 untracked
+- **Done:**
+  - Owner direction (05:38 GMT): the output pages must look the same as the photographs — same space, same font size, same emphasis; what is on the page stays as it is. That is a facsimile edition, not a re-typeset trade book. Building: (1) vendor Liberation Serif (Times metrics, full Ghanaian coverage) ahead of DejaVu; (2) parse roman folios and print the folio as printed; (3) an allowlisted inline-run schema (bold/italic runs whose concatenation must equal the block text, else ignored) plus block alignment in LayoutBlock and the extraction prompt; (4) exporters that place each block by its bounding box (anchored flow, overlap-free), size the body face from the boxes, align from the boxes and roles, and carry only the page's own running header and printed folio — no invented running heads, no renumbering, no drop folios.
+  - HOLDING: assets/fonts/, mdcs/complete_book_export.py, mdcs/complete_book.py, mdcs/continuity.py, mdcs/layout.py, mdcs/vlm.py, mdcs/exporters.py, tests/test_complete_book.py and the layout/continuity/vlm tests. Not touching the S-033 window's files (ingest.py, db.py, uploader.py, cloud_pipeline.py, cloud_fakes.py). Codex and the S-033 window: re-read before writing any of mine.
+- **Open / next:** Building now; nothing committed.
+- **Records updated:** none yet
+
+## S-035 — 2026-09-03 05:40 GMT — Claude — session-end
+
+- **Repository:** `main` at `fc8d533` ("Record the corrections and deletion going live [skip render]"), working tree 17 modified, 9 untracked
+- **Done:**
+  - Owner asked why pages of the sourcebook (book c855c530, now 52 pages) were read by Gemini instead of OpenAI when the OpenAI account is well funded. Answered from evidence: only pages 6 and 48 (files 0005, 0047) are Gemini; the other 50, including the three strays read at 05:30 GMT today, are openai/gpt-5.6-terra. Both Gemini pages have attempts=1 and error null, read at 22:53-22:54 GMT on 2026-09-02 inside the 49-page fan-out. Not credit and not a rate limit: a one-word probe of the OpenAI account answered 200 with 5,000 req/min and 2,000,000 tokens/min of headroom, and an empty balance would have failed every page. The fallback chain on the Modal worker is openai -> claude -> gemini (secret holds all three keys, no MDCS_VLM_FALLBACK_PROVIDERS). Claude is a dead leg: with the worker's own key, from inside Modal, a one-word request answers 400 'credit balance is too low'; Gemini answers 200. Why OpenAI failed on those two pages is unrecoverable: process_manuscript_vlm discards the primary's error when a fallback succeeds, tasks.py writes error only when all providers fail, the worker prints nothing, and the Modal log holds only container preemptions (12:04, 16:51, 20:09, 20:45 GMT on 09-02, all before this book). Not a timeout (300 s allowed; pages finished in 74 s and 53 s including Gemini). No manuscript text was sent anywhere; the probes carried one non-manuscript sentence.
+  - Found the S-032/S-033 window working concurrently on the PDF page-vii question and the owner's 05:05 direction to continue the book rather than delete it (fill mode: db.page_positions/renumber_pages, cloud_fakes.py are in the tree). S-034 is that window's machine-written end; its account is theirs to replace. I touched none of its files. Marked the 'delete c855c530' advice in BUILD_STATUS as superseded by that direction.
+- **Verified:** Read-only SELECTs on mdcs_books/mdcs_pages via psycopg with MDCS_DATABASE_URL; modal app logs mdcs --tail 3000 --timestamps; modal run of two scratch probes with the mdcs-secrets secret (key names only; provider status codes and error text only); requests.post to OpenAI /v1/responses reading x-ratelimit-* headers (18 tokens). No code changed; no tests needed beyond tests/test_session_log.py for this entry.
+- **Open / next:** Fix wanted, not started (owner did not ask for a change): record the primary's failure reason on the page row and print one line per fallback in the worker; either fund Anthropic or set MDCS_VLM_FALLBACK_PROVIDERS=gemini in mdcs-secrets so a fallback does not pay a dead Claude call first; optionally re-read pages 6 and 48 on OpenAI for EL-095's structural parity. Nothing committed or deployed. The tree also holds the S-028 Codex work, the S-030 panel work, and the S-033 fill-mode work, all uncommitted.
+- **Records updated:** ERROR_LEARNING: EL-112 (fallback erases the primary's reason; Claude leg dead). BUILD_STATUS: the 731-file section now says 52 pages, names the two Gemini pages, and marks the delete advice superseded. Memory: vlm-provider-chain and claude-provider-config updated with the live provider status.
+
+## S-034 — 2026-09-03 05:39 GMT — Claude — session-end
+
+- **Repository:** `main` at `fc8d533` ("Record the corrections and deletion going live [skip render]"), working tree 17 modified, 9 untracked
+- **Done:**
+  - Written automatically when the window ended, because the repository moved and no entry described it. Nobody has read this work back; treat every line below as a pointer, not an account.
+  - Uncommitted when the window ended: docs/ERROR_LEARNING.md, tests/cloud_fakes.py, mdcs/cloud/db.py, docs/SESSION_LOG.md, Screenshot 2026-09-03 at 05.19.07.png, Screenshot 2026-09-03 at 05.18.46.png, docs/BUILD_STATUS.md, tests/test_cloud_uploader.py (+18 more)
+- **Open / next:** Reconstruct what this was: `python3 scripts/mdcs_session_log.py sweep`, then replace this entry's account with a real one.
+- **Records updated:** none — machine-written, records untouched
+
+## S-033 — 2026-09-03 05:34 GMT — Claude — checkpoint
+
+- **Repository:** `main` at `fc8d533` ("Record the corrections and deletion going live [skip render]"), working tree 15 modified, 9 untracked
+- **Done:**
+  - Owner direction (05:05 GMT): continue the interrupted book rather than delete it. Re-choose the whole set from the beginning; the app must tell which files are already in storage and not send those again; send only what is missing, to its own place; end with one full book and no duplicated pages.
+  - HOLDING for that: mdcs/cloud/ingest.py (open_upload_destinations gains a fill mode carrying the stored slots and their sizes; inspect_uploads numbers pages by slot order and renumbers existing rows when a lower slot arrives late), mdcs/cloud/db.py (renumber_pages, two-phase), mdcs/cloud/uploader.py (fill mode: skip stored places, verify the chosen set by count and size, send the missing to their numbered places), mdcs/pages/cloud_pipeline.py (a partial finished book offers 'Finish this upload' instead of advising deletion — this changes the S-028 window's _render_incomplete_finished_book), tests/cloud_fakes.py and the matching tests. Codex: re-read before writing any of these.
+- **Open / next:** Building now; nothing committed.
+- **Records updated:** none yet
+
+## S-032 — 2026-09-03 05:32 GMT — Claude — checkpoint
+
+- **Repository:** `main` at `fc8d533` ("Record the corrections and deletion going live [skip render]"), working tree 15 modified, 9 untracked
+- **Done:**
+  - Owner asked why the finished PDF of page vii (book c855c530, page 6) looks nothing like the photograph. Diagnosed from the screenshots, the export code and a read-only look at Postgres; nothing edited yet. Five causes: (1) Render has no Times New Roman, so the PDF falls to DejaVu Serif, which measures 27.9% wider — page 6's 346 words take 32 lines in Times (fits the 6×9 block with 0.7in spare) and 41 in DejaVu (8.48in into a 7.35in block), so one photographed page spills onto two PDF pages, both carrying the same folio, and every later page's recto/verso parity flips. Local proofs never showed this because macOS has Times. (2) continuity._PAGE_NUMBER_PATTERN is \d+ only, so the roman folios the reader did read ('V','vi','vii'…, 44 of 49 pages) are discarded and _apply_numbering counts the front matter from the title page, printing 'v' on the page printed 'vii' with no '?' marker. (3) The verso running head is centred at its natural width with 0.8pt letterspacing and never fitted: this 66-character title is ~422pt on a 432pt page, and the folio drawn at the left margin lands on top of it ('GYANDOHvAND' — the v is the folio). (4) Page 6 was read by the Gemini fallback (2 of 49 pages), which labelled the centred heading 'NOTE FROM THE EDITORS' and the right-aligned signature 'K.K. / S.O.G. Jr.' as special_passage/other; the export sets every special passage italic and left-indented, so the heading became an italic indented line and the signature lost its right alignment — the blocks' bounding boxes (x=0.34 w=0.28 centred; x=0.74 at the right margin) carry the evidence to set them properly. (5) Italics for case names are never captured: the extraction prompt says text fields are plain text only, so no reader can return emphasis.
+  - Font evaluation in scratch: Liberation Serif 2.1.5 (OFL, TTF, regular/bold/italic/bold-italic) measures 100.0% of Times New Roman and covers ɛ ɔ ŋ ɖ ƒ ɣ ɲ ʃ ʒ ʔ and the combining tones; DejaVu Serif is the only face Render has today. Recommendation: vendor Liberation Serif under assets/fonts ahead of DejaVu.
+- **Verified:** Read-only SELECTs against the pipeline database via mdcs.cloud.db.connection(); reportlab simpleSplit line counts on page 6's own text; no manuscript text sent anywhere.
+- **Open / next:** Awaiting the owner's decisions: (a) fit each photographed page to one e-book page (Liberation Serif + tighter leading) versus honest reflow; (b) whether to add an emphasis field to the reading schema, which means re-reading pages to recover italics. Fixes 2, 3 and 4 are unambiguous and ready to make on go-ahead. Nothing committed or deployed.
+- **Records updated:** none yet; EL entries and a BUILD_STATUS baton row will follow the fix
+
+## S-031 — 2026-09-03 05:19 GMT — Claude — session-end
+
+- **Repository:** `main` at `fc8d533` ("Record the corrections and deletion going live [skip render]"), working tree 15 modified, 9 untracked
+- **Done:**
+  - Written automatically when the window ended, because the repository moved and no entry described it. Nobody has read this work back; treat every line below as a pointer, not an account.
+  - Uncommitted when the window ended: Screenshot 2026-09-03 at 05.19.07.png, Screenshot 2026-09-03 at 05.18.46.png, docs/SESSION_LOG.md, docs/BUILD_STATUS.md, docs/ERROR_LEARNING.md, tests/test_cloud_uploader.py, tests/test_cloud_ingest.py, mdcs/cloud/uploader.py (+16 more)
+- **Open / next:** Reconstruct what this was: `python3 scripts/mdcs_session_log.py sweep`, then replace this entry's account with a real one.
+- **Records updated:** none — machine-written, records untouched
+
+## S-030 — 2026-09-03 04:58 GMT — Claude — session-end
+
+- **Repository:** `main` at `fc8d533` ("Record the corrections and deletion going live [skip render]"), working tree 15 modified, 7 untracked
+- **Done:**
+  - Owner's question answered from evidence, not the log: the 731-file upload of 2026-09-02 22:43 GMT stalled at 22:48:10 when the owner's own link died for twelve minutes (both the R2 heartbeat PUT and Render's health check timed out in the console; Render never restarted and served no 5xx). Four transfers hung at 100/95/13/83% with no stall detection, the heartbeat went stale past 150s, the settle timer ran out at 180s, the sweep planned and read the 49 files present (complete 22:56:45), and when the line returned at 23:00 the tab's reconnect landed in a fresh Streamlit session (disconnectedSessionTTL default 120s), tearing off the panel and its 682 queued files. The 502s at the top of the console were before the upload began, on the owner's link.
+  - Panel (mdcs/cloud/uploader.py, merged onto the S-028 Codex window's retrySlots version): a 60s no-progress watchdog abandons and resends a hung transfer; a status-0 failure is probed with a heartbeat and, if the line is down, all workers share one wait of up to 30 minutes (15s polls) that spends no retry; marker writes carry a 20s timeout and never overlap; the done marker is carried across an outage; the panel says 'connection lost · waiting for it to return'. Deployment: --server.disconnectedSessionTTL=7200 in the Dockerfile CMD and .streamlit/config.toml; Streamlit 1.60 reconnects to the existing session by id (starlette_websocket._parse_subprotocols).
+  - Backed out my own server-side hold (UPLOAD_PAUSED_SECONDS / UploadActivity.unfinished / 'went quiet' wording) — the Codex window's rule (upload_selection_complete: never plan until slots 0..expected-1 exist; a partial finished book hides exports; a failed file keeps its slot) made it unreachable and my wording false. Its writes to ingest.py, progress_view.py, cloud_pipeline.py, complete_book_export.py and tests are in the tree untouched by me; they overwrote my ingest.py edits before I removed them, which is what I wanted. EL-109 is left for that window to write.
+  - Replaced S-027's machine-written account (fc8d533 was docs only: the S-026 entry and baton row 12).
+- **Verified:** .venv/bin/python -m pytest tests -q -p no:warnings -> 1049 passed, 75 subtests in 39.82s (both windows' tests; 5 new node-run panel tests of mine: a hung transfer is resent, an outage spends no retry, constants pinned, figures reach the script). Streamlit accepts server.disconnectedSessionTTL=7200. Live service: /_stcore/health 200 in 0.3s at 04:30 GMT; Render deploys list shows 009d42b still live (dep-dac8u361egvs738jtsm0), no deploy since.
+- **Open / next:** Nothing committed or deployed; the owner did not ask for either this session. The tree is deploy-ready as a whole only once the Codex window's work is also finished and green — it was at 1049 green at 04:56. Recovery for the owner's book c855c530 (49 pages, photograph 48 missing, 51/53/54 stray): once deployed, delete it and send all 731 into a new book; leave the tab open through a dropout. Unobserved: whether the reconnected session keeps the iframe's file list (EL-111's next check); if not, an uploader in its own window is the remaining design. Step 7 remains the live line of work. The static site and render.yaml remain uncommitted; the owner's screenshot PNG in the repo root is theirs.
+- **Records updated:** ERROR_LEARNING: EL-110 (stall watchdog and outage wait; resolved in code), EL-111 (session TTL; mitigated, reconnect unobserved), last-reviewed 2026-09-03. BUILD_STATUS: baton row 13, a dated section 'The 731-file upload, and what stopped it' with the timeline and the owner's recovery path, last-verified 2026-09-03. SESSION_LOG: S-027 rewritten, S-029 checkpoint, this entry.
+
+## S-029 — 2026-09-03 04:53 GMT — Claude — checkpoint
+
+- **Repository:** `main` at `fc8d533` ("Record the corrections and deletion going live [skip render]"), working tree 13 modified, 7 untracked
+- **Done:**
+  - Owner reported the 731-file upload stalling for ten minutes and the book declaring itself done at 49 pages (screenshot 22:48 GMT). Reconstructed from R2 timestamps, the .active marker (expected 731, stored 50, failed 2 at 23:01:52), Postgres (49 pages, complete 22:56:45) and Render logs (no restart; the 502s were the owner's own link): fifty files landed by 22:48:10, the link stalled twelve minutes, the heartbeat went stale past its 150s grace, the 180s settle timer ran out, and the sweep planned and read the 49. Four transfers hung at 100/95/13/83% because file requests have no stall detection, and the three retries were spent in seconds. The page then reconnected into a fresh session (server.disconnectedSessionTTL defaults to 120s), which tore the panel and its 682 queued files away.
+  - Found S-028's Codex window editing the same fault concurrently (uploader.py 04:44, ingest.py, cloud_pipeline.py, progress_view.py, complete_book_export.py and their tests). Its rule — never plan until every numbered slot of the announced selection exists, hide exports of a partial book, keep a failed file's slot — makes my thirty-minute paused hold unreachable, so I am backing my server-side changes out (UPLOAD_PAUSED_SECONDS, UploadActivity.unfinished, the paused wording) and keeping only what complements it.
+  - HOLDING: mdcs/cloud/uploader.py (attemptSend/send/mark/heartbeat/done-marker: a 60s no-progress watchdog that abandons and resends a hung transfer, an outage wait shared by all workers that probes with the heartbeat and does not spend the retry budget, marker writes with a timeout and no overlap); Dockerfile and .streamlit/config.toml (server.disconnectedSessionTTL=7200); tests/test_cloud_uploader.py PanelRunTests additions. Codex: please do not rewrite uploader.py from a stale buffer; re-read it first. EL-109 is left to Codex; my ledger entries will be EL-110 and EL-111.
+- **Open / next:** Merge my panel changes onto Codex's current uploader.py, run the suite, write EL-110/EL-111, BUILD_STATUS baton row, replace S-027's machine account. Nothing committed or deployed.
+- **Records updated:** none yet
+
+## S-028 — 2026-09-03 04:38 GMT — Codex — reconnect
+
+- **Repository:** `main` at `fc8d533` ("Record the corrections and deletion going live [skip render]"), working tree 2 modified, 7 untracked
+- **Done:** Before the break, diagnosed the 700-file incident with count-only live evidence: 82 source objects reached R2, 45 were planned, 37 were recoverable late arrivals, and—using the owner's selected count—618 never left the browser. Audited the pending heartbeat/additive-inspection/font/export fixes without exposing manuscript content or credentials.
+- **Verified:** .venv/bin/python -m pytest tests -q -> 841 passed, 5 warnings, 70 subtests in 37.25s on the then-current shared tree; the affected 45-page book built a 153465-byte DOCX and 224662-byte PDF with no export errors; local Streamlit health returned ok and /?app=ebook returned 200.
+- **Open / next:** Repository advanced from e9b1319 to fc8d533 while this window was away. Re-audit the landed commits and live services before deciding whether any part of the original upload/export request remains. Do not touch the recently created Screenshot file or the held-back static-site work identified by S-026/S-027.
+- **Records updated:** Before the break, appended EL-097 for premature upload settling and EL-098 for Unicode export failure isolation; later sessions have since changed and deployed the repository, so their current records are authoritative.
+
+## S-027 — 2026-09-02 22:52 GMT — Claude — session-end
+
+- **Repository:** `main` at `fc8d533` ("Record the corrections and deletion going live [skip render]"), working tree 1 modified, 6 untracked
+- **Done:**
+  - Account reconstructed on 2026-09-03 by the S-030 window from `git show fc8d533`; the hook had written a machine entry because the commit landed after S-026 was written. fc8d533 is docs only: the S-026 entry itself and BUILD_STATUS baton row 12 saying 9997a68 and 009d42b were live on Render (deploy dep-dac8u361egvs738jtsm0, 21:04 GMT, health 200). Nothing else happened in that window after S-026.
+  - The uncommitted paths the hook listed were the held-back static site (S-018) and render.yaml, unchanged since S-024.
+- **Open / next:** As S-026: first real use of deletion and correction on a live book; step 7; the static site and render.yaml uncommitted.
+- **Records updated:** none beyond what fc8d533 committed.
+
 ## S-026 — 2026-09-02 22:15 GMT — Claude — session-end
 
 - **Repository:** `main` at `009d42b` ("Make the handoff survive the window that writes it"), working tree 3 modified, 6 untracked

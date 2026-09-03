@@ -586,6 +586,7 @@ class UploadLineTests(unittest.TestCase):
         said = self.line(finished=True, expected=700, stored=82, failed=3)
         self.assertIn("82 of 700", said)
         self.assertIn("3 could not be sent", said)
+        self.assertIn("full original set", said)
 
     def test_a_complete_upload_says_it_is_complete(self) -> None:
         said = self.line(finished=True, expected=700, stored=700, failed=0)
@@ -594,6 +595,9 @@ class UploadLineTests(unittest.TestCase):
     def test_a_browser_that_stopped_is_not_reported_as_finished(self) -> None:
         said = self.line(expected=700, stored=82)
         self.assertIn("stopped at", said)
+
+        self.assertIn("wait", said)
+        self.assertIn("full original set", said)
 
     def test_an_upload_that_said_nothing_draws_no_line(self) -> None:
         self.assertEqual(self.line(), "")

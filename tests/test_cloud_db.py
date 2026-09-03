@@ -149,6 +149,31 @@ class ConnectionLifetimeTests(DatabaseTestCase):
             self.assertEqual(db.database_url(), "postgresql://mine")
 
 
+class RenumberingTests(DatabaseTestCase):
+    """Moving pages is one transaction, and no page ever holds another's number."""
+
+    def test_pages_are_parked_at_their_negatives_before_they_move(self) -> None:
+        moved = db.renumber_pages("b1", [(3, 4), (4, 5), (7, 7)])
+        self.assertEqual(moved, 2)
+        self.assertEqual(len(self.connections), 1)
+        park, place = self.last.many
+        self.assertIn("-page_number", park[0])
+        self.assertEqual(park[1], [("b1", 3), ("b1", 4)])
+        self.assertEqual(place[1], [(4, "b1", -3), (5, "b1", -4)])
+        self.assertTrue(self.last.committed)
+        self.assertTrue(self.last.closed)
+
+    def test_nothing_to_move_touches_no_connection(self) -> None:
+        self.assertEqual(db.renumber_pages("b1", [(2, 2)]), 0)
+        self.assertEqual(self.connections, [])
+
+    def test_positions_are_read_without_the_readings(self) -> None:
+        self.assertEqual(db.page_positions("b1"), [])
+        self.assertIn("source_index", self.sql())
+        self.assertNotIn("document", self.sql())
+        self.assertNotIn("text", self.sql().replace("text", "", 0))
+
+
 class DriverSettingsTests(unittest.TestCase):
     """What _connect asks the real driver for."""
 

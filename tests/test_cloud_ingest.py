@@ -436,6 +436,7 @@ class UploadActivityTests(IngestTestCase):
     def test_no_marker_at_all_claims_nothing(self) -> None:
         self.assertFalse(ingest.upload_activity(self.a_book().book_id).known)
 
+
     def test_a_marker_that_is_not_json_claims_nothing_and_does_not_raise(self) -> None:
         session = self.a_book()
         self.store.put(
@@ -985,6 +986,96 @@ class SettlingWithAPanelTests(IngestTestCase):
             self.assertEqual(ingest.advance_book(session.book_id), "inspecting")
         inspection.assert_called_once_with(session.book_id)
 
+    def test_a_stale_heartbeat_cannot_finish_a_known_incomplete_selection(
+        self,
+    ) -> None:
+        """The second live long-book failure, reduced to four slots.
+
+        The browser announced the target, stopped writing heartbeats, and
+        still had most of its files only on the owner's machine. Silence may
+        say the browser stopped; it cannot say those missing slots arrived.
+        """
+        session = self.a_book()
+        for slot in range(2):
+            self.upload(session, slot, a_photograph(), age=600.0)
+        self.store.put(
+            objects.upload_marker_key(session.book_id, "v1", "active"),
+            b'{"expected": 4, "stored": 2, "failed": 0}',
+            age_seconds=900.0,
+        )
+        with patch.object(ingest, "start_inspection") as inspection:
+            self.assertEqual(
+                ingest.advance_book(session.book_id), "upload-interrupted"
+            )
+        inspection.assert_not_called()
+        self.assertEqual(
+            self.database.get_book(session.book_id)["status"],
+            "awaiting_upload",
+        )
+
+    def test_a_done_marker_with_failed_slots_does_not_bind_a_short_book(
+        self,
+    ) -> None:
+        session = self.a_book()
+        for slot in (0, 2):
+            self.upload(session, slot, a_photograph(), age=600.0)
+        self.store.put(
+            objects.upload_marker_key(session.book_id, "v1", "done"),
+            b'{"expected": 3, "stored": 2, "failed": 1}',
+            age_seconds=1.0,
+        )
+        with patch.object(ingest, "start_inspection") as inspection:
+            self.assertEqual(
+                ingest.advance_book(session.book_id), "upload-interrupted"
+            )
+        inspection.assert_not_called()
+
+    def test_all_expected_slots_may_recover_when_the_done_marker_is_missing(
+        self,
+    ) -> None:
+        session = self.a_book()
+        for slot in range(3):
+            self.upload(session, slot, a_photograph(), age=600.0)
+        self.store.put(
+            objects.upload_marker_key(session.book_id, "v1", "active"),
+            b'{"expected": 3, "stored": 2, "failed": 0}',
+            age_seconds=900.0,
+        )
+        with patch.object(ingest, "start_inspection") as inspection:
+            self.assertEqual(ingest.advance_book(session.book_id), "inspecting")
+        inspection.assert_called_once_with(session.book_id)
+
+    def test_a_smaller_restart_does_not_erase_the_original_target(self) -> None:
+        session = self.a_book()
+        self.store.put(
+            objects.upload_marker_key(session.book_id, "first", "active"),
+            b'{"expected": 731, "stored": 50, "failed": 2}',
+            age_seconds=900.0,
+        )
+        self.store.put(
+            objects.upload_marker_key(session.book_id, "restart", "done"),
+            b'{"expected": 681, "stored": 681, "failed": 0}',
+            age_seconds=1.0,
+        )
+        activity = ingest.upload_activity(session.book_id)
+        self.assertTrue(activity.finished)
+        self.assertEqual(activity.expected, 731)
+
+    def test_completeness_requires_every_numbered_slot_not_only_the_count(
+        self,
+    ) -> None:
+        store = FakeObjectStore()
+        for slot in (0, 1, 3, 4):
+            store.put(f"books/b/source/x/{slot:04d}-upload", b"page")
+        found = store.list_objects("books/b/source/x/")
+        self.assertFalse(ingest.upload_selection_complete(found, 4))
+        store.put("books/b/source/x/0002-upload", b"page")
+        self.assertTrue(
+            ingest.upload_selection_complete(
+                store.list_objects("books/b/source/x/"), 4
+            )
+        )
+
 
 class LateArrivalTests(IngestTestCase):
     """Nothing that reached the bucket may stay out of the book."""
@@ -1025,6 +1116,89 @@ class LateArrivalTests(IngestTestCase):
                 for slot in range(3, 7)
             ],
         )
+
+    def test_a_lower_slot_arriving_late_takes_its_place_and_moves_the_rest(
+        self,
+    ) -> None:
+        """Finishing an upload in place, reduced to four photographs.
+
+        The owner's book was planned at 49 while photograph 48 was still
+        on a dead connection. Appending it later would bind it after page
+        49; here it takes its own place, and the page read already moves
+        down one with its reading and its picture intact.
+        """
+        session = self.a_book()
+        for slot in (0, 1, 3):
+            self.upload(session, slot, a_photograph())
+        first = self.inspect(session.book_id)
+        self.assertEqual(first.total_pages, 3)
+        self.database.write_page_result(
+            book_id=session.book_id,
+            page_number=3,
+            text="the page from slot three",
+            image_key="books/x/pages/00003-abcd1234.png",
+        )
+
+        late = self.upload(session, 2, a_photograph())
+        second = self.inspect(session.book_id)
+        self.assertEqual(second.total_pages, 4)
+        self.assertEqual(second.stubs_written, 1)
+
+        pages = self.database.pages_in_order(session.book_id)
+        self.assertEqual([page["page_number"] for page in pages], [1, 2, 3, 4])
+        self.assertEqual(
+            [page["source_key"] for page in pages],
+            [
+                objects.source_key(session.book_id, session.upload_batch, slot)
+                for slot in (0, 1, 2, 3)
+            ],
+        )
+        self.assertEqual(pages[2]["source_key"], late)
+        self.assertEqual(pages[2]["status"], "pending")
+        moved = pages[3]
+        self.assertEqual(moved["status"], "done")
+        self.assertEqual(moved["text"], "the page from slot three")
+        self.assertEqual(moved["image_key"], "books/x/pages/00003-abcd1234.png")
+
+    def test_pages_are_not_moved_from_under_a_worker(self) -> None:
+        # The guard, not the path: nothing inspects a book mid-read, but if
+        # something did, a page a worker holds by number must stay put and
+        # the late file is numbered after the rest, as before.
+        session = self.a_book()
+        for slot in (0, 2):
+            self.upload(session, slot, a_photograph())
+        self.inspect(session.book_id)
+        self.database.mark_page_running(session.book_id, 2)
+        self.upload(session, 1, a_photograph())
+        self.inspect(session.book_id)
+        pages = self.database.pages_in_order(session.book_id)
+        self.assertEqual(
+            [(page["page_number"], objects.slot_of(page["source_key"])) for page in pages],
+            [(1, 0), (2, 2), (3, 1)],
+        )
+
+    def test_the_fill_payload_names_what_is_stored_and_what_was_chosen(
+        self,
+    ) -> None:
+        session = self.a_book()
+        self.upload(session, 0, b"aaa")
+        self.upload(session, 2, b"ccccc")
+        self.store.put(
+            objects.upload_marker_key(session.book_id, "v1", "active"),
+            b'{"expected": 4, "stored": 2, "failed": 0}',
+            age_seconds=900.0,
+        )
+        payload = ingest.open_upload_destinations(
+            session.book_id, session.upload_batch, fill=True
+        )
+        self.assertTrue(payload["fill"])
+        self.assertEqual(payload["stored"], {0: 3, 2: 5})
+        self.assertEqual(payload["expected"], 4)
+        self.assertEqual(payload["first_slot"], 0)
+        # Every place of the original selection has a destination.
+        slots = payload.get("slots") or []
+        pool = payload.get("pool") or {}
+        self.assertGreaterEqual(len(slots) or len(pool.get("tails", [])), 4)
 
     def test_re_inspecting_an_unchanged_book_changes_nothing(self) -> None:
         session = self.a_book()
@@ -1215,7 +1389,10 @@ class TheSevenHundredPageBookTests(IngestTestCase):
         self.store.put(
             objects.upload_marker_key(self.book_id, "visit-1", kind),
             json.dumps(
-                {"expected": 700, "stored": stored, "failed": 0}
+                # Eighty-two slots keep this end-to-end regression quick;
+                # the separate cardinality tests exercise the real 731-file
+                # target that exposed the second failure.
+                {"expected": 82, "stored": stored, "failed": 0}
             ).encode("utf-8"),
             age_seconds=age,
         )
@@ -1279,13 +1456,20 @@ class TheSevenHundredPageBookTests(IngestTestCase):
             )
         )
 
-    def test_a_closed_tab_still_gets_its_pages_read_eventually(self) -> None:
-        # Nobody is coming back to press anything, so the fallback timer is
-        # the only thing left — and it must still work.
+    def test_a_closed_tab_cannot_turn_a_known_selection_into_a_short_book(
+        self,
+    ) -> None:
+        # The old fallback looked helpful when a tab really had been closed,
+        # but the second live 700-page attempt proved the server cannot tell
+        # that from a browser which slept and will resume later. The promised
+        # 700 slots therefore remain the gate, however old the heartbeat is.
         self.arrive(range(45), age=ingest.UPLOAD_SETTLE_SECONDS + 10)
         self.panel_says("active", 45, age=ingest.UPLOAD_HEARTBEAT_GRACE_SECONDS + 10)
-        self.assertEqual(self.poll(), "inspecting")
-        self.assertEqual(self.inspect(self.book_id).total_pages, 45)
+        self.assertEqual(self.poll(), "upload-interrupted")
+        self.assertEqual(
+            self.database.get_book(self.book_id)["status"], "awaiting_upload"
+        )
+        self.assertEqual(self.database.book_progress(self.book_id).total, 0)
 
     def test_files_that_arrive_after_the_book_is_read_are_added(self) -> None:
         # The other half of the loss: 37 objects that were in the bucket

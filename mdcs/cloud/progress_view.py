@@ -130,12 +130,14 @@ def upload_line(activity: ingest.UploadActivity) -> str:
         if stored < expected:
             return (
                 f"Your browser sent {stored:,} of {expected:,} file(s)"
-                f"{failed}. The ones that did not arrive can be added again."
+                f"{failed}. Choose the full original set again so every "
+                "file returns to its numbered place."
             )
         return f"All {stored:,} file(s) arrived in storage."
     return (
         f"The browser that was sending {expected:,} file(s) stopped at "
-        f"{stored:,}. Add the rest whenever you are ready."
+        f"{stored:,}{failed}. This book will wait rather than read a partial "
+        "upload. Choose the full original set again when you are ready."
     )
 
 

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import collections
 import json
 import re
 import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from mdcs.cloud import uploader
@@ -249,6 +251,26 @@ console.log(
         self.assertGreaterEqual(uploader._UPLOAD_RETRIES, 2)
         self.assertIn("_UPLOAD_RETRIES", uploader.__dict__)
 
+    def test_a_stalled_transfer_is_abandoned_before_a_person_would_give_up(
+        self,
+    ) -> None:
+        # Four files sat at 100%, 95%, 13% and 83% for twelve minutes on
+        # dead sockets while the server planned the book without them
+        # (EL-110). A live transfer sends a progress event every few
+        # hundred milliseconds at any speed, so a minute without one is a
+        # dead socket and not a slow line.
+        self.assertGreaterEqual(uploader._STALL_SECONDS, 20)
+        self.assertLessEqual(uploader._STALL_SECONDS, 120)
+
+    def test_an_outage_is_waited_out_for_longer_than_the_one_that_cost_a_book(
+        self,
+    ) -> None:
+        # Twelve minutes without a connection, on 2026-09-02. A panel that
+        # gives up sooner than that hands the person a list of failed files
+        # to choose again; one that waits it out finishes on its own.
+        self.assertGreaterEqual(uploader._OUTAGE_WAIT_SECONDS, 20 * 60)
+        self.assertLess(uploader._LINK_POLL_SECONDS, 60)
+
 
 class PanelTests(unittest.TestCase):
     """The panel is the only part of MDCS a browser executes."""
@@ -298,8 +320,8 @@ class PanelTests(unittest.TestCase):
         # It used to refuse the whole selection, which for a book longer
         # than the pool meant being told to count out sixty files by hand.
         html = uploader.panel_html(a_payload())
-        self.assertIn("chosen.slice(0, room)", html)
-        self.assertIn("slots.length - nextSlot", html)
+        self.assertIn("if (nextSlot >= slots.length)", html)
+        self.assertIn("jobs.push({ file: file, slotIndex: nextSlot })", html)
         self.assertIn("overflow", html)
         self.assertNotIn("files.length > slots.length", html)
 
@@ -313,7 +335,7 @@ class PanelTests(unittest.TestCase):
         html = uploader.panel_html(a_payload())
         body = html.split("async function start(fileList) {", 1)[1]
         self.assertNotIn("let nextSlot", body)
-        self.assertIn("slots[base + index]", html)
+        self.assertIn("slots[job.slotIndex]", html)
 
     def test_the_panel_reads_the_compact_pool(self) -> None:
         html = uploader.panel_html(a_compact_payload())
@@ -414,7 +436,8 @@ globalThis.XMLHttpRequest = function () {
       url: this.url,
       body: typeof body === "string" ? body : body.name,
     });
-    this.status = 200;
+    const failures = (globalThis.failureBudget || {})[this.url] || [];
+    this.status = failures.length ? failures.shift() : 200;
     setTimeout(() => this.onload(), 0);
   };
 };
@@ -434,10 +457,17 @@ class PanelRunTests(unittest.TestCase):
     it has finished — are checked rather than assumed.
     """
 
-    def _run_upload(self, names: list[str], payload: dict | None = None) -> list[dict]:
+    def _run_upload(
+        self,
+        names: list[str],
+        payload: dict | None = None,
+        *,
+        stub: str = _DOM_STUB,
+        wait_ms: int = 200,
+    ) -> list[dict]:
         payload = payload or a_controlled_payload()
         script = _panel_script(uploader.panel_html(payload))
-        stub = _DOM_STUB.replace("__PAYLOAD__", json.dumps(payload))
+        stub = stub.replace("__PAYLOAD__", json.dumps(payload))
         files = ", ".join(json.dumps({"name": name}) for name in names)
         # The panel reads `picker.files` inside its own change handler, so
         # the chosen files are in place before that handler is called, as
@@ -451,7 +481,7 @@ picker.files = [{files}];
 picker.listeners.change.call(picker, {{}});
 setTimeout(() => {{
   console.log(JSON.stringify(sent));
-}}, 200);
+}}, {wait_ms});
 """
         )
         with tempfile.TemporaryDirectory() as folder:
@@ -563,6 +593,48 @@ setTimeout(() => {{
         self.assertEqual(used["e.jpg"], "https://storage.invalid/slot-4?signature=abc")
         self.assertEqual(len(set(used.values())), 5, "two files shared a slot")
 
+    def test_a_failed_file_returns_to_its_original_slot_when_reselected(
+        self,
+    ) -> None:
+        payload = a_controlled_payload(6)
+        script = _panel_script(uploader.panel_html(payload))
+        stub = _DOM_STUB.replace("__PAYLOAD__", json.dumps(payload))
+        failed_url = "https://storage.invalid/slot-1?signature=abc"
+        harness = (
+            stub
+            + "\nglobalThis.failureBudget = "
+            + json.dumps({failed_url: [403]})
+            + ";\n"
+            + script
+            + """
+const picker = document.getElementById("picker");
+picker.files = [{name: "a.jpg"}, {name: "b.jpg"}, {name: "c.jpg"}];
+picker.listeners.change.call(picker, {});
+setTimeout(() => {
+  picker.files = [{name: "b.jpg"}];
+  picker.listeners.change.call(picker, {});
+  setTimeout(() => { console.log(JSON.stringify(sent)); }, 250);
+}, 250);
+"""
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "retry-place.mjs"
+            path.write_text(harness, encoding="utf-8")
+            output = subprocess.run(
+                ["node", str(path)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=True,
+            )
+        sent = json.loads(output.stdout.strip().splitlines()[-1])
+        attempts = [item["url"] for item in sent if item["body"] == "b.jpg"]
+        self.assertEqual(attempts, [failed_url, failed_url])
+        final = json.loads(sent[-1]["body"])
+        self.assertEqual(final["expected"], 3)
+        self.assertEqual(final["stored"], 3)
+        self.assertEqual(final["failed"], 0)
+
     def test_a_panel_with_no_destinations_left_says_so_rather_than_looping(
         self,
     ) -> None:
@@ -572,6 +644,172 @@ setTimeout(() => {{
         bodies = [item["body"] for item in sent]
         self.assertIn("a.jpg", bodies)
         self.assertIn("b.jpg", bodies)
+
+    def test_a_transfer_that_stops_moving_is_sent_again(self) -> None:
+        """The four files that sat at 100%, 95%, 13% and 83% (EL-110).
+
+        The stub answers every marker at once and hangs the first attempt
+        at every file: no progress event, no answer, ever — a dead socket.
+        With the stall window shortened to twenty milliseconds the panel
+        must abandon each hung request, find the line up, and send the file
+        again, so that every file is stored and none is given up on.
+        """
+        stub = _DOM_STUB.split("globalThis.XMLHttpRequest")[0] + """
+const hung = new Set();
+globalThis.XMLHttpRequest = function () {
+  this.upload = {};
+  this.status = 0;
+  this.open = function (method, url) { this.url = url; };
+  this.setRequestHeader = function () {};
+  this.abort = function () { this.aborted = true; };
+  this.send = function (body) {
+    const name = typeof body === "string" ? body : body.name;
+    sent.push({ url: this.url, body: name });
+    if (typeof body !== "string" && !hung.has(name)) {
+      hung.add(name);
+      return;
+    }
+    this.status = 200;
+    setTimeout(() => this.onload(), 0);
+  };
+};
+"""
+        names = ["a.jpg", "b.jpg", "c.jpg"]
+        # The resend waits out the panel's own backoff (half a second plus
+        # jitter) before it goes, so the harness has to wait longer than that.
+        with patch.object(uploader, "_STALL_SECONDS", 0.02):
+            sent = self._run_upload(names, stub=stub, wait_ms=2000)
+        attempts = collections.Counter(item["body"] for item in sent if item["body"] in names)
+        self.assertEqual(attempts, {"a.jpg": 2, "b.jpg": 2, "c.jpg": 2}, sent)
+        last = sent[-1]
+        self.assertIn("done", last["url"])
+        body = json.loads(last["body"])
+        self.assertEqual((body["stored"], body["failed"]), (3, 0))
+
+    def test_an_outage_is_waited_out_rather_than_spent_on_the_retry_budget(
+        self,
+    ) -> None:
+        """Twelve minutes without a connection must not cost a single file.
+
+        Every request fails while the line is down — the files and the
+        heartbeats alike — and the old panel spent its three retries on the
+        first three seconds of that and reported the files as failed. Here
+        the line is down for the first 80 ms of the run and the poll is
+        shortened to match; every file must be stored once the line is
+        back, with nothing reported as failed.
+        """
+        stub = _DOM_STUB.split("globalThis.XMLHttpRequest")[0] + """
+globalThis.link = { up: false };
+globalThis.XMLHttpRequest = function () {
+  this.upload = {};
+  this.status = 0;
+  this.open = function (method, url) { this.url = url; };
+  this.setRequestHeader = function () {};
+  this.abort = function () {};
+  this.send = function (body) {
+    const name = typeof body === "string" ? body : body.name;
+    sent.push({ url: this.url, body: name, up: link.up });
+    if (!link.up) {
+      setTimeout(() => this.onerror(), 0);
+      return;
+    }
+    this.status = 200;
+    setTimeout(() => this.onload(), 0);
+  };
+};
+setTimeout(() => { link.up = true; }, 80);
+"""
+        names = ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"]
+        with patch.object(uploader, "_LINK_POLL_SECONDS", 0.01):
+            sent = self._run_upload(names, stub=stub, wait_ms=700)
+        landed = [item["body"] for item in sent if item["body"] in names and item["up"]]
+        self.assertEqual(sorted(landed), names, sent)
+        self.assertEqual(len(landed), len(names), "a file was sent twice on a live line")
+        last = sent[-1]
+        self.assertIn("done", last["url"])
+        body = json.loads(last["body"])
+        self.assertEqual((body["stored"], body["failed"]), (5, 0))
+        # And the server was told the line was back: a heartbeat landed
+        # before the first file did.
+        first_up = next(item for item in sent if item["up"])
+        self.assertIn("active", first_up["url"])
+
+    def _fill_payload(self, stored: dict, expected: int, slots: int = 6) -> dict:
+        payload = a_controlled_payload(slots)
+        payload["fill"] = True
+        payload["stored"] = stored
+        payload["expected"] = expected
+        return payload
+
+    def test_finishing_an_upload_sends_only_the_missing_places(self) -> None:
+        """The owner's ask: tell which files are already in, send the rest.
+
+        Places 0 and 2 are stored; the person chooses all four files again.
+        Only b and d go out, each to its own place, and the finishing mark
+        counts the whole set as stored.
+        """
+        sent = self._run_upload(
+            ["a.jpg", "b.jpg", "c.jpg", "d.jpg"],
+            self._fill_payload({"0": 3, "2": 3}, 4),
+        )
+        files = {item["body"]: item["url"] for item in sent if item["body"].endswith(".jpg")}
+        self.assertEqual(
+            files,
+            {
+                "b.jpg": "https://storage.invalid/slot-1?signature=abc",
+                "d.jpg": "https://storage.invalid/slot-3?signature=abc",
+            },
+        )
+        last = sent[-1]
+        self.assertIn("done", last["url"])
+        body = json.loads(last["body"])
+        self.assertEqual((body["expected"], body["stored"], body["failed"]), (4, 4, 0))
+
+    def test_finishing_with_only_the_remainder_is_refused(self) -> None:
+        # Choosing just the files that did not arrive would put them at
+        # places 0 and 1 — over the opening pages. The count catches it.
+        sent = self._run_upload(
+            ["b.jpg", "d.jpg"], self._fill_payload({"0": 3, "2": 3}, 4)
+        )
+        self.assertEqual(sent, [], "nothing may be sent for a partial re-selection")
+
+    def test_finishing_with_a_different_set_is_refused_by_size(self) -> None:
+        payload = self._fill_payload({"0": 3, "2": 3}, 4)
+        script = _panel_script(uploader.panel_html(payload))
+        stub = _DOM_STUB.replace("__PAYLOAD__", json.dumps(payload))
+        harness = (
+            stub
+            + script
+            + """
+const picker = document.getElementById("picker");
+picker.files = [
+  { name: "a.jpg", size: 3 }, { name: "b.jpg", size: 3 },
+  { name: "c.jpg", size: 99 }, { name: "d.jpg", size: 3 },
+];
+picker.listeners.change.call(picker, {});
+setTimeout(() => {
+  console.log(JSON.stringify({ sent: sent, summary: document.getElementById("summary").textContent }));
+}, 200);
+"""
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "sizes.mjs"
+            path.write_text(harness, encoding="utf-8")
+            output = subprocess.run(
+                ["node", str(path)], capture_output=True, text=True, timeout=60, check=True
+            )
+        result = json.loads(output.stdout.strip().splitlines()[-1])
+        self.assertEqual(result["sent"], [])
+        self.assertIn("place 3", result["summary"])
+        self.assertIn("c.jpg", result["summary"])
+
+    def test_finishing_a_set_that_is_all_there_only_tells_the_server(self) -> None:
+        sent = self._run_upload(
+            ["a.jpg", "b.jpg"], self._fill_payload({"0": 3, "1": 3}, 2)
+        )
+        self.assertEqual(len(sent), 1)
+        self.assertIn("done", sent[0]["url"])
+        self.assertEqual(json.loads(sent[0]["body"])["stored"], 2)
 
     def test_a_panel_with_no_control_destinations_still_uploads(self) -> None:
         # An older payload, or a deployment that has not re-minted. The
@@ -592,3 +830,10 @@ class ControlPayloadTests(unittest.TestCase):
         html = uploader.panel_html(a_controlled_payload())
         self.assertIn("visit1.active", html)
         self.assertIn("visit1.done", html)
+
+    def test_the_stall_and_outage_figures_reach_the_script(self) -> None:
+        html = uploader.panel_html(a_controlled_payload())
+        for marker in ("__STALL__", "__LINK_POLL__", "__MARK_TIMEOUT__", "__OUTAGE_WAIT__"):
+            self.assertNotIn(marker, html)
+        self.assertIn(f"{uploader._STALL_SECONDS} * 1000", html)
+        self.assertIn(f"{uploader._OUTAGE_WAIT_SECONDS} * 1000", html)

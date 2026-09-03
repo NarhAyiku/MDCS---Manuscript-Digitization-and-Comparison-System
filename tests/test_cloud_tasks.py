@@ -144,8 +144,14 @@ class ReadingOnePageTests(TaskTestCase):
     ) -> None:
         with self.reader(a_reading(f"{self.book_id}-p00001")):
             tasks.process_page(self.job())
-        key = objects.page_image_key(self.book_id, 1)
-        self.assertIn(key, self.store.contents)
+        # The key carries the page number and a token of its own, so a page
+        # that is later renumbered keeps its picture and no later reading
+        # under that number can write over it.
+        stem = objects.page_image_key(self.book_id, 1)[:-4] + "-"
+        stored = [key for key in self.store.contents if key.startswith(stem)]
+        self.assertEqual(len(stored), 1, list(self.store.contents))
+        key = stored[0]
+        self.assertTrue(key.endswith(".png"))
         self.assertTrue(self.store.contents[key].startswith(b"\x89PNG"))
         self.assertEqual(self.database.get_page(self.book_id, 1)["image_key"], key)
 
@@ -180,8 +186,11 @@ class FailureTests(TaskTestCase):
         with self.reader(VLMRequestError("no")):
             tasks.process_page(self.job())
         page = self.database.get_page(self.book_id, 1)
-        self.assertEqual(
-            page["image_key"], objects.page_image_key(self.book_id, 1)
+        self.assertTrue(
+            str(page["image_key"]).startswith(
+                objects.page_image_key(self.book_id, 1)[:-4] + "-"
+            ),
+            page["image_key"],
         )
 
     def test_an_ordinary_page_failure_is_a_result_rather_than_an_exception(

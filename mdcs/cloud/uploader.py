@@ -79,6 +79,33 @@ _UPLOAD_RETRIES = 3
 #: carries that value so the two cannot drift.
 _HEARTBEAT_SECONDS = 10
 
+#: How long one transfer may go without moving before it is abandoned and
+#: sent again. A request on a connection that has died does not fail; it
+#: waits, for as long as the browser is prepared to wait, which is minutes.
+#: Four such requests — one per worker on a slow line — are the whole
+#: upload stopped in its tracks, at 100%, 95%, 13% and 83%, with nothing
+#: else able to start (EL-110). Progress events are the pulse: a live
+#: transfer delivers one every few hundred milliseconds at any line speed,
+#: so a file that has not moved in this long is on a dead socket.
+_STALL_SECONDS = 60
+
+#: How often, while the connection is down, the panel asks whether it is
+#: back. The question is a marker write — the smallest request there is, to
+#: the same host, and one the server wants anyway.
+_LINK_POLL_SECONDS = 15
+
+#: How long the panel waits for a lost connection before the files waiting
+#: on it are given up on and listed for the person to choose again. The
+#: outage that cost a book lasted twelve minutes; this is comfortably past
+#: it, and a file given up on keeps its numbered place for the retry.
+_OUTAGE_WAIT_SECONDS = 1800
+
+#: How long a marker write may take before it is treated as lost. A marker
+#: is a few dozen bytes; one that has not landed in this long is on a
+#: connection that has gone, and the heartbeat after it must not queue up
+#: behind it.
+_MARK_TIMEOUT_SECONDS = 20
+
 _PANEL_TEMPLATE = """
 <style>
   :root {
@@ -251,14 +278,19 @@ _PANEL_TEMPLATE = """
   const sendingLabel = document.getElementById("sendingLabel");
   const failedLabel = document.getElementById("failedLabel");
   let running = false;
-  // Which destination the next file goes to, across *every* send this panel
-  // makes — not just the current one. It used to be declared inside the
-  // send loop, so a second use of the panel started again at slot 0. That
-  // matters because the slot number is the page number: the summary below
-  // tells a person whose files failed to "choose those files again", and
-  // doing so wrote them over the opening pages of their own book. A PUT on
-  // top of an existing key succeeds, so nothing anywhere reported it.
+  // Which destination the next *new* file gets, across every send this panel
+  // makes. Failed files are different: their original destination is kept in
+  // retrySlots, because appending a failed page to the end changes the book's
+  // order just as surely as overwriting its opening page does (EL-109).
   let nextSlot = 0;
+  let visitExpected = 0;
+  const storedSlots = new Set();
+  const failedSlots = new Set();
+  const retrySlots = [];
+
+  function fileIdentity(file) {
+    return [file.name || "", file.size || 0, file.lastModified || 0].join("|");
+  }
 
   // The return channel. Everything the server needs to know about this
   // upload is written to two objects in the bucket: `active`, rewritten
@@ -270,6 +302,23 @@ _PANEL_TEMPLATE = """
   // and the rest were never looked at again.
   const control = payload.control || null;
   let heartbeat = null;
+  // "Finish this upload": the book already holds part of the set. A file's
+  // place is its position in the sorted set — the same arithmetic the
+  // first visit used — so the set has to be the same one, which is checked
+  // by count and, where the browser reports sizes, by size against what is
+  // stored; and the places already stored are skipped, not sent twice.
+  const fill = !!payload.fill;
+  const storedSizes = payload.stored || {};
+  const fillExpected = Number(payload.expected || 0);
+  // One marker write at a time. On a dead connection each one waits out
+  // its timeout, and a heartbeat that fired every ten seconds regardless
+  // would stack them up to be released all at once when the line returns.
+  let marking = false;
+  // A single wait shared by every worker: when the connection goes, every
+  // file in flight fails within seconds of the others, and one poll for
+  // the line's return is enough for all of them.
+  let linkWait = null;
+  let outageNote = "";
 
   const collator = new Intl.Collator(undefined, {
     numeric: true,
@@ -285,6 +334,7 @@ _PANEL_TEMPLATE = """
       Object.entries(slot.headers || {}).forEach(([key, value]) =>
         request.setRequestHeader(key, value)
       );
+      request.timeout = __MARK_TIMEOUT__ * 1000;
       request.onload = () => resolve(request.status < 300);
       request.onerror = () => resolve(false);
       request.ontimeout = () => resolve(false);
@@ -390,37 +440,119 @@ _PANEL_TEMPLATE = """
         request.setRequestHeader(key, value)
       );
       const label = attempt ? " (retry " + attempt + ")" : "";
+
+      // A request on a connection that has died does not fail, it waits —
+      // for as long as the browser cares to, which is minutes — and with
+      // one such request per worker the whole upload stands still. The
+      // progress events are the pulse: a transfer that has not moved in
+      // __STALL__ seconds is abandoned here and sent again, rather than
+      // left at 95% for the rest of the evening.
+      const stallMs = __STALL__ * 1000;
+      let moved = Date.now();
+      let settled = false;
+      const watchdog = setInterval(() => {
+        if (Date.now() - moved < stallMs) return;
+        settle({ ok: false, status: 0, stalled: true });
+        if (request.abort) request.abort();
+      }, Math.max(10, Math.min(1000, stallMs / 2)));
+      function settle(outcome) {
+        if (settled) return;
+        settled = true;
+        clearInterval(watchdog);
+        resolve(outcome);
+      }
+
       request.upload.onprogress = (event) => {
+        moved = Date.now();
         if (!event.lengthComputable) return;
         const percent = Math.round((event.loaded / event.total) * 100);
         ui.fill.style.width = percent + "%";
         ui.state.textContent = percent + "%" + label;
       };
       request.onload = () =>
-        resolve({
+        settle({
           ok: request.status >= 200 && request.status < 300,
           status: request.status,
         });
-      request.onerror = () => resolve({ ok: false, status: 0 });
-      request.ontimeout = () => resolve({ ok: false, status: 0 });
+      request.onerror = () => settle({ ok: false, status: 0 });
+      request.ontimeout = () => settle({ ok: false, status: 0 });
+      request.onabort = () => settle({ ok: false, status: 0, stalled: true });
       request.send(file);
     });
   }
 
-  async function send(file, slot, ui) {
-    for (let attempt = 0; attempt <= __RETRIES__; attempt += 1) {
+  // Whether requests are getting through at all. The marker write is the
+  // probe: the smallest request there is, to the same host, and one the
+  // server wants anyway — a heartbeat that lands the moment the line is
+  // back is what tells it the upload is live again. An older payload with
+  // no markers falls back to what the browser itself believes.
+  function linkIsUp(pulse) {
+    if (!control) return Promise.resolve(navigator.onLine !== false);
+    return mark("active", pulse());
+  }
+
+  // Wait for a lost connection to return, for at most __OUTAGE_WAIT__
+  // seconds. Every worker that fails while the line is down shares this
+  // one wait, so four files failing together ask once, not four times.
+  function waitForLink(ui, pulse) {
+    if (ui) ui.state.textContent = "connection lost · waiting for it to return";
+    if (!linkWait) {
+      linkWait = (async () => {
+        const began = Date.now();
+        outageNote = " · connection lost, waiting for it to return";
+        try {
+          while (Date.now() - began < __OUTAGE_WAIT__ * 1000) {
+            await pause(__LINK_POLL__ * 1000);
+            if (await linkIsUp(pulse)) return true;
+          }
+          return false;
+        } finally {
+          outageNote = "";
+          linkWait = null;
+        }
+      })();
+    }
+    return linkWait;
+  }
+
+  async function send(file, slot, ui, pulse) {
+    let attempt = 0;
+    for (;;) {
       const outcome = await attemptSend(file, slot, ui, attempt);
       if (outcome.ok) {
         ui.close();
         return true;
       }
-      if (!retryable(outcome.status) || attempt === __RETRIES__) {
+      if (!retryable(outcome.status)) {
+        ui.close();
+        noteFailure(file, "the storage service answered " + outcome.status);
+        return false;
+      }
+      // No status at all is what a dead connection looks like — and also
+      // what a refused request looks like. Ask which, because they are
+      // worth different things: a refusal is worth three more attempts, an
+      // outage is worth waiting out, and spending the three attempts on an
+      // outage is how a 731-file upload came to hold 52 files.
+      if (outcome.status === 0 && !(await linkIsUp(pulse))) {
+        if (await waitForLink(ui, pulse)) continue;
         ui.close();
         noteFailure(
           file,
-          outcome.status
-            ? "the storage service answered " + outcome.status
-            : "the connection dropped"
+          "the connection was lost and did not come back within " +
+            Math.round(__OUTAGE_WAIT__ / 60) + " minutes"
+        );
+        return false;
+      }
+      attempt += 1;
+      if (attempt > __RETRIES__) {
+        ui.close();
+        noteFailure(
+          file,
+          outcome.stalled
+            ? "the transfer kept stopping part-way"
+            : outcome.status
+              ? "the storage service answered " + outcome.status
+              : "the connection dropped"
         );
         return false;
       }
@@ -429,9 +561,8 @@ _PANEL_TEMPLATE = """
       ui.state.textContent = "retrying…";
       ui.state.className = "state";
       ui.fill.style.width = "0%";
-      await pause(500 * Math.pow(2, attempt) + Math.random() * 250);
+      await pause(500 * Math.pow(2, attempt - 1) + Math.random() * 250);
     }
-    return false;
   }
 
   async function start(fileList) {
@@ -448,19 +579,93 @@ _PANEL_TEMPLATE = """
       collator.compare(left.name || "", right.name || "")
     );
 
-    // More files than destinations should send the ones there is room for,
-    // not refuse the lot. The pool is sized for the longest book anyone is
-    // expected to bring, so this is a guard rather than a workflow. What is
-    // left is what has not already been used by an earlier send.
-    const room = Math.max(0, slots.length - nextSlot);
-    const files = chosen.slice(0, room);
-    const overflow = chosen.length - files.length;
-    if (!files.length) {
-      summary.className = "";
-      summary.textContent =
-        "This panel has no destinations left. Reload the page to add more " +
-        "pages to this book.";
-      return;
+    // A re-selected failure returns to the exact numbered slot it was first
+    // assigned. Every other file advances the cursor. This keeps both safety
+    // promises at once: a second batch cannot overwrite the opening pages,
+    // and a retry cannot be appended at the end of the book.
+    const jobs = [];
+    let overflow = 0;
+    let alreadyStored = 0;
+    if (fill) {
+      if (fillExpected && chosen.length !== fillExpected) {
+        summary.className = "";
+        summary.textContent =
+          "You chose " + chosen.length + " file(s), but this book was " +
+          "started with " + fillExpected + ". Choose the same full set " +
+          "again, first to last, so each file returns to its own place — " +
+          "the ones already stored are not sent twice.";
+        return;
+      }
+      for (let index = 0; index < chosen.length; index += 1) {
+        const file = chosen[index];
+        const size = storedSizes[index];
+        if (
+          size !== undefined &&
+          typeof file.size === "number" &&
+          Number(size) !== file.size
+        ) {
+          summary.className = "";
+          summary.textContent =
+            "This is not the set this book was started with: place " +
+            (index + 1) + " already holds a file of a different size from " +
+            file.name + ". Choose the same files as before, or start a " +
+            "new book.";
+          return;
+        }
+      }
+      chosen.forEach((file, index) => {
+        if (storedSizes[index] !== undefined) {
+          storedSlots.add(index);
+          alreadyStored += 1;
+          return;
+        }
+        if (index >= slots.length) {
+          overflow += 1;
+          return;
+        }
+        jobs.push({ file: file, slotIndex: index });
+      });
+      visitExpected = chosen.length;
+      nextSlot = Math.max(nextSlot, chosen.length);
+      if (!jobs.length) {
+        summary.className = "done";
+        summary.textContent =
+          "All " + chosen.length + " of these files are already in " +
+          "storage; nothing to send. The pages are read on their own.";
+        await mark("done", {
+          expected: chosen.length + overflow,
+          stored: storedSlots.size,
+          failed: failedSlots.size,
+          at: new Date().toISOString(),
+        });
+        return;
+      }
+    } else {
+      chosen.forEach((file) => {
+        const identity = fileIdentity(file);
+        const retryAt = retrySlots.findIndex(
+          (entry) => entry.identity === identity
+        );
+        if (retryAt >= 0) {
+          const retry = retrySlots.splice(retryAt, 1)[0];
+          jobs.push({ file: file, slotIndex: retry.slotIndex });
+          return;
+        }
+        if (nextSlot >= slots.length) {
+          overflow += 1;
+          return;
+        }
+        jobs.push({ file: file, slotIndex: nextSlot });
+        nextSlot += 1;
+        visitExpected += 1;
+      });
+      if (!jobs.length) {
+        summary.className = "";
+        summary.textContent =
+          "This panel has no destinations left. Reload the page to add more " +
+          "pages to this book.";
+        return;
+      }
     }
 
     running = true;
@@ -471,7 +676,11 @@ _PANEL_TEMPLATE = """
     sendingLabel.hidden = true;
     summary.className = "";
     overall.className = "on";
-    ofEl.textContent = " of " + files.length + " sent to storage";
+    ofEl.textContent =
+      " of " + jobs.length + " sent to storage" +
+      (alreadyStored
+        ? " · " + alreadyStored + " already there, not sent again"
+        : "");
 
     let stored = 0;
     let failed = 0;
@@ -482,17 +691,22 @@ _PANEL_TEMPLATE = """
     // server polling this book never sees an empty prefix and an idle
     // browser at the same time.
     await mark("active", {
-      expected: files.length,
-      stored: 0,
-      failed: 0,
+      expected: visitExpected + overflow,
+      stored: storedSlots.size,
+      failed: failedSlots.size,
+      at: new Date().toISOString(),
+    });
+    const pulse = () => ({
+      expected: visitExpected + overflow,
+      stored: storedSlots.size,
+      failed: failedSlots.size,
       at: new Date().toISOString(),
     });
     heartbeat = setInterval(() => {
-      mark("active", {
-        expected: files.length,
-        stored: stored,
-        failed: failed,
-        at: new Date().toISOString(),
+      if (marking) return;
+      marking = true;
+      mark("active", pulse()).then(() => {
+        marking = false;
       });
     }, Math.max(2, __HEARTBEAT__) * 1000);
 
@@ -500,12 +714,12 @@ _PANEL_TEMPLATE = """
       const finished = stored + failed;
       countEl.textContent = String(stored);
       wholeFill.style.width =
-        Math.round((finished / files.length) * 100) + "%";
+        Math.round((finished / jobs.length) * 100) + "%";
       const elapsed = (Date.now() - began) / 1000;
       let note = "";
-      if (finished >= 3 && finished < files.length) {
+      if (finished >= 3 && finished < jobs.length) {
         const remaining = Math.round(
-          (elapsed / finished) * (files.length - finished)
+          (elapsed / finished) * (jobs.length - finished)
         );
         const minutes = Math.round(remaining / 60);
         note =
@@ -516,28 +730,42 @@ _PANEL_TEMPLATE = """
       leftEl.textContent =
         (started - finished) + " sending" +
         (failed ? " · " + failed + " could not be sent" : "") +
-        note;
+        note +
+        outageNote;
     }
     tick();
 
-    const base = nextSlot;
-    nextSlot += files.length;
     let cursor = 0;
     async function worker() {
-      while (cursor < files.length) {
-        const index = cursor++;
+      while (cursor < jobs.length) {
+        const job = jobs[cursor++];
         started += 1;
         tick();
-        if (await send(files[index], slots[base + index], row(files[index]))) {
+        if (
+          await send(
+            job.file,
+            slots[job.slotIndex],
+            row(job.file),
+            pulse
+          )
+        ) {
           stored += 1;
+          storedSlots.add(job.slotIndex);
+          failedSlots.delete(job.slotIndex);
         } else {
           failed += 1;
+          storedSlots.delete(job.slotIndex);
+          failedSlots.add(job.slotIndex);
+          retrySlots.push({
+            identity: fileIdentity(job.file),
+            slotIndex: job.slotIndex,
+          });
         }
         tick();
       }
     }
     await Promise.all(
-      Array.from({ length: Math.min(concurrency(), files.length) }, worker)
+      Array.from({ length: Math.min(concurrency(), jobs.length) }, worker)
     );
 
     // The heartbeat stops before the finishing mark is written, so the
@@ -547,12 +775,24 @@ _PANEL_TEMPLATE = """
       clearInterval(heartbeat);
       heartbeat = null;
     }
-    await mark("done", {
-      expected: files.length + overflow,
-      stored: stored,
-      failed: failed,
+    // The finishing mark is the one write that has to land: it is what
+    // lets the server start reading now rather than wait on the timer. So
+    // it is carried across an outage the way a file is. The only heartbeat
+    // written after it is the probe that finds the line again, and that
+    // one carries the full count, which the server reads as what it is.
+    const finishedMark = () => ({
+      expected: visitExpected + overflow,
+      stored: storedSlots.size,
+      failed: failedSlots.size,
       at: new Date().toISOString(),
     });
+    summary.className = "";
+    summary.textContent =
+      stored + " of " + jobs.length + " file(s) stored — telling the server…";
+    let told = await mark("done", finishedMark());
+    while (!told && control && (await waitForLink(null, pulse))) {
+      told = await mark("done", finishedMark());
+    }
 
     choose.disabled = false;
     running = false;
@@ -561,20 +801,26 @@ _PANEL_TEMPLATE = """
       ? " This panel had room for " + slots.length + " files; add the " +
         "remaining " + overflow + " the same way."
       : "";
-    if (stored === files.length && !overflow) {
+    if (stored === jobs.length && !overflow && !failedSlots.size) {
       summary.className = "done";
       summary.textContent =
         stored + " file(s) stored. Reading starts on its own in a moment — " +
         "you can close this tab.";
-    } else if (stored === files.length) {
+    } else if (stored === jobs.length && failedSlots.size) {
+      summary.className = "";
+      summary.textContent =
+        stored + " file(s) stored, but " + failedSlots.size +
+        " earlier file(s) are still missing. Choose those named files again; " +
+        "the book will wait for them." + tail;
+    } else if (stored === jobs.length) {
       summary.className = "done";
       summary.textContent = stored + " file(s) stored." + tail;
     } else {
       summary.className = "";
       summary.textContent =
-        stored + " of " + files.length + " file(s) stored. The ones named " +
-        "above were not: choose those files again and send them — they are " +
-        "added after the pages already stored, never over them." + tail;
+        stored + " of " + jobs.length + " file(s) stored. Choose the ones " +
+        "named above again; they return to their original numbered places " +
+        "and the book will wait for them." + tail;
     }
   }
 
@@ -614,6 +860,10 @@ def panel_html(
         .replace("__PARALLEL__", str(_PARALLEL_UPLOADS))
         .replace("__PARALLEL_MAX__", str(_PARALLEL_UPLOADS_MAX))
         .replace("__RETRIES__", str(_UPLOAD_RETRIES))
+        .replace("__STALL__", str(_STALL_SECONDS))
+        .replace("__LINK_POLL__", str(_LINK_POLL_SECONDS))
+        .replace("__MARK_TIMEOUT__", str(_MARK_TIMEOUT_SECONDS))
+        .replace("__OUTAGE_WAIT__", str(_OUTAGE_WAIT_SECONDS))
         .replace(
             "__HEARTBEAT__",
             str(

@@ -38,6 +38,7 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+import uuid
 import threading
 import time
 from dataclasses import dataclass
@@ -229,7 +230,9 @@ def process_page(job: Mapping[str, Any]) -> dict[str, Any]:
         # The rendered page is stored before it is read. The live viewer can
         # then show the page the moment work starts on it, and a reading
         # that fails still leaves something a person can look at to see why.
-        image_key = objects.page_image_key(parsed.book_id, parsed.page_number)
+        image_key = objects.page_image_key(
+            parsed.book_id, parsed.page_number, token=uuid.uuid4().hex[:8]
+        )
         objects.put_bytes(image_key, page_png, content_type="image/png")
 
         handle, path = tempfile.mkstemp(prefix="mdcs-page-", suffix=".png")
