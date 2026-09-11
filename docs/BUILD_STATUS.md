@@ -1,6 +1,6 @@
 # MDCS Build Status and Context Handoff
 
-Last verified: **2026-09-03 (Africa/Accra)**
+Last verified: **2026-09-11 (Africa/Accra)** — step 15 added: the cloud pipeline is stopped by a Modal spend limit
 
 Current state: **authenticated Render web app with live R2, Postgres and Modal workers; not production-ready**
 
@@ -34,7 +34,9 @@ scales before entrusting it with a 700-page book.
 | 11 | Make the handoff survive the window that writes it | **Done in code 2026-09-02, uncommitted** — the session log was automated in one direction only: a `SessionStart` hook read it, nothing wrote it. Now `append` locks and re-reads so two windows cannot overwrite each other's entry, a `SessionEnd` hook writes a machine entry when the repository moved and nothing described it, `sweep` reconstructs what nobody logged, and the brief names files another window is holding. 929 tests green. EL-105 | assistant |
 | 12 | Let a person delete a cloud book, and correct what the reader wrote | **Done and live 2026-09-02** — `9997a68` (this work) and `009d42b` (the S-020 log tooling, committed as theirs) pushed at 21:03 GMT; Render deploy `dep-dac8u361egvs738jtsm0` live at 21:04:09 GMT, health 200, `/?app=ebook` 200. Neither feature has yet been used on a real book through the live page — owner direction: books in the pipeline list must be deletable at will, and the text read from each page must be editable so unclear words can be fixed, or left and downloaded as they are. Deletion is a two-step popover on the list and on the open book, owner-checked in Python, removing the bucket directory first and the rows second so a refusing bucket leaves a visible book rather than orphaned photographs. Corrections are saved beside the reading in three new `mdcs_pages` columns, edited block by block in the viewer once a book is finished, counted into the review warning, and served to the Word/PDF export; an uncorrected page still exports its gaps as `[...]`. The columns are added by the app on first draw (`ensure_correction_columns`), so no manual schema step is required. Then, at the owner's 'format the books well': the finished PDF gained one contents entry per chapter (a 'CHAPTER I' label and its title line merged, dot leaders, links), the chapter *title* in recto running heads, a real footnote rule, widow/orphan control, a folio note that shrinks or wraps instead of running off the page, per-candidate font names, and an unread-page placeholder worded for both readers. 1,024 tests green. EL-106, EL-107, EL-108 | assistant |
 | 13 | Make the upload panel survive a stall, an outage and a dropped websocket | **Done and live 2026-09-03** — `7dc7ab1`, Render deploy `dep-dacglu6gekts73clvjig` live 05:52:48 GMT, health 200; `modal deploy` 05:52:04 GMT from the committed tree, sweep probed remotely and returned. Originally: the owner's second 731-file attempt (22:43 GMT, 2026-09-02) stalled for twelve minutes on four hung transfers, the server planned the 49 files present, and the tab's reconnect came back to a fresh session with 682 files gone. Three faults, three fixes: a 60-second no-progress watchdog abandons and resends a hung transfer; a failure with no status is probed with a heartbeat and, if the line is down, every worker shares one wait of up to 30 minutes that spends no retry; `server.disconnectedSessionTTL=7200` in the image and the local config so the session, the sign-in and the panel outlive a dropout. The server side — never binding a book until every numbered slot of the announced selection exists, hiding the exports of a partial book, a failed file keeping its slot — is the S-028 Codex window's concurrent work in the same tree. EL-110, EL-111; the server rule is EL-109 | assistant |
+| 14 | Make the finished page look like its photograph | **Done in code 2026-09-03, uncommitted** — owner direction: same space, same type size, same emphasis, nothing invented. The cloud PDF of page vii had come out as two pages numbered "v" under a running head the folio was printed into: the server had no Times and set the book in DejaVu Serif, 28% wider (EL-112); roman folios were parsed as nothing and the front matter renumbered by counting (EL-113); and the export re-typeset every page by trade convention, dropping emphasis and alignment (EL-114). Now: Liberation Serif vendored and first everywhere; roman and arabic folios as two sequences, printed as read; `emphasis`, `alignment` and folio position in the reading schema and prompt (v7); `mdcs/page_facsimile.py` plans each page from the reader's boxes — one book size and leading, blocks anchored where the photograph has them, squeezed rather than split — and both exports follow it. 1,068 tests green; the real 49-page pilot builds in 0.3 s, page for page (the generated contents alone spans several). Pages read before v7 render plain; italics return with a re-read | assistant |
 | 14 | Finish an interrupted upload in place, without duplicates and in order | **Done and live 2026-09-03** — in `7dc7ab1`, same Render and Modal deploys as row 13; first real use (the owner's sourcebook) still ahead. Originally: owner direction: continue the sourcebook rather than delete it. The panel gained a fill mode (choose the whole set again; the places already stored are skipped and counted on screen; only the missing files go, each to its own place; a wrong set is refused by count and by size). Inspection now numbers pages by slot order and moves existing pages — readings, corrections and pictures intact — when a lower slot arrives late (`db.renumber_pages`, two-phase); page image keys carry a token so a moved page's picture cannot be overwritten. A partial finished book offers **Finish this upload**. 1,060 tests green. EL-113 | assistant |
+| 15 | Lift the Modal spend limit so the pipeline can run at all | **Blocked on the owner 2026-09-11** — every Modal call is refused with `workspace billing cycle spend limit reached`; the scheduled sweep has not run since 2026-09-10 15:50 GMT and book `21c849d4…` (757 files, safely stored) has been at `inspecting` since 07:36:09 GMT. Lift it in the Modal dashboard and the sweep picks the book up within two minutes; no re-upload is needed. EL-115 | **owner** |
 
 Steps 2–6 are complete and the service is deployed. The 20-page pilot proved
 R2, Postgres and Modal working together, unattended, with correct page order
@@ -173,6 +175,120 @@ The 700-page pilot is what turns that into real material.
 Owner decisions still open are listed at the end of `docs/WEBSITE.md`: a
 custom domain, a contact address for the privacy page, and whether to load
 analytics at all.
+
+## The page that did not look like its photograph (2026-09-03)
+
+The owner put the cloud PDF of page vii beside its photograph (05:18 GMT)
+and asked why they looked nothing alike. The direction that followed is the
+rule the E-Book Studio now works to: **the output page looks like the
+photographed page** — the same space, the same type size, the same emphasis,
+one page per page, and nothing on it the photograph does not show.
+
+What was wrong, in order of damage, and what changed:
+
+- **The face.** Render has no Times New Roman, so the PDF fell to DejaVu
+  Serif, 27.9% wider on the same text. Page vii's 346 words fit a Times
+  page with 0.7 in to spare and overflowed a DejaVu one by 1.1 in, so one
+  photographed page became two PDF pages, both numbered "v", and every page
+  after them changed sides. Local proofs never showed it because macOS has
+  Times. `assets/fonts/` now carries Liberation Serif (OFL; four faces),
+  metric-identical to Times and covering the Ghanaian and phonetic letters,
+  first in the candidate list on every machine. EL-112.
+- **The folio.** The reader read "vii"; the parser accepted digits only; the
+  front matter was renumbered by counting from the title page and "v" was
+  printed without an estimate mark. Roman folios are now parsed, kept as a
+  sequence apart from the arabic one, and printed as read; an unnumbered
+  sheet among them is estimated as "vi?". EL-113.
+- **The page itself.** Running heads composed from the title, drop folios,
+  forced recto openings, italic-indented set-off passages, conventional
+  indents, no emphasis. The reading schema now carries `emphasis` spans,
+  per-block `alignment` and the printed folio's position (prompt
+  `mdcs-layout-v7-emphasis-alignment`; old readings validate and render
+  plain). `mdcs/page_facsimile.py` derives the book's one body size and
+  leading from its own paragraphs (word-weighted medians of per-block
+  fits), a text block from the median box extents, and places every block
+  relative to the page's first block, scaled by the page's own text width,
+  never overlapping; headings take their size from their width, set-off
+  passages keep the body size, alignment comes from the reader or the box,
+  and a page that would overflow closes its gaps and then tightens leading
+  and size in small steps before it is ever allowed to run on. Both
+  exports follow the plan; the page's own running header and folio are the
+  only furniture. EL-114.
+
+Verified: 1,068 tests green (`.venv/bin/python -m pytest tests -q`); the
+real 49-page pilot (book `c855c530`) read from the pipeline database and
+built locally — PDF in 0.3 s; 45 planned pages, 48 PDF pages because the
+generated contents (99 entries) runs to four; no photographed page ran on
+(a page that fits is one flowable and cannot), two pages squeezed (gaps
+closed on one, leading 0.94 on the other); pages v–viii rasterised and
+compared with their photographs: same paragraphs, signature at the right,
+note centred, folios as printed at the foot. The Word file opens in macOS
+`textutil` (11,196 words) with 45 sections, one per planned page, at
+6.75 × 9 in and exact leading throughout.
+
+Not yet true, and worth knowing before the 700-page run:
+
+- **Emphasis exists only in new readings.** The pilot's pages were read
+  under prompt v6 and carry no `emphasis`, so case names still print roman
+  until those pages are read again (about 4¢ a page).
+- **The reader's boxes are the layout's evidence.** They were good on this
+  book (page 6's boxes matched the photograph within a few per cent), but
+  a reader that draws them loosely will loosen the spacing. Short blocks'
+  boxes are padded by every reader, which is why set-off passages are not
+  sized from them.
+- **A first line labelled as a running header** (the reader did this on
+  page 8) now prints at the head of the page instead of being dropped. Right
+  place to look next in the prompt.
+- **The photograph's aspect is assumed 4:3** in the cloud path, where image
+  dimensions are not stored; vertical spacing scales with that assumption.
+- **Nothing is committed or deployed.** The S-033 window holds the upload
+  files in the same tree; this work touched none of them.
+
+Research behind the font choice and the layout method is in
+[`FACSIMILE_RESEARCH.md`](FACSIMILE_RESEARCH.md).
+
+## The pipeline that stopped because the bill did (2026-09-11)
+
+**Nothing in the cloud pipeline has run since 2026-09-10 15:50 GMT.** Modal
+refuses every call from this workspace with
+`ResourceExhaustedError: Function call failed: workspace billing cycle spend
+limit reached`. That takes the two-minute `sweep` with it, so the pipeline has
+no clock either. **Only the owner can clear this**, in the Modal dashboard
+under the workspace's billing / usage spend limit. Nothing needs re-uploading
+and nothing is lost; once the limit is lifted the sweep resumes within two
+minutes and takes the waiting book on its own, because it is long past its
+thirty-minute inspection timer.
+
+Book `21c849d4…` — the sourcebook, Volume One (Part II) — is the book waiting.
+757 photographs (125 MB) reached R2 between 07:28:38 and 07:36:04 GMT on
+2026-09-11 and the browser wrote its completion marker, so the upload itself
+was clean. The book has been at `inspecting` since 07:36:09 with no page
+stubs, no total, and an empty `error` column; the interface shows "Counting
+the pages…" and can show nothing else. Its `updated_at` moved to 08:06:09 —
+exactly `INSPECTION_TIMEOUT_SECONDS` later — which is the stall retry firing
+and being refused in the same silence. It will keep doing that every half
+hour until the ceiling is lifted.
+
+Two things this cost, both recorded: the refusal is invisible to the person
+watching, because the upload panel's callers of `start_inspection` set
+`inspecting` first and turn a raised spawn into a transient warning (EL-115);
+and `modal app logs` prints nothing from the CLI, so the true liveness signal
+for the worker app is the *last used* date of the `mdcs-secrets` secret.
+
+Appearance, in the same window: the delete control on the Cloud reading page
+was drawing a solid dark patch with an invisible label beside the book's
+title, and the progress rail drew its empty track dark, so a book at nought
+sat under a bar that looked full. Both are Streamlit elements that no rule in
+`mdcs/styles.py` named — a popover trigger is not an `stButton` — and the
+first correction targeted a BaseWeb progress bar this Streamlit does not
+render, which is valid CSS that matches nothing (EL-116). Fixed against the
+test ids read out of the installed frontend bundle, with `tests/test_styles.py`
+guarding both appearances. Uncommitted, undeployed.
+
+Also uncovered and not fixed: on Streamlit 1.63.0 — what `streamlit>=1.60,<2`
+resolves to today, so what Render builds — 41 tests fail before any MDCS code
+runs, identically on a clean `git archive HEAD` export (EL-117). `.venv` was
+empty when this window looked.
 
 ## The 731-file upload, and what stopped it (2026-09-03)
 

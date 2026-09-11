@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-09-03 (Africa/Accra)**
+Last reviewed: **2026-09-11 (Africa/Accra)** — EL-115 to EL-117 added
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -3085,6 +3085,146 @@ close-up-check failure.
   forces the second candidate — a first candidate that exists but lacks
   `ɛ` — would need a font file with that gap and has not been written.
 
+## EL-112 — The server had no Times, and the substitute was a quarter wider
+
+- **Date:** 2026-09-03
+- **Status:** Resolved in code; production deployment pending at the time of
+  this entry
+- **Area:** E-Book Studio PDF export (`mdcs/complete_book_export.py`,
+  `assets/fonts/`)
+- **Observation:** The owner opened the finished PDF of a 49-page pilot of
+  the constitutional-law sourcebook beside the photograph of page vii and
+  found the spread unrecognisable: the one photographed page had become two
+  PDF pages, both numbered "v", with a running head across the top of the
+  left one that read "GYANDOHvAND GRIFFITHS' SOURCEBOOK …". Every local
+  proof of the same book had looked right.
+- **Evidence:** The font candidates were Times New Roman by absolute macOS
+  path, then DejaVu Serif. The Render image has no Times, so the cloud PDF
+  was set in DejaVu Serif, which measures 27.9% wider than Times on the same
+  text (1545 pt against 1208 pt for one sentence at 10.5 pt). Page vii's 346
+  words take 32 lines in Times — 6.67 in of a 7.35 in block — and 41 lines
+  in DejaVu, 8.48 in, so platypus ran the page on. The continuation kept the
+  first page's furniture, which is why "v" printed twice; and because a
+  recto/verso decision was made from the physical page count, every page
+  after the split changed sides. The running head was the book's 66-letter
+  title at its natural letter-spaced width, ~422 pt on a 432 pt page, never
+  fitted to the measure, with the folio drawn at the left margin on the same
+  baseline — the stray "v" inside the title is that folio.
+- **Correction / lesson:** MDCS now carries Liberation Serif (OFL 1.1;
+  regular, bold, italic, bold italic) under `assets/fonts/` and tries it
+  first everywhere. It is metrically identical to Times New Roman — 100.0%
+  of Times's width on the measured text — and covers Ɛɛ Ɔɔ Ŋŋ Ɖɖ Ƒƒ Ɣɣ Ɲɲ,
+  the IPA block and the combining tone marks (96/96, 112/112 and 208/208 of
+  the three Unicode blocks, checked from the files). The four faces are
+  registered as one family so `<b>` and `<i>` resolve to real faces. The
+  running head composed from the title is gone altogether (EL-114). The
+  lesson: a proof made on a machine with a font the server lacks proves
+  nothing about the server's output; the face a book is set in must travel
+  with the code, and be the same face on every machine.
+- **Prevention / next check:** `tests/test_complete_book.py::FacsimilePageTests`
+  builds a two-page book and asserts one PDF page per photographed page
+  through pymupdf. The first cloud export after deployment should be opened
+  at page vii and compared with its photograph; the page count of the PDF
+  must equal the render plan's.
+
+## EL-113 — Roman folios were read correctly and then thrown away
+
+- **Date:** 2026-09-03
+- **Status:** Resolved in code; production deployment pending
+- **Area:** Page numbering (`mdcs/continuity.py`, `mdcs/complete_book.py`)
+- **Observation:** The photograph prints "vii" at the foot and the reader
+  recorded "vii" in its page-number block; the PDF printed "v", with no
+  estimate mark, as though that were the printed number.
+- **Evidence:** `printed_page_number` matched `\d+` only, so every roman
+  folio in the front matter (44 of the pilot's 49 pages carried a readable
+  one) came back as "no printed number", and `_apply_numbering` fell to its
+  counting branch: title page i, copyright leaf ii, then iii, iv, v for the
+  pages printed v, vi, vii. The count started two pages later than the
+  book's own, and the result carried `NUMBER_ROMAN`, which is not marked as
+  an estimate — so an invented number looked printed, the thing EL-088
+  exists to prevent.
+- **Correction / lesson:** `printed_folio` now returns the value, the
+  numeral kind and the text as printed, for arabic and roman folios alike;
+  `printed_page_number` still returns arabic numbers only, because it orders
+  the body (`mdcs.sequencing`) and a front-matter xxiv must never sort after
+  page 1. The numbering treats roman and arabic as two sequences — separate
+  anchors, separate missing-page and backwards checks — so "vii then 1" is
+  the book's own order and not twenty-three missing sheets. A roman folio
+  prints as read, in lower case unless every roman folio in the book came
+  back capital (a reader that returns "V" for a printed "v" read the letter,
+  not its case); an unnumbered sheet among roman ones is estimated in that
+  sequence and marked "vi?". The lesson: a parser that accepts only the
+  common case discards the evidence it was given, and downstream code then
+  invents what it just threw away.
+- **Prevention / next check:** `tests/test_continuity.py` covers "vii",
+  "XV", "p. xii", "[iv]" and rejects "mix", "did", "civil";
+  `tests/test_complete_book.py` builds v · (unnumbered) · vii · 1 and asserts
+  "v", "vi?", "vii", "1" with no backwards or missing-page notice.
+
+## EL-114 — A page re-typeset by house convention is not the page that was photographed
+
+- **Date:** 2026-09-03
+- **Status:** Resolved in code; production deployment pending. Emphasis on
+  pages already read is recovered only by reading them again.
+- **Area:** E-Book Studio exports and reading schema
+  (`mdcs/page_facsimile.py`, `mdcs/complete_book_export.py`,
+  `mdcs/layout.py`, `mdcs/vlm.py`)
+- **Observation:** Owner direction, 2026-09-03 05:38 GMT: the output page
+  must look the same as the photograph — the same space, the same type
+  size, the same emphasis; what is on the page stays as it is. Against that,
+  the export was a trade-book re-typesetting: a 6 × 9 in trim with its own
+  margins, a running head composed from the book's title on every verso and
+  the chapter title on every recto, drop folios on chapter openings, a blank
+  verso forced before each chapter, every set-off passage indented and
+  italic, first-line indents by convention rather than as printed, and no
+  italic or bold anywhere, because the reading prompt said text fields hold
+  plain text only. On page vii the centred bold heading NOTE FROM THE
+  EDITORS came out as an italic indented line and the right-hand signature
+  "K.K. / S.O.G. Jr." lost its alignment — the Gemini fallback had labelled
+  both as set-off passages, and the export had nothing but the label to go
+  on although the reading's bounding boxes put one centred and the other at
+  the right margin.
+- **Evidence:** The two screenshots of 05:18–05:19 GMT, the block kinds and
+  boxes of page 6 in the pipeline database (read only), and the export
+  code's `render_page` and `_furniture_plan` of that date.
+- **Correction / lesson:** Three layers. *Schema and prompt:* every block
+  now carries `emphasis` (the exact printed fragments set italic, bold or
+  bold italic; the text stays plain and a span that no longer matches is
+  simply not styled, so an edit can never lose a word to it), every block
+  kind carries its `alignment`, and the page records where its printed
+  number sits; the prompt asks for them and for boxes tight to the ink
+  (`mdcs-layout-v7-emphasis-alignment`). Old readings validate unchanged and
+  render plain. *Layout:* `mdcs/page_facsimile.py` derives one body size
+  and leading for the book — the word-weighted median of every paragraph's
+  fitted size — and a text block from the median box extents, then places
+  each block relative to the page's own first block, scaled by the page's
+  own text width, never above the block before it; headings are sized from
+  their own width when long enough to trust, set-off passages keep the body
+  size (a short block's box is drawn a third too wide by every reader);
+  alignment comes from the reader or, failing that, from the box; camera
+  drift under 5% of the measure snaps flush; a page that would overflow has
+  its gaps closed, then its leading and size reduced in small steps, and
+  runs on only if even that fails. *Export:* both formats follow the plan
+  block for block, print the page's own running header and folio where the
+  page prints them and nothing else, and no longer force recto openings.
+  The lesson: a finished page can be structurally valid, well set and wrong,
+  because "well set" was the house's convention and not the original's; when
+  the reader already reports where and how a block is printed, the export's
+  job is to follow that evidence, not to improve on it.
+- **Prevention / next check:** `FacsimilePageTests` asserts, through
+  pymupdf, an italic case name in an italic face, a right-aligned bold
+  italic signature, a heading centred on the text block, the folio "vii" at
+  the foot and nothing at the head, and a second page's folio at the top
+  right; the Word edition is checked for the same alignment and runs. The
+  real 49-page pilot was built (0.3 s; 45 planned pages, 48 in the PDF
+  because the generated contents runs to four; no photographed page ran
+  on; two pages squeezed) and pages v–viii rasterised and compared with their photographs.
+  Not yet done: a page read with the new prompt — the pilot's pages carry
+  no emphasis, so italics appear only after a re-read; and the reader's
+  habit of labelling the first line of a continuation page as a running
+  header (page 8 of the pilot) now prints that line at the head of the page
+  rather than dropping it, which is better but not right.
+
 ## EL-110 — A transfer that stops moving never fails, and an outage spends the retry budget in seconds
 
 - **Date:** 2026-09-03
@@ -3238,6 +3378,25 @@ close-up-check failure.
   Gemini (page 6: 346 words, no gaps); they can be re-read on OpenAI later if
   the owner wants EL-095's structural parity.
 
+- **Update 2026-09-03 06:05 GMT — owner direction: take Anthropic out.**
+  Claude is out of the chain everywhere this window could reach:
+  `render.yaml` (key commented out, `MDCS_VLM_FALLBACK_PROVIDERS=gemini`),
+  `.env` (key commented out, list added — the local chain now resolves to
+  openai → gemini, `_provider_is_configured('claude')` False), the README
+  example, and the live Render environment (`MDCS_VLM_FALLBACK_PROVIDERS`
+  set to `gemini` and `ANTHROPIC_API_KEY` deleted through the API; no deploy
+  was triggered, so the running instance carries the old values until the
+  next deploy, and only the 'On this server' reading path uses them). The
+  Modal worker secret, where cloud pages are actually read, is **unchanged**:
+  the sandbox refused both a rewrite from the worker's own values and a
+  one-key `Secret.update`. The owner must add
+  `MDCS_VLM_FALLBACK_PROVIDERS=gemini` to `mdcs-secrets` in the Modal
+  dashboard (and may delete `ANTHROPIC_API_KEY` there). Modal's changelog:
+  a secret update reaches containers started after it, so the next book
+  read after the change uses the new chain; `modal deploy` is the
+  belt-and-braces. Until then every fallback on the worker still pays a
+  failed Claude call. The entry stays Open for the recording half.
+
 ## EL-113 — A book numbered before its upload finished cannot be finished by appending
 
 - **Date:** 2026-09-03
@@ -3296,3 +3455,114 @@ close-up-check failure.
   the owner's book: after the fill, expect photograph 48 at page 49, the
   old page 49 at 50 with its text unchanged, and the three strays at 52,
   54 and 55.
+
+## EL-115 — A pipeline whose only engine is a spawn it is no longer allowed to make
+
+- **Date:** 2026-09-11
+- **Status:** Open — the cause is the workspace's Modal spend limit, which
+  only the owner can lift. The silent-failure half is not yet fixed in code.
+- **Area:** Cloud pipeline (`mdcs/cloud/ingest.py`,
+  `mdcs/pages/cloud_pipeline.py`, `mdcs/cloud/modal_app.py`)
+- **Observation:** Owner, 07:46 GMT: "why is the app taking forever now?"
+  Book `21c849d4` (757 photographs, uploaded 07:28:38–07:36:04) had sat at
+  `inspecting` since 07:36:09 showing "Counting the pages…" with nothing
+  behind it. The site itself was healthy (`/_stcore/health` 200 in 1.5 s).
+- **Evidence:** `mdcs_pages` held no stub for the book and its `error`
+  column was null; R2 held all 757 source objects plus the browser's
+  `.done` marker, so the upload was complete. Modal reported
+  `FunctionStats(backlog=0, num_total_runners=0, num_running_inputs=0)` for
+  `inspect_book`, `modal container list` was empty, and the `mdcs-secrets`
+  secret's *last used* was 2026-09-10 15:50 GMT — sixteen hours earlier,
+  meaning the two-minute `sweep` had not run either. Spawning
+  `inspect_book` by hand returned the reason:
+  `modal.exception.ResourceExhaustedError: Function call failed: workspace
+  billing cycle spend limit reached`. The book's `updated_at` then moved to
+  08:06:09 — exactly `INSPECTION_TIMEOUT_SECONDS` after 07:36:09 — proving
+  the stall retry is alive and is being refused the same way every half
+  hour.
+- **Learning:** Two failures, and the expensive one is the second. (1) The
+  whole pipeline's clock and fan-out are Modal spawns, so a billing ceiling
+  stops everything at once, including the `sweep` written to rescue stalled
+  books. (2) The refusal is invisible. `advance_book` records a failed spawn
+  on the book (`except` → `set_book_status("failed", error=…)`), but the
+  two callers in the upload panel do not: `_absorb_late_arrivals` and the
+  missing-pages notice set `inspecting` first and turn a raised spawn into a
+  transient `st.warning`, leaving a book whose status says "working" and
+  whose error column says nothing. `inspecting` is also the one state the
+  interface offers no control out of, so a person watching it has no
+  evidence at all — which is exactly the state that makes someone re-upload
+  a book that is already safely stored.
+- **Prevention / next check:** Record the reason on the book whenever a
+  spawn is refused, from every caller, and let the dashboard say "the
+  reading service refused the work: …" instead of counting for ever. A
+  provider ceiling is a first-class pipeline state, not an exception. Worth
+  a cheap standing check too: the age of `mdcs-secrets`' *last used* is a
+  true liveness signal for the whole worker app, and `modal app logs` is
+  not — it prints nothing from this CLI.
+
+## EL-116 — A CSS rule can be valid, specific, !important — and match nothing
+
+- **Date:** 2026-09-11
+- **Status:** Resolved
+- **Area:** Appearance (`mdcs/styles.py`, `tests/test_styles.py`)
+- **Observation:** Owner, 08:0x GMT: a solid dark patch beside the book's
+  title on the Cloud reading page, with no readable word in it. It is the
+  delete control. `st.popover` renders its trigger as
+  `[data-testid="stPopoverButton"]` inside `[data-testid="stPopover"]` — a
+  `SECONDARY` button that is *not* inside `[data-testid="stButton"]`, so not
+  one of the button rules in `styles.py` reached it and it kept a paint of
+  its own with the page's near-black text for a label.
+- **Evidence:** Read out of the installed frontend bundle rather than
+  guessed: `index.ByR4Z2EF.js` builds the trigger with `kind` `G.SECONDARY`
+  and `data-testid` `stPopoverButton`; `ProgressBar.BQyexDVK.js` builds the
+  rail as `data-testid="stProgressBarTrack"` (`backgroundColor:
+  theme.colors.secondaryBg`, `overflow:hidden`) wrapping a full-width child
+  (`backgroundColor: theme.colors.secondary`) that is slid into view with
+  `translateX(value-100%)`.
+- **Learning:** The first attempt at the rail targeted
+  `[data-baseweb="progress-bar"] > div`, which this Streamlit does not
+  render at all. It was valid CSS, it was `!important`, it passed review by
+  eye, and it painted nothing — a failure mode with no error anywhere. A
+  selector is a claim about someone else's DOM, and the installed frontend
+  is the only place that claim can be checked. Two consequences also worth
+  keeping: the rail's empty state depends on the track's `overflow:hidden`,
+  because the fill is always full width; and anything Streamlit renders
+  outside `stButton`/`stDownloadButton` — popovers today, whatever tomorrow
+  — is unstyled by this file until it is named.
+- **Prevention / next check:** `tests/test_styles.py` renders the stylesheet
+  in both appearances and asserts the popover trigger sits on the page
+  surface with an explicit label colour, that the rail's track is the quiet
+  surface and only its fill carries the accent, that the accent is not a
+  shade of its own background in either appearance, and that no rule waits
+  for a BaseWeb progress bar. Grep the installed bundle
+  (`streamlit/static/static/js`) for a `data-testid` before writing a rule
+  against it.
+
+## EL-117 — The test suite does not survive the Streamlit the deployment installs
+
+- **Date:** 2026-09-11
+- **Status:** Open
+- **Area:** Testing (`tests/test_app.py`, `tests/test_landing.py`,
+  `tests/test_cloud_pipeline_page.py`, `tests/test_complete_book_page.py`)
+- **Observation:** On Streamlit 1.63.0 — what `streamlit>=1.60,<2` resolves
+  to today, so what Render builds — 41 tests fail before any MDCS code is
+  reached.
+- **Evidence:** Same 41 failures on a clean `git archive HEAD` export as on
+  the working tree, so they are the environment and not anyone's change. 37
+  are `FileNotFoundError: AppTest script not found at …/tests/app.py`:
+  `AppTest.from_file("app.py")` now resolves relative to the *calling file*
+  rather than the working directory. The other 4 are
+  `AppTestError: Cannot update a disabled button widget
+  (key='cloud_book_delete_commit_…')`: AppTest now refuses to click a
+  disabled widget, and the delete-commit button is disabled until its
+  checkbox is ticked.
+- **Learning:** "1068 passed" was true of a pinned interpreter that no
+  longer exists — `.venv` was empty when this window looked (recreated
+  2026-09-11 07:28 with nothing but pip and setuptools). A green suite is
+  green against one resolved dependency set, and an unpinned range quietly
+  changes that set under you.
+- **Prevention / next check:** Pass an absolute path to `AppTest.from_file`
+  (the repository root is two parents up from a test file), and drive the
+  delete tests through the checkbox that arms the button rather than
+  clicking it disabled. Then rebuild `.venv` from `requirements.txt` and
+  record which Streamlit the number belongs to.

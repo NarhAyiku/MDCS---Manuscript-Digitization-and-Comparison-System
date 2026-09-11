@@ -60,6 +60,11 @@ def apply_theme(dark_mode: bool) -> None:
             "warning": "#D5B16D",
             "danger": "#DF8B84",
             "info": "#8FB6D9",
+            # The filled half of a progress rail and anything else that has
+            # to read as "this is the live colour" on its own background.
+            # The dark appearance needs the light olive: the brand olive is
+            # a shade of the page there, not a mark on it.
+            "accent": "#A6AC80",
             "shadow": "rgba(0,0,0,.22)",
             "scheme": "dark",
             # Alert surfaces are tinted from the status colours so the body
@@ -87,6 +92,7 @@ def apply_theme(dark_mode: bool) -> None:
             "warning": "#916A24",
             "danger": "#9B3D36",
             "info": "#2F5D80",
+            "accent": "#464836",
             "shadow": "rgba(34,37,31,.08)",
             "scheme": "light",
             "success_tint": "rgba(46,106,69,.09)",
@@ -123,6 +129,7 @@ def apply_theme(dark_mode: bool) -> None:
           --mdcs-warning: {colors["warning"]};
           --mdcs-danger: {colors["danger"]};
           --mdcs-info: {colors["info"]};
+          --mdcs-accent: {colors["accent"]};
           --mdcs-shadow: {colors["shadow"]};
           /* Native scrollbars, form widgets, and popups follow the in-app
              appearance toggle instead of the operating-system preference. */
@@ -701,6 +708,62 @@ def apply_theme(dark_mode: bool) -> None:
           box-shadow:0 18px 44px var(--mdcs-shadow);
           width:min(23rem, 92vw) !important;
           max-width:min(23rem, 92vw) !important;
+        }}
+        /* A popover trigger in the main column is not an
+           [data-testid="stButton"], so not one of the button rules above
+           reaches it. Left to Streamlit it took the theme's dark primary
+           as its background and kept the page's near-black text colour for
+           its label: a solid dark patch beside the book's title with an
+           invisible word in it. Deleting a book is also not an action that
+           should be the loudest thing on the page, so it is drawn as the
+           quiet twin of the button next to it and only turns dangerous
+           under the hand that is reaching for it.
+        */
+        [data-testid="stMainBlockContainer"] [data-testid="stPopover"] button,
+        [data-testid="stMainBlockContainer"] [data-testid="stPopoverButton"] {{
+          background:var(--mdcs-surface) !important;
+          border:1px solid var(--mdcs-border) !important;
+          color:var(--mdcs-text) !important;
+          font-weight:600;
+        }}
+        [data-testid="stMainBlockContainer"] [data-testid="stPopover"] button * {{
+          color:var(--mdcs-text) !important;
+          fill:var(--mdcs-text) !important;
+        }}
+        [data-testid="stMainBlockContainer"] [data-testid="stPopover"]
+        button:hover,
+        [data-testid="stMainBlockContainer"] [data-testid="stPopover"]
+        button[aria-expanded="true"] {{
+          background:{colors["danger_tint"]} !important;
+          border-color:{colors["danger_edge"]} !important;
+          color:var(--mdcs-danger) !important;
+        }}
+        [data-testid="stMainBlockContainer"] [data-testid="stPopover"]
+        button:hover *,
+        [data-testid="stMainBlockContainer"] [data-testid="stPopover"]
+        button[aria-expanded="true"] * {{
+          color:var(--mdcs-danger) !important;
+          fill:var(--mdcs-danger) !important;
+        }}
+        /* The same omission drew the progress rail. A book that has not
+           been counted yet is at zero, and an unstyled rail took a dark
+           fill for its empty track — so "Counting the pages…" sat above a
+           bar that looked completely full. The track is the page's quiet
+           surface and only the read part carries the accent, which is what
+           makes nought look like nought.
+        */
+        [data-testid="stProgressBarTrack"] {{
+          background:var(--mdcs-surface-alt) !important;
+          border:1px solid var(--mdcs-border) !important;
+          border-radius:999px !important;
+          overflow:hidden !important;
+        }}
+        /* The filled half is a full-width block slid into view from the
+           left, not a box that grows, so it is the track's clipping that
+           makes nought read as nought — which is why the rule above keeps
+           the overflow it was given. */
+        [data-testid="stProgressBarTrack"] > div {{
+          background:var(--mdcs-accent) !important;
         }}
         /* The delete confirmation opens over the page, not the sidebar. */
         .st-key-delete_batch_confirm button:not(:disabled) {{
