@@ -1,6 +1,6 @@
 # MDCS Build Status and Context Handoff
 
-Last verified: **2026-09-11 (Africa/Accra)** — step 15 added: the cloud pipeline is stopped by a Modal spend limit
+Last verified: **2026-09-11 (Africa/Accra)** — the suite is green again against the Streamlit the deployment installs (1,111 passed, 88 subtests, steps 16-18); earlier the same day the spend limit came off and the pipeline read 738 of 757 pages in ten minutes before the rest were cancelled mid-flight (steps 7 and 15, EL-118)
 
 Current state: **authenticated Render web app with live R2, Postgres and Modal workers; not production-ready**
 
@@ -27,7 +27,7 @@ scales before entrusting it with a 700-page book.
 | 4b | Deploy the web service itself to Render | **Done and reverified 2026-09-02** — `e9b1319` is live at https://mdcs.onrender.com, all 20 environment variables are present, R2 CORS allows the production origin, and a one-off job in that exact image successfully called Modal's zero-page `read_book` path. The live browser upload itself is still unexercised | assistant |
 | 5 | Smoke test 1 — a 3-page synthetic PDF, end to end | **Done 2026-08-31** — real browser upload, storage, local reader, Postgres results, Word and PDF export all verified; 3/3 read, 0 failed | shared |
 | 6 | Smoke test 2 — a 20-page book; close the tab midway; build the Word file | **Done 2026-09-02 for the pipeline, not the UI** — 20 disposable pages via presigned PUT, `spawn_map`, and export: 20/20 read, 0 failed, 46s wall clock against 347s of summed read time (7.5x), body order strictly ascending, both editions built. Nothing polled while it ran. The browser half — uploading through the live page at mdcs.onrender.com — is still unexercised | shared |
-| 7 | Smoke test 3 — the 700-page book; watch time, memory, and the bill | **Unblocked, not yet attempted.** Steps 9 and 10 are live on Render at `f988b85` (verified 15:05 GMT 2026-09-02, S-021). The owner's first attempt on 2026-09-02 came out 45 pages long; see step 9 and EL-097. `max_containers=40` caps the fan-out, so 700 pages is roughly 40 pages in flight at a median 14.5s each | shared |
+| 7 | Smoke test 3 — the 700-page book; watch time, memory, and the bill | **Done 2026-09-11 — the 757-page book read end to end.** `complete` at 09:38:54 GMT: 757/757 pages, 261,773 words, 239 unclear words, zero page errors, `page_number` 1-757 with no gap or duplicate. Along the way: The spend ceiling was lifted and book `21c849d4` (757 photographs) read **738 pages in ten minutes** — 09:09:34 to 09:19 GMT, 254,354 words, zero page errors, 234 unclear words flagged. Time and memory are answered: the fan-out is fast and nothing fell over. Then Modal cancelled every in-flight input at 09:19:51 and 19 pages froze at `running`; the book recovers itself 30 minutes after the last page activity. EL-118. Earlier note: Steps 9 and 10 are live on Render at `f988b85` (verified 15:05 GMT 2026-09-02, S-021). The owner's first attempt on 2026-09-02 came out 45 pages long; see step 9 and EL-097. `max_containers=40` caps the fan-out, so 700 pages is roughly 40 pages in flight at a median 14.5s each | shared |
 | 8 | Give MDCS a public face: static site, real page sources, custom 404 | **Done 2026-09-02** — `site/` built from `site_src/`, `mdcs-site` added to `render.yaml`, app shell rebranded at image-build time. Not yet deployed; the custom domain and a contact address are owner decisions | assistant + **owner** |
 | 9 | Make a several-hundred-page upload survive, and never lose an edition to the other | **Done and live 2026-09-02** — `6fc29ff`, deployed 10:11 GMT: upload heartbeat and completion marker, late-arrival recovery, add-more-pages, numeric slot ordering, independent Word/PDF builds, a carried Unicode font. EL-097 and EL-098 | assistant |
 | 10 | Give the pipeline a clock, and make every transition a claim | **Done and live 2026-09-02** — `59a4ee3` on Render plus `modal deploy`, with `e04c044` for EL-099; proven unattended twice — scheduled sweep, inspection chained into reading, conditional status claims, stalled-fan-out recovery, parallel and batched inspection, a slot cursor that outlives one send, upload liveness that a stale `done` cannot override. 907 tests green. EL-099 to EL-104 | assistant |
@@ -36,7 +36,11 @@ scales before entrusting it with a 700-page book.
 | 13 | Make the upload panel survive a stall, an outage and a dropped websocket | **Done and live 2026-09-03** — `7dc7ab1`, Render deploy `dep-dacglu6gekts73clvjig` live 05:52:48 GMT, health 200; `modal deploy` 05:52:04 GMT from the committed tree, sweep probed remotely and returned. Originally: the owner's second 731-file attempt (22:43 GMT, 2026-09-02) stalled for twelve minutes on four hung transfers, the server planned the 49 files present, and the tab's reconnect came back to a fresh session with 682 files gone. Three faults, three fixes: a 60-second no-progress watchdog abandons and resends a hung transfer; a failure with no status is probed with a heartbeat and, if the line is down, every worker shares one wait of up to 30 minutes that spends no retry; `server.disconnectedSessionTTL=7200` in the image and the local config so the session, the sign-in and the panel outlive a dropout. The server side — never binding a book until every numbered slot of the announced selection exists, hiding the exports of a partial book, a failed file keeping its slot — is the S-028 Codex window's concurrent work in the same tree. EL-110, EL-111; the server rule is EL-109 | assistant |
 | 14 | Make the finished page look like its photograph | **Done in code 2026-09-03, uncommitted** — owner direction: same space, same type size, same emphasis, nothing invented. The cloud PDF of page vii had come out as two pages numbered "v" under a running head the folio was printed into: the server had no Times and set the book in DejaVu Serif, 28% wider (EL-112); roman folios were parsed as nothing and the front matter renumbered by counting (EL-113); and the export re-typeset every page by trade convention, dropping emphasis and alignment (EL-114). Now: Liberation Serif vendored and first everywhere; roman and arabic folios as two sequences, printed as read; `emphasis`, `alignment` and folio position in the reading schema and prompt (v7); `mdcs/page_facsimile.py` plans each page from the reader's boxes — one book size and leading, blocks anchored where the photograph has them, squeezed rather than split — and both exports follow it. 1,068 tests green; the real 49-page pilot builds in 0.3 s, page for page (the generated contents alone spans several). Pages read before v7 render plain; italics return with a re-read | assistant |
 | 14 | Finish an interrupted upload in place, without duplicates and in order | **Done and live 2026-09-03** — in `7dc7ab1`, same Render and Modal deploys as row 13; first real use (the owner's sourcebook) still ahead. Originally: owner direction: continue the sourcebook rather than delete it. The panel gained a fill mode (choose the whole set again; the places already stored are skipped and counted on screen; only the missing files go, each to its own place; a wrong set is refused by count and by size). Inspection now numbers pages by slot order and moves existing pages — readings, corrections and pictures intact — when a lower slot arrives late (`db.renumber_pages`, two-phase); page image keys carry a token so a moved page's picture cannot be overwritten. A partial finished book offers **Finish this upload**. 1,060 tests green. EL-113 | assistant |
-| 15 | Lift the Modal spend limit so the pipeline can run at all | **Blocked on the owner 2026-09-11** — every Modal call is refused with `workspace billing cycle spend limit reached`; the scheduled sweep has not run since 2026-09-10 15:50 GMT and book `21c849d4…` (757 files, safely stored) has been at `inspecting` since 07:36:09 GMT. Lift it in the Modal dashboard and the sweep picks the book up within two minutes; no re-upload is needed. EL-115 | **owner** |
+| 15 | Lift the Modal spend limit so the pipeline can run at all | **Done 2026-09-11 — lifted, and the book read through.** The ceiling came off before 09:09 GMT and the pipeline ran at once — see step 7. At 09:19:51 every in-flight input was cancelled from the provider's side with no deployment of ours behind it, which is what a ceiling reached mid-run looks like. Check `modal.com/settings/rose-scottman/usage`. Book `21c849d4` is at `reading`, 738/757 done, and the sweep resends only the outstanding 19 at 09:51:09 GMT. EL-115, EL-118 | **owner** |
+| 16 | Tell an unreadable photograph apart from a dropped connection, and stop guessing the appearance | **Done in code 2026-09-11, uncommitted, not deployed** — the owner's 1,510-file upload filled the console with `net::ERR_FILE_NOT_FOUND` against R2: Chrome's name for a request body it could not read off the disk, which fails identically to a dead socket. The panel called it "the connection dropped" and could route it into the shared thirty-minute outage wait. Now one byte is read after any status-0 failure: unreadable is never an outage, is still retried, and is named for what it is. The panel also drew as a black slab on a cream page — an iframe asks the *operating system* for the appearance while the page asks the reader's Dark mode switch — so `styles.palette()` is lifted out of `apply_theme` and handed to the frame, `color-scheme` stated outright. EL-119, EL-120 | assistant |
+| 17 | Let a person ask whether every page actually went up | **Done in code 2026-09-11, uncommitted, not deployed** — owner direction (2026-09-11): a way to check again that all the pages have been uploaded, so the ones that failed get another chance. `ingest.upload_gaps` lists the bucket now and names the empty numbered places (`describe_slots` runs them together: "page 1,201-1,510"); **Check what reached storage** sits under every upload panel. It reports and does not act — a second route into the fill would be one that could be pressed mid-upload, tearing the running panel and its queue off the page (EL-097) — so it points at the panel already on screen, and says "still sending" rather than a shortfall while the browser is live | assistant |
+| 18 | Make the suite green against the Streamlit the deployment installs | **Done 2026-09-11, uncommitted** — EL-117's own prescription, carried out: `APP_SCRIPT` (absolute) replaces `AppTest.from_file("app.py")`; arming widgets get their own `.run()`; the two tests whose point was an unarmed click assert `.disabled` and prove the Python-side guard directly. `.venv` was gone and was rebuilt from `requirements.txt`; `pymupdf` is a test-only import it does not carry and had to be installed by hand. 1,111 passed, 88 subtests, 42.4s | assistant |
+| 19 | Stop a page reload from signing the visitor out | **Done in code 2026-09-11, uncommitted, not deployed** — owner direction: "every time there is a hard refresh, the app doesn't log the user out". It did, and a redeployment did it to everyone at once, because `st.session_state` is keyed to the WebSocket connection. Now a signed-in visit leaves 32 random bytes in a cookie whose SHA-256 keys a new `mdcs_sessions` table; the Supabase tokens stay server-side, so `auth.py`'s promise that "the access token never round-trips through the page" still holds. The row's life slides forward on every visit, so thirty days means thirty days of absence; signing out deletes the row and takes the cookie back. The table is created on first use like the correction columns, so no manual SQL step. EL-121 | assistant |
 
 Steps 2–6 are complete and the service is deployed. The 20-page pilot proved
 R2, Postgres and Modal working together, unattended, with correct page order
@@ -246,6 +250,39 @@ Not yet true, and worth knowing before the 700-page run:
 
 Research behind the font choice and the layout method is in
 [`FACSIMILE_RESEARCH.md`](FACSIMILE_RESEARCH.md).
+
+## Signed in, and staying that way across a reload (2026-09-11)
+
+A hard refresh signed the owner out. So did each of the morning's two
+deployments, which is how it came up twice in an hour. The cause is not a
+bug in `mdcs.auth` but the thing it was built on: `st.session_state` lives
+for one WebSocket connection, and a reload asks for a new one.
+
+What now survives a reload is a cookie holding 32 random bytes. That value
+means nothing on its own — its SHA-256 is the primary key of `mdcs_sessions`,
+and the Supabase access and refresh tokens live in that row, on the server.
+So the security note at the top of `mdcs/auth.py` is still true, a stolen
+cookie can be cancelled by deleting one row instead of waiting an hour for a
+token to age out, and a leaked backup of the table is a list of hashes.
+
+Three Streamlit facts shaped it, all recorded in EL-121: the server can read
+cookies (`st.context.cookies`) but has no way to write one, so the write is a
+script in a zero-height iframe reaching `window.parent.document`; signing in
+ends in `st.rerun()`, so the instruction to the browser is queued and said on
+the next run; and Supabase refreshes its access token hourly, so the row is
+written through in place rather than minting a cookie each time.
+
+The table is created on first use (`db.ensure_session_table`), the way the
+correction columns are, so an existing deployment needs no manual SQL. It is
+revoked from `anon` and `authenticated`, has row-level security on, and is
+kept out of the commented "grant it back" example at the foot of
+`schema.sql` — a session row is a credential. Sessions last thirty days of
+absence, slid forward on every visit.
+
+Not verified in a browser: the cookie write goes through a component iframe,
+and no browser could be driven from this sandbox. The unit tests cover the
+server half and a stand-in browser; the first real reload after deployment is
+the test that matters.
 
 ## The pipeline that stopped because the bill did (2026-09-11)
 

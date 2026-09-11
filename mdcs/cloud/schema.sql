@@ -4,12 +4,14 @@
 -- SQL Editor > New query > paste > Run). It is idempotent, so running it
 -- again after an upgrade is safe.
 --
--- Two tables. A book is the parent record created the moment an upload is
+-- Three tables. A book is the parent record created the moment an upload is
 -- offered a destination; a page is one unit of work, created as a stub by
 -- the inspection task and completed in place by whichever worker picks it
 -- up. There is deliberately no third table for "results": a page's result
 -- lives in the row that asked for it, so a page is never half-recorded in
--- two places.
+-- two places. The third, `mdcs_sessions`, belongs to the web application
+-- rather than the pipeline: it is what keeps a signed-in person signed in
+-- across a page reload.
 
 create extension if not exists "pgcrypto";
 
@@ -101,6 +103,33 @@ alter table mdcs_pages
     add column if not exists corrected_at   timestamptz;
 
 
+-- A signed-in visitor's session, so a page reload does not sign them out.
+-- Streamlit keys its session state to a WebSocket connection, so a refresh
+-- opens a new one and the visitor is back at the sign-in form. The browser
+-- therefore has to hold something — and what it holds is deliberately
+-- worthless on its own: a random value whose SHA-256 is `token_hash` here.
+-- The Supabase tokens never leave this side of the wire, and a session can
+-- be ended by deleting its row rather than by waiting for a token to age
+-- out. The application creates this table itself on first use
+-- (`mdcs.cloud.db.ensure_session_table`), so an existing deployment needs
+-- no manual step.
+create table if not exists mdcs_sessions (
+    token_hash    text        primary key,
+    user_id       uuid,
+    email         text,
+    access_token  text        not null,
+    refresh_token text        not null,
+    token_expires bigint,
+    created_at    timestamptz not null default now(),
+    last_seen_at  timestamptz not null default now(),
+    -- Slid forward on every visit, so a session ends after a month away
+    -- rather than a month after it began.
+    ends_at       timestamptz not null
+);
+
+create index if not exists mdcs_sessions_ends_at_idx
+    on mdcs_sessions (ends_at);
+
 -- ---------------------------------------------------------------------------
 -- Access control
 --
@@ -136,16 +165,21 @@ begin
     if exists (select 1 from pg_roles where rolname = 'anon') then
         execute 'revoke all on mdcs_books from anon';
         execute 'revoke all on mdcs_pages from anon';
+        execute 'revoke all on mdcs_sessions from anon';
     end if;
     if exists (select 1 from pg_roles where rolname = 'authenticated') then
         execute 'revoke all on mdcs_books from authenticated';
         execute 'revoke all on mdcs_pages from authenticated';
+        -- Never granted back below, unlike the other two: a session row is
+        -- a credential, and no browser has any business reading one.
+        execute 'revoke all on mdcs_sessions from authenticated';
     end if;
 end
 $$;
 
 alter table mdcs_books enable row level security;
 alter table mdcs_pages enable row level security;
+alter table mdcs_sessions enable row level security;
 
 -- If a browser ever needs to read a book through the REST API directly,
 -- grant it back narrowly and add these. `mdcs_pages` has no owner column of

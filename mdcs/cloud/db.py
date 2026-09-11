@@ -93,6 +93,40 @@ alter table mdcs_pages
 
 
 
+#: The table that keeps a signed-in visitor signed in across a page reload.
+#:
+#: Streamlit keys ``st.session_state`` to a WebSocket connection, so a hard
+#: refresh opens a new connection and the visitor lands back at the sign-in
+#: form with everything they were doing gone. The fix has to put *something*
+#: in the browser, and what goes there is deliberately worthless: a random
+#: value whose SHA-256 is the key of this table. The Supabase tokens stay on
+#: this side of the wire, which is the promise ``mdcs.auth`` was written
+#: around, and a session can be ended from the database rather than only by
+#: waiting for a token to expire.
+#:
+#: Created on first use like the correction columns, so a database that
+#: predates it needs no manual step.
+SESSION_TABLE_DDL = """
+create table if not exists mdcs_sessions (
+    token_hash    text        primary key,
+    user_id       uuid,
+    email         text,
+    access_token  text        not null,
+    refresh_token text        not null,
+    token_expires bigint,
+    created_at    timestamptz not null default now(),
+    last_seen_at  timestamptz not null default now(),
+    ends_at       timestamptz not null
+)
+"""
+
+#: Expiry is swept by age, so the sweep reads an index rather than the table.
+SESSION_INDEX_DDL = """
+create index if not exists mdcs_sessions_ends_at_idx
+    on mdcs_sessions (ends_at)
+"""
+
+
 #: Credentials must never reach a log or a screen, and a driver's connection
 #: error is one of the few places they could. Anything shaped like a URL with
 #: a password in it is removed before the message is shown.
@@ -348,6 +382,101 @@ def ensure_correction_columns() -> None:
     it is about to read are exactly its business.
     """
     _execute(PAGE_CORRECTION_DDL)
+
+
+# --- Signed-in sessions -----------------------------------------------------
+
+
+def ensure_session_table() -> None:
+    """Create the session table on a database that predates it."""
+
+    _execute(SESSION_TABLE_DDL)
+    _execute(SESSION_INDEX_DDL)
+
+
+def remember_session(
+    token_hash: str,
+    *,
+    user_id: str | None,
+    email: str | None,
+    access_token: str,
+    refresh_token: str,
+    token_expires: int | None,
+    lifetime_seconds: int,
+) -> None:
+    """Write, or refresh in place, the session behind one browser cookie.
+
+    Written in place rather than as a new row per token refresh: Supabase
+    hands out a new access token every hour, and minting a cookie each time
+    would both churn this table and ask the browser to swallow a new value
+    on a page it may be in the middle of using.
+    """
+    _execute(
+        """
+        insert into mdcs_sessions (
+            token_hash, user_id, email, access_token, refresh_token,
+            token_expires, ends_at
+        )
+        values (%s, %s, %s, %s, %s, %s, now() + %s * interval '1 second')
+        on conflict (token_hash) do update set
+            user_id       = excluded.user_id,
+            email         = excluded.email,
+            access_token  = excluded.access_token,
+            refresh_token = excluded.refresh_token,
+            token_expires = excluded.token_expires,
+            last_seen_at  = now(),
+            ends_at       = excluded.ends_at
+        """,
+        (
+            token_hash,
+            user_id,
+            email,
+            access_token,
+            refresh_token,
+            token_expires,
+            int(lifetime_seconds),
+        ),
+    )
+
+
+def load_session(token_hash: str, *, lifetime_seconds: int) -> dict[str, Any] | None:
+    """The live session behind a cookie, with its life extended by the visit.
+
+    The read and the extension are one statement so a session cannot be
+    read as live and then expire between two round trips, and so an ordinary
+    page load costs one query rather than two. An expired row returns
+    nothing and is left for the sweep: deleting from a read is how a slow
+    reader loses a session that was still valid when it started.
+    """
+    rows = _execute(
+        """
+        update mdcs_sessions
+           set last_seen_at = now(),
+               ends_at      = now() + %s * interval '1 second'
+         where token_hash = %s
+           and ends_at > now()
+        returning user_id, email, access_token, refresh_token, token_expires
+        """,
+        (int(lifetime_seconds), token_hash),
+        fetch="all",
+    ) or []
+    return dict(rows[0]) if rows else None
+
+
+def forget_session(token_hash: str) -> None:
+    """End one session now, everywhere it could have been used."""
+
+    _execute("delete from mdcs_sessions where token_hash = %s", (token_hash,))
+
+
+def forget_expired_sessions() -> int:
+    """Drop every session whose life has run out. Returns how many went."""
+
+    rows = _execute(
+        "delete from mdcs_sessions where ends_at <= now() returning token_hash",
+        fetch="all",
+    ) or []
+    return len(rows)
 
 
 # --- Books ------------------------------------------------------------------
@@ -1063,6 +1192,11 @@ __all__ = [
     "diagnose_connection_failure",
     "delete_book",
     "ensure_correction_columns",
+    "ensure_session_table",
+    "forget_expired_sessions",
+    "forget_session",
+    "load_session",
+    "remember_session",
     "get_book",
     "get_page",
     "last_page_activity",

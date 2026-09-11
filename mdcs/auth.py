@@ -50,6 +50,7 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 
 import streamlit as st
 
+from mdcs import auth_sessions
 from mdcs.config import FALSE_VALUES
 from mdcs.styles import BRAND_SERIF, brand_logo_uri
 
@@ -187,11 +188,37 @@ def _store_session(session: Any) -> None:
         "id": user.id,
         "email": user.email,
     }
+    # Also outside this connection, so a reload does not undo it. The tokens
+    # do not go to the browser; see `mdcs.auth_sessions`.
+    auth_sessions.remember(
+        user=st.session_state[_USER],
+        access_token=session.access_token,
+        refresh_token=session.refresh_token,
+        token_expires=session.expires_at,
+    )
+
+
+def _adopt_session(stored: dict[str, Any]) -> None:
+    """Take up a session that outlived the connection that made it."""
+
+    st.session_state[_ACCESS_TOKEN] = stored.get("access_token")
+    st.session_state[_REFRESH_TOKEN] = stored.get("refresh_token")
+    st.session_state[_EXPIRES_AT] = stored.get("expires_at")
+    user = stored.get("user") or {}
+    st.session_state[_USER] = {
+        "id": user.get("id") or "",
+        "email": user.get("email") or "",
+    }
 
 
 def clear_session() -> None:
     for key in (_ACCESS_TOKEN, _REFRESH_TOKEN, _EXPIRES_AT, _USER):
         st.session_state.pop(key, None)
+    # A session cleared here is one that could not be refreshed or has been
+    # signed out of, so the row behind the cookie is dead too. Leaving it
+    # would let a reload walk straight back into a session this run has just
+    # decided is over.
+    auth_sessions.forget()
 
 
 def current_user() -> dict[str, Any] | None:
@@ -825,10 +852,23 @@ def require_sign_in() -> bool:
             return False
         return True
 
+    # A hard refresh, a new tab, or a redeployment gives this visitor a new
+    # WebSocket connection and therefore an empty session state. The cookie
+    # is what carries them over; the tokens themselves were never in it.
+    if not st.session_state.get(_ACCESS_TOKEN):
+        stored = auth_sessions.restore()
+        if stored:
+            _adopt_session(stored)
+
     # A visitor part-way through choosing a new password stays on the gate
     # even though the recovery link already signed them in.
     if _session_live() and st.session_state.get(_PANEL) != "recovery":
+        auth_sessions.sync_browser()
         return True
+
+    # Says whatever the browser is still owed — in practice, taking back the
+    # cookie of a session that has just ended.
+    auth_sessions.sync_browser()
 
     _render_sign_in()
     return False

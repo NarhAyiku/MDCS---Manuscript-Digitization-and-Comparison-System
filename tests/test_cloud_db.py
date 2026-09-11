@@ -589,6 +589,11 @@ class SchemaAgreementTests(unittest.TestCase):
         # `make_interval(secs => ...)` is how a claim measures staleness
         # against the database's own clock rather than the caller's.
         "make_interval", "secs",
+        # `excluded` is the row an upsert was *trying* to insert, not a
+        # table: `do update set x = excluded.x` is how a session row is
+        # written through on a token refresh. The columns it qualifies are
+        # still checked, since the guard reads the word after the dot too.
+        "excluded", "second",
     }
     #: Aliases the aggregate query invents for its own output.
     ALIASES = {
@@ -626,10 +631,13 @@ class SchemaAgreementTests(unittest.TestCase):
         names |= set(re.findall(r"create index if not exists (\w+)", schema))
         return names
 
-    def test_the_schema_declares_both_tables(self) -> None:
+    def test_the_schema_declares_every_table(self) -> None:
         names = self._schema_names()
         self.assertIn("mdcs_books", names)
         self.assertIn("mdcs_pages", names)
+        # The web application's own table: what keeps a signed-in person
+        # signed in across a reload.
+        self.assertIn("mdcs_sessions", names)
 
     def test_no_query_names_a_column_the_schema_does_not_have(self) -> None:
         known = self._schema_names() | self.VOCABULARY | self.ALIASES
@@ -677,18 +685,32 @@ class SchemaSecurityTests(unittest.TestCase):
 
     def test_the_rest_roles_are_stripped_of_every_privilege(self) -> None:
         for role in ("anon", "authenticated"):
-            for table in ("mdcs_books", "mdcs_pages"):
+            for table in ("mdcs_books", "mdcs_pages", "mdcs_sessions"):
                 self.assertIn(
                     f"revoke all on {table} from {role}",
                     self.schema,
                     f"{table} is still reachable by {role}",
                 )
 
-    def test_row_level_security_is_on_for_both_tables(self) -> None:
-        for table in ("mdcs_books", "mdcs_pages"):
+    def test_row_level_security_is_on_for_every_table(self) -> None:
+        for table in ("mdcs_books", "mdcs_pages", "mdcs_sessions"):
             self.assertIn(
                 f"alter table {table} enable row level security", self.schema
             )
+
+    def test_the_session_table_is_never_offered_back_to_a_browser(self) -> None:
+        """The file ends by showing how to grant the two content tables back
+        for direct REST reads. A session row is a credential, so it must not
+        appear in that offer even as a commented example."""
+
+        offers = [
+            line
+            for line in self.schema.lower().splitlines()
+            if "grant select on" in line
+        ]
+        self.assertTrue(offers, "the worked example has moved or gone")
+        for line in offers:
+            self.assertNotIn("mdcs_sessions", line)
 
     def test_no_permissive_policy_is_created(self) -> None:
         """RLS on with no policy denies every role but the owner, and the

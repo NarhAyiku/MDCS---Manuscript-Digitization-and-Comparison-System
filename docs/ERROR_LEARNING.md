@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-09-11 (Africa/Accra)** — EL-115 to EL-117 added; EL-115's silent-failure half resolved and deployed
+Last reviewed: **2026-09-11 (Africa/Accra)** — EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -3559,7 +3559,7 @@ close-up-check failure.
 ## EL-117 — The test suite does not survive the Streamlit the deployment installs
 
 - **Date:** 2026-09-11
-- **Status:** Open
+- **Status:** Fixed 2026-09-11 — see the update at the end of this entry
 - **Area:** Testing (`tests/test_app.py`, `tests/test_landing.py`,
   `tests/test_cloud_pipeline_page.py`, `tests/test_complete_book_page.py`)
 - **Observation:** On Streamlit 1.63.0 — what `streamlit>=1.60,<2` resolves
@@ -3584,3 +3584,220 @@ close-up-check failure.
   delete tests through the checkbox that arms the button rather than
   clicking it disabled. Then rebuild `.venv` from `requirements.txt` and
   record which Streamlit the number belongs to.
+- **Update, 2026-09-11 (another window, S-043):** done exactly as written,
+  and the count is now real. `APP_SCRIPT` — an absolute path built from
+  `Path(__file__)` — replaces every `AppTest.from_file("app.py")` in the
+  four modules. Where a widget arms a button, the arming `set_value` now
+  gets its own `.run()` so the button is enabled in the tree AppTest is
+  holding when it is clicked; where the point of the test was to click the
+  button *unarmed*, it asserts `.disabled` and proves the Python-side
+  re-check separately (the delete guard is driven directly with a pressed
+  button and an unticked checkbox, and nothing is deleted). `pymupdf` is a
+  test-only import that `requirements.txt` does not carry — 10 more
+  failures until it was installed by hand; it belongs in a dev requirements
+  file. **`.venv/bin/python -m pytest tests -q -p no:warnings` →
+  1,111 passed, 88 subtests, 42.4s, against Streamlit 1.63.0 on Python
+  3.11.9.**
+
+## EL-118 — A ceiling lifted mid-flight cancels the fan-out, and the stall clock is thirty times too slow for it
+
+- **Date:** 2026-09-11
+- **Status:** Observed; the recovery is correct but slow. No code change yet.
+- **Area:** Cloud pipeline (`mdcs/cloud/ingest.py` `READING_STALL_SECONDS`,
+  `mdcs/cloud/modal_app.py`)
+- **Observation:** The EL-115 spend limit was lifted and the pipeline
+  immediately did what it was built to do: book `21c849d4` (757
+  photographs) went to `reading` at 09:09:34 GMT and read **738 pages in
+  ten minutes** — 254,354 words, zero page errors, 234 unclear words
+  flagged. Then at 09:19:49–09:19:53 every input still in flight was
+  cancelled at once, and the book stopped four pages short of an edition
+  with 19 pages frozen at `running`.
+- **Evidence:** `modal app logs mdcs` returned one hundred lines and every
+  one of them was `Received a cancellation signal while processing input` /
+  `Successfully canceled input`, all inside four seconds — no traceback, no
+  timeout, no OOM. `modal container list` was empty afterwards. It was not
+  us: `modal app history mdcs` shows the newest deployment is v4 on
+  2026-09-03, and nothing in `mdcs/` calls `.cancel()` or `terminate` on a
+  Modal call. A cancellation of every in-flight input, from the provider's
+  side, with the workspace freshly at a raised ceiling, is the spend limit
+  being reached a second time. The 19 pages all have `attempts=1`, an
+  unchanged `started_at`, and a null `error`: they were never given back.
+- **Learning:** Two things. (1) **A spend ceiling is not a gate you pass
+  once.** EL-115 treated it as a door — refused at the spawn, recorded,
+  done. Raised, it becomes a wall you hit at speed *mid-run*, and the
+  failure looks completely different: not a refused spawn with a reason,
+  but a silent mass cancellation that leaves claimed pages claimed. Nothing
+  is recorded on the book because nothing raised anywhere the book could
+  see it. (2) **`READING_STALL_SECONDS = 1800` is tuned to the wrong
+  failure.** Thirty minutes is right for deciding a whole fan-out is lost
+  when a book's pages take minutes each. Here a page takes ~15 seconds and
+  738 of them took ten minutes, so 19 pages — about twenty seconds of
+  actual work — wait half an hour to be noticed. The recovery itself is
+  exactly right: `claim_stalled_book` plus `start_reading` resends only the
+  outstanding pages, nothing re-reads, nothing duplicates, and the 738 are
+  safe. It is only the clock that is wrong.
+- **Prevention / next check:** Scale the stall threshold to the book's own
+  observed pace rather than a constant — the median completed-page duration
+  times a generous factor, floored at a couple of minutes and capped at the
+  present 1800s — so a fast book recovers in minutes and a slow one still
+  gets its half hour. Consider also treating "no running container and
+  pages claimed" as its own signal, which is cheap to ask Modal and does
+  not depend on a clock at all.
+- **Correction to EL-115:** that entry says `modal app logs` "prints
+  nothing from this CLI". It printed here, and it was the only thing that
+  explained the stop. Try it before concluding the workers were never
+  reached; note it holds only about the last hundred lines, so a cause that
+  scrolled past is gone.
+
+## EL-119 — A file the browser cannot read fails exactly like a dropped connection
+
+- **Date:** 2026-09-11
+- **Status:** Fixed in code, not deployed
+- **Area:** Browser upload panel (`mdcs/cloud/uploader.py`)
+- **Observation:** The owner's 1,510-photograph upload of the sourcebook
+  filled the Chrome console with `Failed to load resource:
+  net::ERR_FILE_NOT_FOUND` against R2's presigned PUT URLs — the same eight
+  or so slots over and over, then silence, then the same again further on.
+  The panel's own account of it was green: "447 file(s) stored", nothing
+  listed as failed, and the server's line agreeing at 1,200 of 1,510 with
+  zero failures.
+- **Evidence:** `ERR_FILE_NOT_FOUND` on an `https://` URL is not a network
+  answer and not an R2 answer — it is Chrome saying it could not read the
+  *request body* off the disk. The request never left the machine. The
+  slots failing together were a contiguous window the width of the panel's
+  concurrency, so the whole in-flight set failed at the same instant and
+  recovered together: the folder went away and came back, which is what an
+  external volume that sleeps, or an iCloud/Drive folder materialising
+  files on demand, looks like from inside a browser. They eventually
+  stored, which is why the counts were honest.
+- **Learning:** Two faults, and the dangerous one is not the one that shows.
+  (1) **The diagnosis was wrong.** `XMLHttpRequest` reports an unreadable
+  body as `status 0`, which is byte-for-byte what a dead socket reports, so
+  the panel spent the retry budget and then told the person "the connection
+  dropped" — sending them to look at a line that was working. (2) **It was
+  routed as an outage.** `status === 0` asks `linkIsUp`, and on a line that
+  is genuinely flaky *and* a photograph that is genuinely unreadable the
+  answer is the shared `waitForLink` — every worker in the panel parked for
+  up to thirty minutes over one missing file.
+- **Prevention / next check:** `fileIsReadable` reads one byte through
+  `file.slice(0, 1).arrayBuffer()` after any status-0 failure. Unreadable
+  is never treated as an outage, is still retried (a file coming down from
+  iCloud is unreadable now and readable in a moment — this is why the
+  owner's upload survived), and when the retries are gone it is named for
+  what it is: moved, renamed, or still downloading. A browser too old for
+  `Blob.arrayBuffer` is given the benefit of the doubt rather than told its
+  files have vanished. Next time this appears in a console, look at the
+  *device*, not the connection.
+
+## EL-120 — An iframe asks the operating system what the appearance is; the page asks the reader
+
+- **Date:** 2026-09-11
+- **Status:** Fixed in code, not deployed
+- **Area:** Browser upload panel (`mdcs/cloud/uploader.py`), theming
+  (`mdcs/styles.py`)
+- **Observation:** The upload panel drew as a black slab in the middle of a
+  cream page. The studio was in its light appearance, the sidebar's Dark
+  mode switch was off, and every other element on the page was light.
+- **Evidence:** The panel is a sandboxed iframe, so its CSS
+  `prefers-color-scheme` is answered by the *operating system* — a Mac set
+  to dark — while everything outside the frame is painted by
+  `styles.apply_theme(dark_mode)` from the reader's own switch. Worse than
+  the tokens: `color-scheme: light dark` on the frame's `:root` had the
+  browser paint the frame's own canvas near-black, so even the margin
+  outside the panel's card was dark.
+- **Learning:** A component that renders in a frame cannot be allowed to
+  infer the appearance. There are two authorities and only one of them is
+  right, and the application already knows which. This is the same class of
+  fault as the low-contrast alerts noted in `styles.py` — Streamlit's theme
+  and the MDCS theme disagreeing — but with the frame boundary it is total
+  rather than a contrast ratio.
+- **Prevention / next check:** `styles.palette(dark_mode)` is lifted out of
+  `apply_theme` so non-widget surfaces can be painted from the same values;
+  `panel_html(..., dark=...)` writes them into the frame's `:root` and
+  states `color-scheme` outright; `render_uploader` reads
+  `st.session_state["dark_mode"]`. A test asserts the panel's tokens equal
+  the palette's in both appearances and that no `var(--mdcs-…)` is used
+  without being defined. Anything else MDCS ever renders in a frame gets
+  the appearance handed to it the same way.
+
+- **Update 2026-09-11 09:39 — the book finished, and the inference above was
+  wrong.** The 19 pages came back at about 09:34-09:38 and the book reached
+  `complete` at 09:38:54: 757/757 pages, 261,773 words, 239 unclear, zero
+  errors, `page_number` 1-757 with no gap and no duplicate. That is well
+  *before* the 09:51:09 stall deadline, so the recovery that saved it was
+  not `_reading_has_stalled` — Modal was accepting work again within
+  quarter of an hour of the cancellation, which the "spend ceiling reached
+  a second time" reading above does not explain. Treat the cause of the
+  09:19:51 mass cancellation as **unknown**: a provider-side preemption or
+  scale-down of the whole fan-out fits the evidence better than a billing
+  stop, since a billing stop would not have let the pages back in minutes
+  later. What the entry gets right is the second lesson, and it is the one
+  worth keeping: the stall clock never came into it, so a fan-out can die
+  and be rescued by something other than the mechanism written to rescue
+  it, and nobody watching the app would have known which. Establish what
+  resent those pages before changing `READING_STALL_SECONDS`; the threshold
+  is still mis-scaled, but this run is not the evidence for it.
+
+- **Update 2026-09-11 10:20 — the cause is known, and it was a person.** The
+  window running as `mdcs-6f` re-sent the 19 outstanding pages by hand at
+  about 09:34 rather than wait out the stall window. So the automatic
+  recovery never ran, and the two updates above are both wrong where they
+  guess at one: `_reading_has_stalled` was not what saved this book, and
+  neither a second spend ceiling nor a provider preemption needs to be
+  invented to explain the finish. What remains true, and is now the whole
+  of this entry's worth: the 09:19:51 mass cancellation left 19 pages
+  *claimed by workers that had died without writing*, and nothing in the
+  system would have said so for thirty more minutes. The lesson stands and
+  sharpens — a page claimed by a dead worker is indistinguishable, to
+  every watcher, from a page being read right now, and the only thing that
+  told anyone otherwise was a human reading `modal container list`.
+  Addressed in part 2026-09-11: `progress_view.stall_notice` now says so on
+  the page after four minutes of complete stillness, which is the state a
+  person can actually see. The threshold itself is still mis-scaled and
+  still worth fixing.
+
+## EL-121 — Streamlit keys a session to a socket, so a refresh is a sign-out
+
+- **Date:** 2026-09-11
+- **Status:** Resolved in code; uncommitted at the time of writing.
+- **Area:** Sign-in (`mdcs/auth.py`, `mdcs/auth_sessions.py`,
+  `mdcs/cloud/db.py`, `mdcs/cloud/schema.sql`)
+- **Observation:** Owner, 2026-09-11: "every time there is a hard refresh,
+  the app doesn't log the user out". It did. `st.session_state` is keyed to
+  the WebSocket connection, so ⇧⌘R opens a new connection, which is a new
+  session, which is the sign-in form again with whatever was on screen
+  gone. A redeployment does the same thing to everyone at once — which is
+  how the owner met it twice in one morning, after each of the two deploys.
+- **Evidence:** `mdcs/auth.py` kept the whole Supabase session in
+  `st.session_state` and nothing else, by design and with the reason
+  written down: "a browser cannot forge it and the access token never
+  round-trips through the page." `disconnectedSessionTTL=7200` (EL-111)
+  does not help here: it keeps a session alive across a *dropped socket*,
+  not across a reload, which asks for a new session id.
+- **Learning:** The design note was right about the threat and silent about
+  the cost, and the cost was the whole workspace on every refresh. Surviving
+  a reload means the browser must hold *something*, so the real question is
+  never whether to persist but what to hand over. Three further facts
+  decided the shape: `st.context.cookies` can **read** a cookie but
+  Streamlit has no API to **write** one, so the write is a script in a
+  zero-height iframe reaching `window.parent.document`, the route
+  `mdcs.connection_notice` already proves works; signing in ends in
+  `st.rerun()`, which throws away the run that would have carried that
+  script, so the instruction has to be queued and said on the next run; and
+  Supabase mints a new access token every hour, so a naive design would ask
+  the browser to swallow a new cookie mid-page every hour.
+- **Prevention / next check:** What the browser holds is 32 random bytes
+  and nothing else. Its SHA-256 keys `mdcs_sessions`, where the tokens stay
+  server-side — so a database backup yields hashes rather than live
+  sessions, and a session can be ended by deleting a row rather than by
+  waiting out a token. The row's life is slid forward on every visit, which
+  makes the thirty days a month of *absence*. The table is revoked from
+  `anon` and `authenticated` and has RLS on, like the other two, and is
+  deliberately absent from the commented "grant it back" example at the end
+  of `schema.sql`: a session row is a credential and no browser has any
+  business reading one. `tests/test_auth_sessions.py` asserts the cookie
+  contains neither token nor the email, that the database keys on the hash
+  and not the cookie, that a reload keeps the visitor signed in, that
+  signing out ends the session everywhere, that an hourly token refresh
+  does not mint a second cookie, and that a missing or raising database
+  means "not remembered" rather than "cannot sign in".
