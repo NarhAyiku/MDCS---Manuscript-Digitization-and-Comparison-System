@@ -380,11 +380,15 @@ def _absorb_late_arrivals(book: dict) -> None:
         if not ingest.unplanned_sources(str(book["id"])):
             return
         db.set_book_status(str(book["id"]), "inspecting")
-        ingest.start_inspection(str(book["id"]))
+        ingest.start_inspection_or_record(str(book["id"]))
     except Exception as exc:
+        # The reason is on the book as well as in this notice: a warning
+        # lives for one draw of the page, and whoever comes back to this
+        # book — in an hour, in another tab — needs to be able to see why
+        # it stopped (EL-115).
         st.warning(
-            f"The files already in storage could not be added first: {exc} "
-            "They will be picked up once this upload finishes."
+            "The files already in storage could not be added first: "
+            f"{ingest.refusal_sentence(exc)}"
         )
 
 
@@ -416,9 +420,9 @@ def _render_missing_pages_notice(book: dict) -> bool:
     ):
         try:
             db.set_book_status(str(book["id"]), "inspecting")
-            ingest.start_inspection(str(book["id"]))
+            ingest.start_inspection_or_record(str(book["id"]))
         except Exception as exc:
-            st.error(f"They could not be added: {exc}")
+            st.error(f"They could not be added: {ingest.refusal_sentence(exc)}")
         else:
             st.session_state.pop(_PREPARED_BOOK, None)
             st.rerun()

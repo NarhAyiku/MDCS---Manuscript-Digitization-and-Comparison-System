@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-09-11 (Africa/Accra)** — EL-115 to EL-117 added
+Last reviewed: **2026-09-11 (Africa/Accra)** — EL-115 to EL-117 added; EL-115's silent-failure half resolved and deployed
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -3459,8 +3459,9 @@ close-up-check failure.
 ## EL-115 — A pipeline whose only engine is a spawn it is no longer allowed to make
 
 - **Date:** 2026-09-11
-- **Status:** Open — the cause is the workspace's Modal spend limit, which
-  only the owner can lift. The silent-failure half is not yet fixed in code.
+- **Status:** The silent-failure half is **Resolved 2026-09-11** (see the
+  update below); the cause — the workspace's Modal spend limit — is Open and
+  only the owner can lift it.
 - **Area:** Cloud pipeline (`mdcs/cloud/ingest.py`,
   `mdcs/pages/cloud_pipeline.py`, `mdcs/cloud/modal_app.py`)
 - **Observation:** Owner, 07:46 GMT: "why is the app taking forever now?"
@@ -3499,6 +3500,23 @@ close-up-check failure.
   a cheap standing check too: the age of `mdcs-secrets`' *last used* is a
   true liveness signal for the whole worker app, and `modal app logs` is
   not — it prints nothing from this CLI.
+- **Update 2026-09-11 (same day, deployed):** the refusal is now recorded.
+  `ingest.refusal_sentence` turns a provider's exception into a sentence for
+  the person who owns the book — what stopped, that nothing was lost, and
+  what happens once it is cleared — and `ingest.start_inspection_or_record`
+  writes it to the book's own error before re-raising. All three call sites
+  in `advance_book` use it, including the half-hourly stall retry and the
+  late-arrival path, which recorded nothing at all before; so do the upload
+  panel's two callers, whose `st.warning` lived for one draw of the page.
+  A book refused this way reads "This book stopped before it finished" with
+  the reason, and recovers by itself: its sources have no pages, so the
+  ordinary late-arrival branch inspects it again the moment the service
+  answers. Nothing needs re-uploading. Covered by
+  `tests/test_cloud_ingest.py::RefusedSpawnTests` (the reason is on the book
+  from a fresh advance and from a stalled retry; the spending-limit sentence
+  names no provider, no spawn and no traceback; any other refusal still
+  quotes what happened; and a refused book advances again once the service
+  answers).
 
 ## EL-116 — A CSS rule can be valid, specific, !important — and match nothing
 

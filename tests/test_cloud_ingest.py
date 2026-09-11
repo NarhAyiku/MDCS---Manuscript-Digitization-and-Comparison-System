@@ -272,6 +272,98 @@ class SettlingTests(unittest.TestCase):
         self.assertTrue(ingest.uploads_have_settled([stale]))
 
 
+class RefusedSpawnTests(IngestTestCase):
+    """A provider that will not take the work has to leave a mark.
+
+    The live failure this is written from: a Modal workspace spend limit
+    refused every call for sixteen hours. The book sat at ``inspecting``
+    with an empty error column, the dashboard said "Counting the pages…",
+    and the only evidence anywhere was a traceback the person could not
+    reach (EL-115).
+    """
+
+    class Refused(Exception):
+        pass
+
+    def a_settled_book(self) -> str:
+        session = self.a_book()
+        self.upload(session, 0, b"page", age=600.0)
+        return session.book_id
+
+    def test_a_refused_inspection_is_recorded_on_the_book(self) -> None:
+        book_id = self.a_settled_book()
+        with patch.object(
+            ingest,
+            "start_inspection",
+            lambda _: (_ for _ in ()).throw(self.Refused("no")),
+        ):
+            with self.assertRaises(self.Refused):
+                ingest.advance_book(book_id)
+        book = self.database.get_book(book_id)
+        self.assertEqual(book["status"], "failed")
+        self.assertIn("would not take the work", book["error"])
+
+    def test_a_stalled_retry_that_is_refused_stops_saying_nothing(self) -> None:
+        """The gap that cost sixteen hours: this path recorded nothing, so
+        the book kept counting every half hour for ever."""
+
+        book_id = self.a_settled_book()
+        self.database.set_book_status(book_id, "inspecting")
+        self.database.books[book_id]["updated_at"] = datetime.now(
+            timezone.utc
+        ) - timedelta(seconds=ingest.INSPECTION_TIMEOUT_SECONDS + 60)
+        with patch.object(
+            ingest,
+            "start_inspection",
+            lambda _: (_ for _ in ()).throw(self.Refused("no")),
+        ):
+            with self.assertRaises(self.Refused):
+                ingest.advance_book(book_id)
+        book = self.database.get_book(book_id)
+        self.assertEqual(book["status"], "failed")
+        self.assertTrue(str(book["error"]).strip())
+
+    def test_a_spending_limit_is_said_in_the_owner_s_words(self) -> None:
+        class ResourceExhaustedError(Exception):
+            pass
+
+        sentence = ingest.refusal_sentence(
+            ResourceExhaustedError(
+                "Function call failed: workspace billing cycle spend limit "
+                "reached"
+            )
+        )
+        self.assertIn("spending limit", sentence)
+        self.assertIn("still stored", sentence)
+        for jargon in ("Modal", "spawn", "ResourceExhausted", "Traceback"):
+            self.assertNotIn(jargon, sentence)
+
+    def test_any_other_refusal_still_says_what_happened(self) -> None:
+        sentence = ingest.refusal_sentence(RuntimeError("the socket closed"))
+        self.assertIn("the socket closed", sentence)
+        self.assertIn("still stored", sentence)
+
+    def test_a_book_recovers_by_itself_once_the_service_answers(self) -> None:
+        """Nothing needs re-uploading: a failed book whose sources have no
+        pages is inspected again by the ordinary late-arrival path."""
+
+        book_id = self.a_settled_book()
+        with patch.object(
+            ingest,
+            "start_inspection",
+            lambda _: (_ for _ in ()).throw(self.Refused("no")),
+        ):
+            with self.assertRaises(self.Refused):
+                ingest.advance_book(book_id)
+        started: list[str] = []
+        with patch.object(ingest, "start_inspection", started.append):
+            self.assertEqual(
+                ingest.advance_book(book_id), "inspecting-late-arrivals"
+            )
+        self.assertEqual(started, [book_id])
+        self.assertEqual(self.database.get_book(book_id)["status"], "inspecting")
+
+
 class AdvanceTests(IngestTestCase):
     def setUp(self) -> None:
         super().setUp()

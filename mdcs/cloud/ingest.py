@@ -850,6 +850,56 @@ def start_inspection(book_id: str) -> str:
     return "local"
 
 
+def refusal_sentence(exc: BaseException) -> str:
+    """Why the work could not be handed over, in the owner's words.
+
+    A refused spawn is the pipeline's most opaque failure. Everything else
+    that goes wrong leaves a mark somewhere a person can reach: a page that
+    cannot be read records its reason, a book that fails inspection records
+    the exception. A refusal from the provider left nothing at all — the
+    book kept a status that means "working", the reason lived in a
+    traceback nobody reads, and the panel counted towards a total it would
+    never reach. Proven on the live service on 2026-09-11, when a Modal
+    workspace spend limit stopped every call for sixteen hours and the page
+    said only "Counting the pages…" (EL-115).
+
+    A book's own error line is the one place the dashboard can say this, so
+    the sentence is written for the person who owns the book: what stopped,
+    whether anything was lost, and what happens once it is cleared.
+    """
+    text = str(exc).strip()
+    name = type(exc).__name__.lower()
+    if "spend limit" in text.lower() or "resourceexhausted" in name:
+        return (
+            "The reading service would not take the work: the account has "
+            "reached its spending limit for this billing cycle. Nothing has "
+            "been lost — every page you sent is still stored. Lift the "
+            "limit and this book goes on by itself."
+        )
+    return (
+        "The reading service would not take the work: "
+        + (text or type(exc).__name__)
+        + " The pages you sent are still stored, and this book goes on once "
+        "the service answers again."
+    )
+
+
+def start_inspection_or_record(book_id: str) -> str:
+    """Start the inspection; if it is refused, say so on the book itself.
+
+    Every caller wants the same two things and half of them used to do only
+    the first: start the work, and leave evidence when it could not be
+    started. A book whose status says ``inspecting`` with an empty error is
+    indistinguishable from one that is genuinely being counted, and it is
+    the one state the interface offers no way out of.
+    """
+    try:
+        return start_inspection(book_id)
+    except Exception as exc:
+        db.set_book_status(book_id, "failed", error=refusal_sentence(exc)[:2000])
+        raise
+
+
 def start_reading(book_id: str) -> str:
     """Fan the book's pending pages out to the workers.
 
@@ -1043,11 +1093,7 @@ def advance_book(book_id: str) -> str:
             book_id, expected="awaiting_upload", new="inspecting"
         ):
             return "already-moving"
-        try:
-            start_inspection(book_id)
-        except Exception as exc:
-            db.set_book_status(book_id, "failed", error=str(exc)[:2000])
-            raise
+        start_inspection_or_record(book_id)
         return "inspecting"
 
     if status == "inspecting":
@@ -1062,7 +1108,7 @@ def advance_book(book_id: str) -> str:
             older_than_seconds=INSPECTION_TIMEOUT_SECONDS,
         ):
             return "inspecting"
-        start_inspection(book_id)
+        start_inspection_or_record(book_id)
         return "inspecting-again"
 
     if status == "ready":
@@ -1126,7 +1172,7 @@ def advance_book(book_id: str) -> str:
                 book_id, expected=status, new="inspecting"
             ):
                 return "already-moving"
-            start_inspection(book_id)
+            start_inspection_or_record(book_id)
             return "inspecting-late-arrivals"
 
     return status or "unknown"
@@ -1223,7 +1269,9 @@ __all__ = [
     "modal_configured",
     "open_upload",
     "open_upload_destinations",
+    "refusal_sentence",
     "start_inspection",
+    "start_inspection_or_record",
     "start_reading",
     "unplanned_sources",
     "upload_activity",

@@ -269,11 +269,14 @@ exactly `INSPECTION_TIMEOUT_SECONDS` later — which is the stall retry firing
 and being refused in the same silence. It will keep doing that every half
 hour until the ceiling is lifted.
 
-Two things this cost, both recorded: the refusal is invisible to the person
-watching, because the upload panel's callers of `start_inspection` set
-`inspecting` first and turn a raised spawn into a transient warning (EL-115);
-and `modal app logs` prints nothing from the CLI, so the true liveness signal
-for the worker app is the *last used* date of the `mdcs-secrets` secret.
+Two things this cost, both recorded. The refusal was invisible to the person
+watching — **fixed and deployed the same day**: a refused spawn is now written
+to the book's own error in the owner's words, from every caller including the
+half-hourly stall retry, so the page says "This book stopped before it
+finished" with the reason instead of counting for ever, and the book inspects
+itself again the moment the service answers (EL-115). And `modal app logs`
+prints nothing from the CLI, so the true liveness signal for the worker app is
+the *last used* date of the `mdcs-secrets` secret.
 
 Appearance, in the same window: the delete control on the Cloud reading page
 was drawing a solid dark patch with an invisible label beside the book's
@@ -283,7 +286,8 @@ sat under a bar that looked full. Both are Streamlit elements that no rule in
 first correction targeted a BaseWeb progress bar this Streamlit does not
 render, which is valid CSS that matches nothing (EL-116). Fixed against the
 test ids read out of the installed frontend bundle, with `tests/test_styles.py`
-guarding both appearances. Uncommitted, undeployed.
+guarding both appearances. Live in `8257a41`, Render deploy
+`dep-dahruqtg1s2s73d6g460`, 08:45:42 GMT.
 
 Also uncovered and not fixed: on Streamlit 1.63.0 — what `streamlit>=1.60,<2`
 resolves to today, so what Render builds — 41 tests fail before any MDCS code
