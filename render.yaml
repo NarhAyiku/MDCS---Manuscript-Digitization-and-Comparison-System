@@ -71,6 +71,16 @@ services:
       - key: MDCS_REQUIRE_AUTH
         value: "1"
 
+      # "Continue with Google". Enable Google under Authentication ->
+      # Providers in Supabase first, or the button leads to an error page.
+      # The public URL is where Google and reset emails send the browser
+      # back to; a Google sign-in cannot complete without it, because the
+      # verifier waits under an id carried in that address.
+      - key: MDCS_OAUTH_PROVIDERS
+        value: google
+      - key: MDCS_PUBLIC_URL
+        value: https://mdcs.onrender.com
+
       # --- Cloud pipeline (optional) ---------------------------------------
       # Set the bucket and the database together to move uploads and page
       # reading off this service: the browser PUTs straight to storage, and

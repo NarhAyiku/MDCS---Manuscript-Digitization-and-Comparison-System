@@ -436,5 +436,168 @@ class AuthReturnTests(unittest.TestCase):
         gate.assert_called_once()
 
 
+
+class NoSharedSessionTests(unittest.TestCase):
+    """EL-067: one visitor must never act through another's session."""
+
+    def setUp(self) -> None:
+        st.session_state.clear()
+        self.addCleanup(st.session_state.clear)
+
+    def test_every_call_gets_its_own_client(self) -> None:
+        with patch("supabase.create_client", side_effect=lambda *a, **k: object()):
+            self.assertIsNot(auth._client("https://x", "k"), auth._client("https://x", "k"))
+
+    def test_a_password_change_is_bound_to_this_visitors_tokens(self) -> None:
+        """Another visitor signing in between must not become the target."""
+
+        auth._store_session(_session(access="mine-a", refresh="mine-r"))
+        with patch.object(auth, "_connect") as connect:
+            gotrue = connect.return_value.auth
+            self.assertIsNone(auth._update_password("new-secret-1"))
+
+        gotrue.set_session.assert_called_once_with("mine-a", "mine-r")
+        gotrue.update_user.assert_called_once_with({"password": "new-secret-1"})
+
+    def test_a_password_change_without_a_session_touches_nobody(self) -> None:
+        with patch.object(auth, "_connect") as connect:
+            error = auth._update_password("new-secret-1")
+
+        self.assertIsNotNone(error)
+        connect.return_value.auth.update_user.assert_not_called()
+
+    def test_sign_out_ends_only_this_visitors_session(self) -> None:
+        auth._store_session(_session(access="mine-a", refresh="mine-r"))
+        with patch.object(auth, "_connect") as connect:
+            auth.sign_out()
+
+        gotrue = connect.return_value.auth
+        gotrue.set_session.assert_called_once_with("mine-a", "mine-r")
+        gotrue.sign_out.assert_called_once_with({"scope": "local"})
+        self.assertIsNone(auth.current_user())
+
+
+class ProviderRoundTripTests(unittest.TestCase):
+    """The return from Google arrives on a new, empty session."""
+
+    def setUp(self) -> None:
+        st.session_state.clear()
+        self.addCleanup(st.session_state.clear)
+        lock, flows = auth._pending_flows()
+        flows.clear()
+        self.addCleanup(flows.clear)
+
+    def _start(self) -> str:
+        with patch.dict(os.environ, {"MDCS_PUBLIC_URL": "https://mdcs.example"}):
+            with patch.object(auth, "_connect") as connect:
+                gotrue = connect.return_value.auth
+                gotrue.sign_in_with_oauth.return_value = SimpleNamespace(url="u")
+                gotrue._storage_key = "sb"
+                gotrue._storage.get_item.return_value = "verifier-abc"
+                auth._provider_url("google")
+        options = gotrue.sign_in_with_oauth.call_args[0][0]["options"]
+        query = dict(
+            part.split("=", 1) for part in options["redirect_to"].split("?")[1].split("&")
+        )
+        self.assertEqual(query[auth._RETURN_KEY], "provider")
+        return query[auth._FLOW_KEY]
+
+    def _finish(self, flow_id: str):
+        with patch.object(
+            auth,
+            "_query_value",
+            side_effect=lambda key: flow_id if key == auth._FLOW_KEY else None,
+        ):
+            with patch.object(auth, "_connect") as connect:
+                exchange = connect.return_value.auth.exchange_code_for_session
+                exchange.return_value = SimpleNamespace(session=_session())
+                auth._complete_provider_sign_in("code-1")
+        return exchange.call_args[0][0]
+
+    def test_the_verifier_survives_the_trip_to_the_provider(self) -> None:
+        flow_id = self._start()
+        st.session_state.clear()  # the browser comes back on a new connection
+
+        params = self._finish(flow_id)
+
+        self.assertEqual(params["code_verifier"], "verifier-abc")
+        self.assertEqual(auth.current_user()["email"], "scribe@example.com")
+
+    def test_a_flow_is_spent_on_first_use(self) -> None:
+        flow_id = self._start()
+        st.session_state.clear()
+        self._finish(flow_id)
+        st.session_state.clear()
+
+        self.assertNotIn("code_verifier", self._finish(flow_id))
+
+    def test_an_abandoned_flow_expires(self) -> None:
+        flow_id = self._start()
+        lock, flows = auth._pending_flows()
+        started, verifier = flows[flow_id]
+        flows[flow_id] = (started - auth._FLOW_TTL_SECONDS - 1, verifier)
+
+        self.assertIsNone(auth._take_verifier(flow_id))
+
+    def test_the_store_cannot_grow_without_bound(self) -> None:
+        for n in range(auth._FLOW_LIMIT + 5):
+            auth._hold_verifier(f"flow-{n}", "v")
+
+        lock, flows = auth._pending_flows()
+        self.assertEqual(len(flows), auth._FLOW_LIMIT)
+        self.assertNotIn("flow-0", flows)
+
+
+class RecoveryLinkTests(unittest.TestCase):
+    def setUp(self) -> None:
+        st.session_state.clear()
+        self.addCleanup(st.session_state.clear)
+
+    def _arrive(self, params: dict[str, str]):
+        with patch.object(auth, "_query_value", side_effect=params.get):
+            with patch.object(auth, "_clear_return_params") as cleared:
+                with patch.object(auth, "_connect") as connect:
+                    verify = connect.return_value.auth.verify_otp
+                    verify.return_value = SimpleNamespace(session=_session())
+                    handled = auth.handle_auth_return()
+        return handled, verify, cleared
+
+    def test_a_token_hash_link_opens_the_new_password_panel(self) -> None:
+        handled, verify, cleared = self._arrive(
+            {"mdcs_auth": "recovery", "type": "recovery", "token_hash": "th-1"}
+        )
+
+        self.assertTrue(handled)
+        verify.assert_called_once_with({"type": "recovery", "token_hash": "th-1"})
+        self.assertEqual(st.session_state[auth._PANEL], "recovery")
+        self.assertEqual(auth.current_user()["email"], "scribe@example.com")
+        cleared.assert_called_once()
+
+    def test_a_spent_link_says_so_and_signs_nobody_in(self) -> None:
+        with patch.object(
+            auth,
+            "_query_value",
+            side_effect={"type": "recovery", "token_hash": "th-1"}.get,
+        ):
+            with patch.object(auth, "_clear_return_params"):
+                with patch.object(auth, "_connect") as connect:
+                    connect.return_value.auth.verify_otp.side_effect = RuntimeError(
+                        "otp expired"
+                    )
+                    self.assertTrue(auth.handle_auth_return())
+
+        kind, message = st.session_state[auth._NOTICE]
+        self.assertEqual(kind, "error")
+        self.assertNotIn("otp", message)
+        self.assertIsNone(auth.current_user())
+        self.assertNotIn(auth._PANEL, st.session_state)
+
+    def test_a_token_hash_of_another_type_is_not_treated_as_recovery(self) -> None:
+        with patch.object(
+            auth, "_query_value", side_effect={"type": "signup", "token_hash": "t"}.get
+        ):
+            self.assertIsNone(auth.pending_recovery_token())
+
+
 if __name__ == "__main__":
     unittest.main()

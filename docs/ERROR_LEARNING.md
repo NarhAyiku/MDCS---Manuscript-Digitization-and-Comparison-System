@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-09-11 (Africa/Accra)** — EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
+Last reviewed: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -1705,7 +1705,12 @@ close-up-check failure.
 ## EL-067 — Moving the PKCE verifier did not make a shared auth client stateless
 
 - **Date:** 2026-08-30
-- **Status:** Open
+- **Status:** Resolved 2026-09-30 — `_client()` is no longer cached and builds
+  each client with `persist_session=False, auto_refresh_token=False`;
+  `_update_password()` and `sign_out()` go through `_visitor_client()`, which
+  installs this visitor's own tokens with `set_session` first, and sign-out is
+  `scope: local`. Covered by `NoSharedSessionTests` in `tests/test_auth.py`.
+  See EL-122 for what uncaching exposed.
 - **Area:** Supabase authentication concurrency
 - **Observation:** `_client()` is cached with `st.cache_resource`, so every
   visitor uses one Supabase client. EL-058 correctly moved the PKCE verifier
@@ -3801,3 +3806,35 @@ close-up-check failure.
   signing out ends the session everywhere, that an hourly token refresh
   does not mint a second cookie, and that a missing or raising database
   means "not remembered" rather than "cannot sign in".
+
+## EL-122 — A sign-in that leaves the site comes back as a stranger
+
+- **Date:** 2026-09-30
+- **Status:** Resolved in code; unproven live until Google is enabled in
+  Supabase and the recovery email template is changed (BUILD_STATUS step 21)
+- **Area:** Supabase authentication round trips
+- **Observation:** Two flows could not have completed in production. (1)
+  Google: the PKCE verifier was kept in `st.session_state`, but going to
+  Google and back is a top-level navigation, so the browser returns on a new
+  WebSocket connection with an empty session. It only ever appeared to work
+  because the process-wide client (EL-067) still held a copy — the same
+  shared state that let visitors act on each other's sessions. (2) Password
+  reset: supabase-auth 2.31's `reset_password_for_email` sends no
+  `code_challenge`, so Supabase answers with the implicit flow and puts the
+  session in the URL `#fragment`, which a browser never sends to a server.
+  The link arrived at `?mdcs_auth=recovery` with nothing Python could use.
+- **Learning:** Any auth flow that leaves the page must carry what it needs
+  in something the server receives on return: a query parameter or a
+  server-side record keyed by one. Per-connection state and URL fragments
+  both look like they survive in a single-process test and do not survive
+  the real navigation. Mocked tests passed because they never cleared
+  `st.session_state` between the start and the finish.
+- **Fix:** Google: the verifier is held in a process-wide, locked, TTL'd,
+  size-capped store (`_pending_flows`) under a random `mdcs_flow` id carried
+  in `redirect_to`, spent on first use. Reset: `handle_auth_return` accepts
+  `?type=recovery&token_hash=…` and calls `verify_otp`; this needs the
+  Supabase "Reset Password" email template to link as
+  `{{ .SiteURL }}/?mdcs_auth=recovery&type=recovery&token_hash={{ .TokenHash }}`.
+- **Prevention / next check:** Every round-trip test clears
+  `st.session_state` between start and finish (`ProviderRoundTripTests`).
+  The first live Google sign-in and the first live reset are the real proof.

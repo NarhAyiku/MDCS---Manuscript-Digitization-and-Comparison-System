@@ -44,6 +44,8 @@ Settings that decide how the gate behaves:
 from __future__ import annotations
 
 import os
+import secrets
+import threading
 import time
 from typing import Any
 from urllib.parse import urlencode, urlsplit, urlunsplit
@@ -71,6 +73,19 @@ _REFRESH_MARGIN_SECONDS = 60
 #: coming back from a recovery email is told to choose a new password rather
 #: than being dropped into the workspace with no idea the link worked.
 _RETURN_KEY = "mdcs_auth"
+
+#: The address-bar key that names one provider sign-in in flight. Going to
+#: Google and back is a top-level navigation, so the browser returns on a new
+#: WebSocket connection with a new, empty ``st.session_state``; the PKCE
+#: verifier therefore waits server-side under this random name instead.
+_FLOW_KEY = "mdcs_flow"
+
+#: How long a started provider sign-in may take to come back.
+_FLOW_TTL_SECONDS = 15 * 60
+
+#: Every drawing of the gate starts a flow, so anonymous reloads alone could
+#: otherwise grow the store without bound.
+_FLOW_LIMIT = 2000
 
 #: Providers Supabase supports that MDCS is willing to name and label. A
 #: provider outside this list is still allowed through, under its own name.
@@ -141,7 +156,7 @@ def _provider_label(provider: str) -> str:
     return _PROVIDER_LABELS.get(provider, provider.replace("_", " ").title())
 
 
-def _return_url(purpose: str) -> str | None:
+def _return_url(purpose: str, **extra_params: str) -> str | None:
     """Where a provider or a recovery email should send the browser back to.
 
     ``None`` leaves the decision to the Supabase project's Site URL, which is
@@ -154,27 +169,79 @@ def _return_url(purpose: str) -> str | None:
         return None
     parts = urlsplit(base)
     query = parts.query
-    extra = urlencode({_RETURN_KEY: purpose})
+    extra = urlencode({_RETURN_KEY: purpose, **extra_params})
     query = f"{query}&{extra}" if query else extra
     return urlunsplit((parts.scheme, parts.netloc, parts.path, query, ""))
 
 
-@st.cache_resource(show_spinner=False)
 def _client(url: str, key: str):
-    """One Supabase client per process.
+    """A fresh Supabase client that remembers nobody.
 
-    The anon key is a publishable identifier rather than a secret, but it is
-    still passed in as an argument so the cache key changes if the project
-    does, instead of pinning the first configuration seen.
+    Deliberately not cached (EL-067). The SDK's client keeps a current
+    session, and a process-wide one handed every visitor's password change
+    and sign-out to whoever had signed in last. Each call gets its own client
+    with nothing persisted and no background refresh timer; anything
+    user-specific is bound to that visitor's tokens explicitly, by
+    ``_visitor_client``.
     """
 
-    from supabase import create_client
+    from supabase import ClientOptions, create_client
 
-    return create_client(url, key)
+    return create_client(
+        url,
+        key,
+        options=ClientOptions(persist_session=False, auto_refresh_token=False),
+    )
 
 
 def _connect():
     return _client(_setting("SUPABASE_URL"), _setting("SUPABASE_ANON_KEY"))
+
+
+def _visitor_client():
+    """A client holding this visitor's session and no one else's."""
+
+    access = st.session_state.get(_ACCESS_TOKEN)
+    refresh = st.session_state.get(_REFRESH_TOKEN)
+    if not access or not refresh:
+        return None
+    client = _connect()
+    client.auth.set_session(access, refresh)
+    return client
+
+
+@st.cache_resource(show_spinner=False)
+def _pending_flows() -> tuple[threading.Lock, dict[str, tuple[float, str]]]:
+    """Provider sign-ins in flight: flow id -> (started, PKCE verifier).
+
+    Held in the process rather than the session because the session does not
+    survive the trip to the provider. A process restart mid-flight only means
+    that one sign-in is asked to try again.
+    """
+
+    return threading.Lock(), {}
+
+
+def _hold_verifier(flow_id: str, verifier: str) -> None:
+    lock, flows = _pending_flows()
+    now = time.time()
+    with lock:
+        for stale in [k for k, (t, _) in flows.items() if now - t > _FLOW_TTL_SECONDS]:
+            del flows[stale]
+        while len(flows) >= _FLOW_LIMIT:
+            del flows[min(flows, key=lambda k: flows[k][0])]
+        flows[flow_id] = (now, verifier)
+
+
+def _take_verifier(flow_id: str) -> str | None:
+    """The verifier for a returning flow, spent on first use."""
+
+    lock, flows = _pending_flows()
+    with lock:
+        held = flows.pop(flow_id, None)
+    if held is None or time.time() - held[0] > _FLOW_TTL_SECONDS:
+        return None
+    return held[1]
 
 
 def _store_session(session: Any) -> None:
@@ -266,7 +333,11 @@ def sign_out() -> None:
     """End the visitor's session locally, and at Supabase when reachable."""
 
     try:
-        _connect().auth.sign_out()
+        client = _visitor_client()
+        if client is not None:
+            # "local" ends this session only; the SDK's default would also
+            # sign the same person out on every other device.
+            client.auth.sign_out({"scope": "local"})
     except Exception:
         # A network failure must not strand someone in a signed-in state; the
         # local session is dropped either way.
@@ -384,7 +455,10 @@ def _update_password(new_password: str) -> str | None:
     """Set a new password for the recovered session. ``None`` on success."""
 
     try:
-        _connect().auth.update_user({"password": new_password})
+        client = _visitor_client()
+        if client is None:
+            return "That recovery link has expired. Ask for a new one."
+        client.auth.update_user({"password": new_password})
     except Exception as exc:
         return _describe_failure(exc)
     return None
@@ -396,16 +470,16 @@ def _update_password(new_password: str) -> str | None:
 def _provider_url(provider: str) -> str | None:
     """Build the provider's authorize URL, keeping this visitor's verifier.
 
-    Supabase's Python client is created once per process and shared by every
-    visitor, and it keeps the PKCE code verifier inside that shared client.
-    Two people starting a provider sign-in at the same moment would overwrite
-    each other's verifier and both fail the exchange. The verifier is
-    therefore lifted out into this visitor's own session immediately, and
-    handed back explicitly when the code is exchanged.
+    The SDK leaves the PKCE code verifier inside the client that made the
+    URL, and that client is gone by the time the provider sends the browser
+    back. The verifier is lifted out immediately: into this session, and,
+    because the return arrives as a new session, into the process-wide flow
+    store under a random id that travels in the return address.
     """
 
+    flow_id = secrets.token_urlsafe(24)
     options: dict[str, Any] = {}
-    return_url = _return_url("provider")
+    return_url = _return_url("provider", **{_FLOW_KEY: flow_id})
     if return_url:
         options["redirect_to"] = return_url
     try:
@@ -414,11 +488,12 @@ def _provider_url(provider: str) -> str | None:
             {"provider": provider, "options": options}
         )
         gotrue = client.auth
-        st.session_state[_CODE_VERIFIER] = gotrue._storage.get_item(
-            f"{gotrue._storage_key}-code-verifier"
-        )
+        verifier = gotrue._storage.get_item(f"{gotrue._storage_key}-code-verifier")
     except Exception:
         return None
+    st.session_state[_CODE_VERIFIER] = verifier
+    if return_url and verifier:
+        _hold_verifier(flow_id, verifier)
     return getattr(response, "url", None)
 
 
@@ -434,14 +509,31 @@ def pending_provider_code() -> str | None:
     return code or None
 
 
-def _return_purpose() -> str | None:
+def _query_value(key: str) -> str | None:
     try:
-        purpose = st.query_params.get(_RETURN_KEY)
+        value = st.query_params.get(key)
     except Exception:  # pragma: no cover - no browser context
         return None
-    if isinstance(purpose, list):
-        purpose = purpose[0] if purpose else None
-    return purpose or None
+    if isinstance(value, list):
+        value = value[0] if value else None
+    return value or None
+
+
+def _return_purpose() -> str | None:
+    return _query_value(_RETURN_KEY)
+
+
+def pending_recovery_token() -> str | None:
+    """The one-time token a password-recovery email link carries.
+
+    Supabase's default recovery link returns its session in the URL
+    fragment, which never reaches a server, so MDCS's recovery email template
+    links with ``token_hash`` instead (see docs/BUILD_STATUS.md).
+    """
+
+    if _query_value("type") != "recovery":
+        return None
+    return _query_value("token_hash")
 
 
 def _clear_return_params() -> None:
@@ -451,7 +543,15 @@ def _clear_return_params() -> None:
     a reload or a shared link tries to spend a code that is already gone.
     """
 
-    for key in ("code", _RETURN_KEY, "error", "error_description"):
+    for key in (
+        "code",
+        _RETURN_KEY,
+        _FLOW_KEY,
+        "token_hash",
+        "type",
+        "error",
+        "error_description",
+    ):
         try:
             if key in st.query_params:
                 del st.query_params[key]
@@ -463,7 +563,10 @@ def _complete_provider_sign_in(code: str) -> str | None:
     """Exchange a provider's code for a session. ``None`` on success."""
 
     params: dict[str, Any] = {"auth_code": code}
-    verifier = st.session_state.get(_CODE_VERIFIER)
+    flow_id = _query_value(_FLOW_KEY)
+    verifier = (_take_verifier(flow_id) if flow_id else None) or st.session_state.get(
+        _CODE_VERIFIER
+    )
     if verifier:
         params["code_verifier"] = verifier
     try:
@@ -481,6 +584,24 @@ def _complete_provider_sign_in(code: str) -> str | None:
     return None
 
 
+def _complete_recovery(token_hash: str) -> str | None:
+    """Spend a recovery email's token for a session. ``None`` on success."""
+
+    try:
+        response = _connect().auth.verify_otp(
+            {"type": "recovery", "token_hash": token_hash}
+        )
+    except Exception:
+        response = None
+    if response is None or response.session is None:
+        return (
+            "That reset link has expired or was already used. Ask for a new "
+            "one below."
+        )
+    _store_session(response.session)
+    return None
+
+
 def handle_auth_return() -> bool:
     """Deal with a browser arriving back from a provider or a reset email.
 
@@ -492,8 +613,18 @@ def handle_auth_return() -> bool:
 
     purpose = _return_purpose()
     code = pending_provider_code()
-    if not purpose and not code:
+    recovery_token = pending_recovery_token()
+    if not purpose and not code and not recovery_token:
         return False
+
+    if recovery_token:
+        error = _complete_recovery(recovery_token)
+        _clear_return_params()
+        if error:
+            st.session_state[_NOTICE] = ("error", error)
+        else:
+            st.session_state[_PANEL] = "recovery"
+        return True
 
     if code:
         error = _complete_provider_sign_in(code)
