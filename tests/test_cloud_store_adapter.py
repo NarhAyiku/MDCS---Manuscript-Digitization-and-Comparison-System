@@ -655,6 +655,56 @@ class WordExportTests(AdapterTestCase):
             ]
             self.assertEqual(missing, [], f"{name} cannot draw {missing}")
 
+    def test_raised_characters_do_not_push_the_book_off_its_serif(self) -> None:
+        """Twenty superscript zeros set the real 747-page sourcebook in
+        DejaVu Serif, 28% wider, on every page: the face chosen had to carry
+        every character the book used, and Liberation Serif has no ⁰. A
+        raised character is set as real superscript of the plain one, so it
+        is not a character the face must carry (EL-112, by another door)."""
+        document = a_document(self.book_id, 4)
+        document.blocks.append(
+            LayoutBlock(
+                id="b4-raised",
+                kind="body_paragraph",
+                order=len(document.blocks),
+                text="Rule 3⁰ applies; see note ⁴ and the ⁿth reading.",
+            )
+        )
+        self.database.write_page_result(
+            book_id=self.book_id,
+            page_number=4,
+            text="\n".join(block.text for block in document.blocks),
+            document=document.model_dump(mode="json"),
+            image_key=f"books/{self.book_id}/pages/00004.png",
+            provider="openai",
+            model="gpt-5.6-terra",
+            word_count=12,
+            unclear_count=0,
+        )
+
+        files = store_adapter.cloud_book_exports(self.book_id)
+
+        fonts = self._pdf_fonts(files.pdf)
+        self.assertTrue(
+            any("LiberationSerif" in name for name in fonts), fonts
+        )
+        self.assertFalse(any("DejaVu" in name for name in fonts), fonts)
+        text = self._pdf_text(files.pdf)
+        for glyph in "⁰⁴ⁿ":
+            self.assertNotIn(glyph, text)
+        self.assertIn("Rule 3", text)
+        self.assertIn("0", text)
+
+    def _pdf_fonts(self, content: bytes) -> set[str]:
+        from pypdf import PdfReader
+
+        names: set[str] = set()
+        for page in PdfReader(io.BytesIO(content)).pages:
+            resources = page.get("/Resources") or {}
+            for font in (resources.get("/Font") or {}).values():
+                names.add(str(font.get_object().get("/BaseFont")))
+        return names
+
     def _pdf_text(self, content: bytes) -> str:
         from pypdf import PdfReader
 
@@ -673,6 +723,117 @@ class WordExportTests(AdapterTestCase):
             self.assertRaises(store_adapter.CloudBookError),
         ):
             store_adapter.cloud_book_exports(self.book_id)
+
+
+class ReviewKeepsTheDoubtTests(AdapterTestCase):
+    """The finished pages print plain folios; the review still says "2?"."""
+
+    def test_the_review_names_the_doubtful_sheet_the_pdf_does_not(self) -> None:
+        import re
+
+        with self.open_book() as store:
+            draft = store_adapter.book_draft(store)
+        # No sheet of this fixture carries a printed number, so every folio
+        # is an estimate: the review marks the unread sheet as "page 3?",
+        # the deliverable prints a plain 3.
+        review = store_adapter.review_of(draft)
+        self.assertTrue(
+            any(where.startswith("page 3?") for where, _ in review.warned_pages),
+            review.warned_pages,
+        )
+        files = store_adapter.cloud_book_exports(self.book_id)
+        text = "".join(
+            page.extract_text() or ""
+            for page in __import__("pypdf").PdfReader(io.BytesIO(files.pdf)).pages
+        )
+        self.assertIsNone(re.search(r"\d\?", text), text)
+        self.assertNotIn("Original page number unclear", text)
+
+
+def _photograph_bytes(colour: tuple[int, int, int]) -> bytes:
+    from PIL import Image
+
+    output = io.BytesIO()
+    Image.new("RGB", (60, 80), colour).save(output, format="PNG")
+    return output.getvalue()
+
+
+class CoverPhotographTests(AdapterTestCase):
+    """The finished files carry the cover as its photograph, fetched alone."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        # Page 1 becomes an artwork cover: a reading with nothing readable
+        # on it, which is how the assembler recognises a front cover.
+        cover = a_document(self.book_id, 1)
+        cover.blocks = []
+        self.cover_key = f"books/{self.book_id}/pages/00001.png"
+        self.database.write_page_result(
+            book_id=self.book_id,
+            page_number=1,
+            text="",
+            document=cover.model_dump(mode="json"),
+            image_key=self.cover_key,
+            provider="openai",
+            model="gpt-5.6-terra",
+            word_count=0,
+            unclear_count=0,
+        )
+
+    def _stock_the_bucket(self) -> None:
+        for number in (1, 2, 4):
+            self.store_of_objects.put(
+                f"books/{self.book_id}/pages/{number:05d}.png",
+                _photograph_bytes((200, 40 * number, 30)),
+            )
+
+    def _first_page(self, pdf_bytes: bytes):
+        import pymupdf
+
+        pdf = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+        self.addCleanup(pdf.close)
+        return pdf, pdf[0]
+
+    def test_only_the_cover_photograph_is_fetched_and_it_is_the_first_page(
+        self,
+    ) -> None:
+        self._stock_the_bucket()
+        files = store_adapter.cloud_book_exports(self.book_id)
+        # One object out of the bucket, not one per page: on the real
+        # 747-page book the difference is one photograph against 747 of
+        # 12–21 MB each.
+        self.assertEqual(self.store_of_objects.downloads, [self.cover_key])
+        pdf, first = self._first_page(files.pdf)
+        self.assertEqual(len(first.get_images()), 1)
+        self.assertEqual(first.get_images()[0][5], "DeviceRGB")
+        self.assertNotIn(self.title, first.get_text())
+        self.assertTrue(all(not page.get_images() for page in list(pdf)[1:]))
+        with zipfile.ZipFile(io.BytesIO(files.docx)) as archive:
+            media = [n for n in archive.namelist() if n.startswith("word/media/")]
+        self.assertEqual(len(media), 1)
+
+    def test_the_cover_can_be_black_and_white(self) -> None:
+        self._stock_the_bucket()
+        files = store_adapter.cloud_book_exports(self.book_id, cover="greyscale")
+        _, first = self._first_page(files.pdf)
+        self.assertEqual(first.get_images()[0][5], "DeviceGray")
+        content, _ = store_adapter.cloud_book_docx(self.book_id, cover="greyscale")
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            self.assertEqual(
+                len([n for n in archive.namelist() if n.startswith("word/media/")]),
+                1,
+            )
+
+    def test_a_cover_with_no_stored_photograph_is_typeset_as_before(self) -> None:
+        files = store_adapter.cloud_book_exports(self.book_id)
+        self.assertEqual(self.store_of_objects.downloads, [])
+        _, first = self._first_page(files.pdf)
+        self.assertEqual(first.get_images(), [])
+        self.assertIn(self.title, first.get_text())
+
+    def test_an_unknown_cover_option_is_refused(self) -> None:
+        with self.assertRaises(store_adapter.CloudBookError):
+            store_adapter.cloud_book_exports(self.book_id, cover="sepia")
 
 
 class PrintedTitleTests(AdapterTestCase):

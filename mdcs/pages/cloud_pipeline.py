@@ -49,6 +49,18 @@ _FILLING = "cloud_filling_{}"
 #: share the answer.
 _ADDING_TO = "cloud_adding_to_{}"
 _PREPARED_BOOK = "cloud_prepared_book_files"
+#: What the assembler noticed about a finished book, per book id, with the
+#: book's ``updated_at`` it was true for. Building it is the whole assembly
+#: — about a minute on a 750-sheet book — and this page is redrawn on every
+#: poll, so the answer is kept until the book changes (EL-123).
+_REVIEW = "cloud_review_{}"
+#: Whether the person has confirmed, on this book, that they read the review
+#: and looked at the pages it names. A checkbox key, so Streamlit keeps it;
+#: forgotten with the prepared files whenever the book changes underneath it.
+_SIGNED_OFF = "cloud_sign_off_{}"
+#: The last answer "Check what reached storage" gave, per book. Kept across
+#: the rerun the button causes, and dropped once it has been acted on.
+_CHECKED = "cloud_upload_checked_{}"
 _BOOK_EXPORT_EDITION = "typeset-v2-no-photographs"
 #: A sentence for the top of the page on the next draw — the outcome of a
 #: deletion, which happens on one draw and is read on the next.
@@ -117,12 +129,31 @@ def _show_notice() -> None:
         st.success(str(notice.get("message") or ""))
 
 
+def _forget_prepared(book_id: str) -> None:
+    """Drop the prepared files, the review, and the sign-off for one book.
+
+    The three travel together on purpose. A correction, a retry, or more
+    pages change the book the files would be built from, and every one of
+    those also changes what the review would say and makes a tick given
+    for the old review meaningless. Forgetting the files alone would leave
+    the page offering yesterday's notes and yesterday's confirmation over
+    today's book.
+    """
+    for key in (
+        _PREPARED_BOOK,
+        _REVIEW.format(book_id),
+        _SIGNED_OFF.format(book_id),
+    ):
+        st.session_state.pop(key, None)
+
+
 def _forget_open_book(book_id: str) -> None:
     """Drop everything this browser remembers about one book."""
+    _forget_prepared(book_id)
     for key in (
         _OPEN_BOOK,
         _UPLOAD_PAYLOAD,
-        _PREPARED_BOOK,
+        _CHECKED.format(book_id),
         _ADDING_TO.format(book_id),
         f"cloud_page_choice_{book_id}",
     ):
@@ -321,6 +352,7 @@ def _render_upload_step(
             "files, and the same file at every place already stored. A "
             "different set is refused rather than mixed in."
         )
+        _render_upload_check(book)
         return
     if continuing:
         st.markdown("### Add more pages to this book")
@@ -338,6 +370,7 @@ def _render_upload_step(
             "onwards. Reading picks them up on its own once they have all "
             "arrived."
         )
+        _render_upload_check(book)
         return
     st.markdown("### 2 · Send the files")
     if interrupted is not None:
@@ -365,6 +398,85 @@ def _render_upload_step(
         "the files are sent from this tab, so closing it stops the ones "
         "that have not gone yet. Once they are all stored, the reading "
         "carries on without you and you can close the tab."
+    )
+    _render_upload_check(book)
+
+
+def _render_upload_check(book: dict) -> None:
+    """Ask the bucket, now, whether every numbered place has arrived.
+
+    Owner direction (2026-09-11): a way to check again that all the pages
+    went up, so the ones that failed get another chance. Everything else on
+    this page answers that question as a side effect of something else —
+    the progress view when it happens to be drawn, the panel's own summary
+    while it is on screen and for exactly as long as it is — and none of it
+    can be *asked*. A file that failed because this device could not read
+    the photograph off its disk often goes through on the next attempt, so
+    asking again is a real answer and not only reassurance.
+
+    It reports and does not act. Every way of sending the missing files is
+    already on this page — the panel above is the one that fills them —
+    and a second route to it would be one that could be pressed while the
+    browser is still sending, tearing the running panel off the page along
+    with everything queued inside it, which is the fault this whole
+    section of the app exists to have fixed (EL-097).
+
+    The check reads the bucket and nothing else: it cannot lose a file and
+    it cannot start a reading. It costs one listing.
+    """
+    key = _CHECKED.format(book["id"])
+    if st.button(
+        "Check what reached storage",
+        key=f"cloud_check_{book['id']}",
+        help=(
+            "Lists the files in storage right now and names any numbered "
+            "place that is still empty. Nothing is sent, moved or read."
+        ),
+    ):
+        try:
+            st.session_state[key] = ingest.upload_gaps(
+                str(book["id"]), str(book.get("upload_batch") or "")
+            )
+        except Exception as exc:
+            st.session_state.pop(key, None)
+            st.error(f"Storage could not be read: {ingest.refusal_sentence(exc)}")
+    gaps = st.session_state.get(key)
+    if gaps is None:
+        return
+    if gaps.expected is None:
+        st.info(
+            f"{gaps.stored:,} file(s) are in storage. This upload did not "
+            "record how many were chosen, so there is no total to check "
+            "them against.",
+            icon="📦",
+        )
+        return
+    if gaps.complete:
+        st.success(
+            f"All {gaps.expected:,} file places are filled. Nothing is "
+            "missing.",
+            icon="✅",
+        )
+        return
+    st.warning(
+        f"{gaps.stored:,} of {gaps.expected:,} file places are filled. "
+        f"{len(gaps.missing):,} still empty — page "
+        f"{ingest.describe_slots(gaps.missing)}.",
+        icon="📄",
+    )
+    if gaps.live:
+        st.caption(
+            "The browser is still sending, so this is a picture of a moving "
+            "thing. Check again when the panel above says it has finished."
+        )
+        return
+    st.caption(
+        "Checking again is worth doing: a file the browser could not read "
+        "off this device at the time often goes through on the next "
+        "attempt. To send the empty places, choose the whole set again in "
+        "the panel above — everything already in storage is left where it "
+        "is, and every file returns to its own numbered place. If that "
+        "panel is not offering the whole set, reload this page and it will."
     )
 
 
@@ -424,7 +536,7 @@ def _render_missing_pages_notice(book: dict) -> bool:
         except Exception as exc:
             st.error(f"They could not be added: {ingest.refusal_sentence(exc)}")
         else:
-            st.session_state.pop(_PREPARED_BOOK, None)
+            _forget_prepared(str(book["id"]))
             st.rerun()
     return True
 
@@ -466,7 +578,134 @@ def _render_incomplete_finished_book(
         "keeps the pages already read; starting again reads them a second "
         "time."
     )
+    _render_upload_check(book)
     return interrupted
+
+
+def _book_review(book: dict) -> store_adapter.ReviewSummary | None:
+    """What the assembler noticed about this book, built once per version.
+
+    The review is the assembly: the same ``build_book_draft`` the exports
+    run, reduced to its notices and counts. On the owner's 747-sheet book
+    that is about a minute, and this page is redrawn on every poll while
+    somebody watches it, so the answer is kept in session state against the
+    book's ``updated_at`` and rebuilt only when that moves. The spinner is
+    therefore seen once per version of the book, not on every redraw.
+
+    A review that cannot be built is reported here and the caller offers
+    nothing. The export would fail on the same rows for the same reason;
+    saying so before the button is pressed is the honest order, and it is
+    also what "double-check before handing over" has to mean when the check
+    itself cannot be made (EL-123).
+    """
+    key = _REVIEW.format(book["id"])
+    stamp = str(book.get("updated_at") or "")
+    cached = st.session_state.get(key)
+    if (
+        isinstance(cached, dict)
+        and cached.get("stamp") == stamp
+        and isinstance(cached.get("summary"), store_adapter.ReviewSummary)
+    ):
+        return cached["summary"]
+    with st.spinner("Checking the book before it is offered…"):
+        try:
+            summary = store_adapter.book_review(str(book["id"]))
+        except Exception as exc:
+            st.error(
+                "The book could not be built, so it has not been checked "
+                f"and is not offered for download: {exc}"
+            )
+            return None
+    st.session_state[key] = {"stamp": stamp, "summary": summary}
+    # A new review voids a tick given to the old one. The widget below is
+    # drawn after this point, so clearing its key here is what makes the
+    # box come back unticked.
+    st.session_state.pop(_SIGNED_OFF.format(book["id"]), None)
+    return summary
+
+
+#: How many of the sheets with a note are named on the page. Enough to find
+#: the first few in the viewer and judge what kind of notes they are; the
+#: rest are in the viewer, one page at a time, which is where they belong.
+_NAMED_PAGES = 5
+
+
+def _render_review(
+    book: dict, review: store_adapter.ReviewSummary, *, sheets: int
+) -> bool:
+    """Show what the assembler noticed, and ask the person to confirm it.
+
+    Returns whether the box is ticked. The wording is deliberately a
+    ledger — what was found, how many, where — and not a verdict. The reader
+    cannot check its own work; what it can do is say where it was unsure,
+    and the tick is the person saying they looked.
+    """
+    st.markdown("#### Before you download")
+    if review.has_anything_to_say:
+        st.caption(
+            "MDCS assembled the book and checked it. These are the things "
+            "it is not sure of. Read them, look at the pages they name in "
+            "the viewer below, and then confirm."
+        )
+    else:
+        st.caption(
+            "MDCS assembled the book and checked it, and found nothing to "
+            "flag: every page was read and no sheet carries a note. Confirm "
+            "below to name the files as the finished edition."
+        )
+    lines = list(review.notices)
+    if review.warned_pages:
+        count = len(review.warned_pages)
+        shown = review.warned_pages[:_NAMED_PAGES]
+        named = "; ".join(f"{where} — “{words}”" for where, words in shown)
+        lead = (
+            "It is"
+            if count == 1
+            else f"The first {len(shown)} are"
+        )
+        lines.append(
+            f"The reader left a note on {count:,} of the {sheets:,} sheets. "
+            f"{lead}: {named}."
+        )
+    if review.unreadable_places:
+        one = review.unreadable_places == 1
+        lines.append(
+            f"{review.unreadable_places:,} {'place' if one else 'places'} "
+            f"could not be read and {'appears' if one else 'appear'} in the "
+            "text as [...]."
+        )
+    if review.failed_pages:
+        lines.append(
+            f"{review.failed_pages:,} page(s) have no reading at all and "
+            "stand in the book as marked gaps. Until they are read, the "
+            "files are a draft and are named as one."
+        )
+    if review.generated_contents_pages:
+        lines.append(
+            f"{review.generated_contents_pages:,} photographed contents "
+            "page(s) were set aside, and a table of contents built from the "
+            "chapter headings stands in their place."
+        )
+    for line in lines:
+        st.markdown(f"- {line}")
+    signed_off = st.checkbox(
+        "I have read these notes and checked the pages they name",
+        key=_SIGNED_OFF.format(book["id"]),
+        help=(
+            "This is your confirmation, not MDCS's — the reader cannot "
+            "check its own work. Until it is ticked the files are not "
+            "handed over, and once it is they are named as the finished "
+            "edition rather than as a draft."
+        ),
+    )
+    if review.draft_only:
+        st.caption(
+            "Pages that could not be read keep these files a draft, "
+            "whatever is ticked. Use “Try the pages that could not be read "
+            "again” below, or correct them in the viewer, then prepare the "
+            "files again."
+        )
+    return bool(signed_off)
 
 
 def _render_download(book: dict) -> None:
@@ -476,6 +715,13 @@ def _render_download(book: dict) -> None:
     reads every page's structured reading out of the database, and a book of
     several hundred pages is not work to do on every poll of a page somebody
     is only watching.
+
+    Between the book finishing and the files leaving there is now a
+    double-check, in three parts. The assembler's own notices and counts are
+    shown under "Before you download"; the downloads stay disabled until the
+    person ticks that they read them; and until that tick — or for as long
+    as any page has no reading — the files are named ``-draft`` so a file
+    found later says for itself what it is (EL-123).
     """
     try:
         progress = db.book_progress(str(book["id"]))
@@ -520,6 +766,10 @@ def _render_download(book: dict) -> None:
         "in the viewer below and prepare the files again to have your "
         "wording instead."
     )
+    review = _book_review(book)
+    if review is None:
+        return
+    signed_off = _render_review(book, review, sheets=progress.total)
     if st.button(
         "Prepare the book-ready files",
         key=f"cloud_build_docx_{book['id']}",
@@ -553,7 +803,32 @@ def _render_download(book: dict) -> None:
     ):
         return
 
-    from mdcs.complete_book_export import book_filename
+    # The name is decided at the moment of download, not when the files
+    # were built: ticking the box renames them from draft to edition without
+    # a rebuild, and unticking it names them a draft again. A book with an
+    # unread page is a draft whatever is ticked.
+    final = signed_off and not review.draft_only
+
+    def _name(extension: str) -> str:
+        return store_adapter.export_filename(
+            str(prepared["title"]), extension, signed_off=final
+        )
+
+    if signed_off:
+        help_text = (
+            f"Saved as {_name('docx')} and {_name('pdf')}."
+            if final
+            else (
+                f"Saved as {_name('docx')} and {_name('pdf')}: a draft, "
+                "because pages are still unread."
+            )
+        )
+    else:
+        help_text = (
+            "Tick “I have read these notes and checked the pages they name” "
+            "under “Before you download” first. The files are not handed "
+            "over until the notes have been read."
+        )
 
     # One edition failing must not take the other down with it. They are
     # built by different machinery — Word names a font and PDF has to embed
@@ -565,13 +840,15 @@ def _render_download(book: dict) -> None:
             st.download_button(
                 "Download as Word (.docx)",
                 data=prepared["docx"],
-                file_name=book_filename(str(prepared["title"]), "docx"),
+                file_name=_name("docx"),
                 mime=(
                     "application/vnd.openxmlformats-officedocument"
                     ".wordprocessingml.document"
                 ),
                 key=f"cloud_download_docx_{book['id']}",
                 width="stretch",
+                disabled=not signed_off,
+                help=help_text,
             )
         else:
             st.error(
@@ -583,10 +860,12 @@ def _render_download(book: dict) -> None:
             st.download_button(
                 "Download as PDF",
                 data=prepared["pdf"],
-                file_name=book_filename(str(prepared["title"]), "pdf"),
+                file_name=_name("pdf"),
                 mime="application/pdf",
                 key=f"cloud_download_pdf_{book['id']}",
                 width="stretch",
+                disabled=not signed_off,
+                help=help_text,
             )
         else:
             st.error(
@@ -658,7 +937,7 @@ def render(store=None) -> None:
     with action:
         if st.button("← All books", key="cloud_back", width="stretch"):
             st.session_state.pop(_OPEN_BOOK, None)
-            st.session_state.pop(_PREPARED_BOOK, None)
+            _forget_prepared(str(book["id"]))
             st.session_state.pop(_ADDING_TO.format(book["id"]), None)
             st.session_state.pop(_FILLING.format(book["id"]), None)
             st.rerun()
@@ -725,7 +1004,7 @@ def render(store=None) -> None:
         str(book["id"]),
         advance=incomplete is None,
         keep_live=adding or filling,
-        on_page_changed=lambda: st.session_state.pop(_PREPARED_BOOK, None),
+        on_page_changed=lambda: _forget_prepared(str(book["id"])),
     )
 
     if incomplete is None and str(book.get("status")) in {"failed", "complete"}:
@@ -743,7 +1022,7 @@ def render(store=None) -> None:
             except Exception as exc:
                 st.error(f"The book could not be restarted: {exc}")
             else:
-                st.session_state.pop(_PREPARED_BOOK, None)
+                _forget_prepared(str(book["id"]))
                 st.rerun()
 
 

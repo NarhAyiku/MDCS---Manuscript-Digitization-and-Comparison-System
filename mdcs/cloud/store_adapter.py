@@ -88,6 +88,57 @@ class CloudBookFiles:
         return bool(self.docx) or bool(self.pdf)
 
 
+@dataclass(frozen=True)
+class ReviewSummary:
+    """What the assembler found wrong, or doubtful, about one finished book.
+
+    This exists because the pipeline page used to offer a finished book's
+    Word and PDF files on the strength of its status alone. The assembler
+    behind those files (``mdcs.complete_book.build_book_draft``) already
+    worked out a great deal more — that two sheets were numbered out of
+    order, that a sentence broke across sheets whose numbers could not be
+    read so a photograph may be missing, that the photographed contents
+    pages were set aside for a rebuilt table — and wrote it into
+    ``draft.notices`` and each entry's ``warnings``. None of it reached the
+    screen. On the owner's real book (UAT 2026-10-01) that was eleven
+    notices and notes on 516 of 747 sheets, behind a button that said the
+    edition was book-ready. This dataclass is the part of that work the
+    page shows before it lets the files go.
+
+    ``warned_pages`` is every sheet with a note, as (where, first words),
+    so the page can say how many there are and name the first few. ``where``
+    is the folio when the sheet has one and the photograph's name when it
+    does not, because a sheet with no number is exactly the sheet a reader
+    cannot find by number.
+    """
+
+    notices: list[str]
+    warned_pages: list[tuple[str, str]]
+    unreadable_places: int
+    failed_pages: int
+    generated_contents_pages: int
+
+    @property
+    def draft_only(self) -> bool:
+        """Whether the files can only ever be a draft as the book stands.
+
+        A page with no reading is a gap in the book, and no amount of
+        reading the notes closes it. Until it is read or retried the
+        edition is a draft, and is named as one.
+        """
+        return self.failed_pages > 0
+
+    @property
+    def has_anything_to_say(self) -> bool:
+        return bool(
+            self.notices
+            or self.warned_pages
+            or self.unreadable_places
+            or self.failed_pages
+            or self.generated_contents_pages
+        )
+
+
 def _page_id(row: Mapping[str, Any], document: LayoutDocument | None) -> str:
     """The identity a page keeps across the pipeline and the store.
 
@@ -452,28 +503,58 @@ def load_cloud_book(
     )
 
 
+#: The default for the ``cover`` option of the export calls below: the cover
+#: photograph in colour, as shot. The other value is ``"greyscale"``;
+#: ``mdcs.complete_book_export.COVER_OPTIONS`` is the authority, and the
+#: export functions refuse anything else. Spelled out here rather than
+#: imported because the export module is imported lazily, inside the calls.
+DEFAULT_COVER = "colour"
+
+
+def fetch_photographs_for(store: CloudBookStore, draft: Any, *, every_page: bool) -> int:
+    """Download the photographs the finished edition will actually embed.
+
+    The finished Word and PDF reproduce the cover as its photograph, and
+    nothing else as one; so by default only the recognised covers' images
+    are fetched — one or two objects, not the seven hundred and forty-seven
+    a whole book holds at 12–21 MB each. ``every_page=True`` is the proof
+    mode, which places every page's photograph behind its text and so
+    needs them all.
+    """
+    if every_page:
+        return store.download_page_images()
+    cover_ids = [
+        entry.page_id for entry in draft.included_entries if entry.is_cover
+    ]
+    if not cover_ids:
+        return 0
+    return store.download_page_images(cover_ids)
+
+
 def cloud_book_docx(
     book_id: str,
     *,
     include_images: bool = False,
     include_unread: bool = True,
+    cover: str = DEFAULT_COVER,
 ) -> tuple[bytes, str]:
     """Build the Word e-book for a cloud-read book, and name the file.
 
     The whole path in one call: rows out of the database, into a
     ``ProjectStore``, through ``build_book_draft``, out as ``.docx``. The
     temporary directory is discarded whether or not the export succeeds.
+    ``cover`` is ``"colour"`` or ``"greyscale"`` for the cover photograph.
     """
     from mdcs.complete_book_export import book_filename, complete_book_docx_bytes
 
     with load_cloud_book(book_id, include_unread=include_unread) as store:
-        if include_images:
-            store.download_page_images()
         draft = book_draft(store)
+        fetch_photographs_for(store, draft, every_page=include_images)
         content = complete_book_docx_bytes(
             draft,
             include_images=include_images,
-            image_path_for=store.image_path_for if include_images else None,
+            image_path_for=store.image_path_for,
+            cover=cover,
         )
         return content, book_filename(draft.title, "docx")
 
@@ -483,14 +564,17 @@ def cloud_book_exports(
     *,
     include_images: bool = False,
     include_unread: bool = True,
+    cover: str = DEFAULT_COVER,
 ) -> CloudBookFiles:
     """Build the editable Word edition and ready-to-share PDF together.
 
     The book is loaded and classified once, so its title, page sequence,
     headings, contents, footnotes, and printed folios are identical in both
-    downloads. The finished edition is typeset without source photographs by
-    default. ``include_images=True`` remains an explicit programmatic proof
-    mode, separate from the finished download shown in the app.
+    downloads. The finished edition carries the cover photograph — in
+    colour as shot, or in greyscale when ``cover="greyscale"`` — and is
+    otherwise typeset without source photographs. ``include_images=True``
+    remains an explicit programmatic proof mode, separate from the finished
+    download shown in the app.
     """
     from mdcs.complete_book_export import (
         complete_book_docx_bytes,
@@ -499,9 +583,11 @@ def cloud_book_exports(
 
     with load_cloud_book(book_id, include_unread=include_unread) as store:
         draft = book_draft(store)
-        if include_images:
-            store.download_page_images()
-        resolver = store.image_path_for if include_images else None
+        fetch_photographs_for(store, draft, every_page=include_images)
+        # The resolver answers None for any page whose photograph was not
+        # fetched, so handing it over unconditionally embeds exactly the
+        # photographs fetched above and no others.
+        resolver = store.image_path_for
 
         def build(maker) -> tuple[bytes | None, str]:
             try:
@@ -510,6 +596,7 @@ def cloud_book_exports(
                         draft,
                         include_images=include_images,
                         image_path_for=resolver,
+                        cover=cover,
                     ),
                     "",
                 )
@@ -530,13 +617,126 @@ def cloud_book_exports(
         return files
 
 
+#: How many words of a sheet are quoted when the sheet is named in the
+#: review. Enough to recognise the page in the viewer; not a paragraph.
+_FIRST_WORDS = 6
+
+
+def _first_words(entry: Any) -> str:
+    """The opening words of a sheet, as a reader would recognise it by.
+
+    A sheet with no text at all — a blank, a cover with nothing readable,
+    an unread page — is described rather than quoted, so the list never
+    shows an empty pair of quotation marks.
+    """
+    for item in getattr(entry, "items", ()) or ():
+        words = str(getattr(item, "text", "") or "").split()
+        if words:
+            quoted = " ".join(words[:_FIRST_WORDS])
+            return quoted + ("…" if len(words) > _FIRST_WORDS else "")
+    if not getattr(entry, "has_reading", False):
+        return "no reading yet"
+    return "no text on this sheet"
+
+
+def _where(entry: Any) -> str:
+    """How the review names a sheet: its folio, or its photograph."""
+    folio = str(getattr(entry, "folio_label", "") or "").strip()
+    if folio:
+        return f"page {folio}"
+    return f"sheet {int(getattr(entry, 'position', 0) or 0)} ({entry.name})"
+
+
+def review_of(draft: Any) -> ReviewSummary:
+    """Reduce an assembled draft to the facts a person should see first.
+
+    Pure: given the same draft it says the same thing, and nothing is
+    loaded. ``book_review`` does the loading. Kept apart so the summary can
+    be tested on a draft built in memory, and so the page's wording is
+    tested against a known set of counts rather than against whatever the
+    assembler happens to find in a fixture.
+    """
+    entries = list(draft.included_entries)
+    warned = [
+        (_where(entry), _first_words(entry))
+        for entry in entries
+        if entry.warnings
+    ]
+    contents_pages = sum(bool(entry.is_toc_page) for entry in entries)
+    return ReviewSummary(
+        notices=[str(notice) for notice in draft.notices],
+        warned_pages=warned,
+        unreadable_places=sum(int(entry.unreadable_spans) for entry in entries),
+        failed_pages=int(draft.unread_count),
+        # A photographed contents page is "generated" only when the soft
+        # copy really does rebuild the table in its place; left as shot,
+        # there is nothing to tell the person about.
+        generated_contents_pages=(
+            contents_pages if (draft.regenerate_toc and draft.toc) else 0
+        ),
+    )
+
+
+def book_review(book_id: str) -> ReviewSummary:
+    """Assemble the book once and report what the assembler noticed.
+
+    This is the same ``build_book_draft`` the exports run — the same
+    numbering, the same join checks, the same recognised contents pages —
+    so what it reports is what the files will contain, not an estimate of
+    it. On a long book it takes as long as the assembly does (about a
+    minute for 750 sheets), which is why the page caches the answer per
+    book and per ``updated_at`` rather than asking on every poll.
+
+    The temporary directory the store makes is discarded with it, whether
+    or not the assembly succeeds. An assembly that fails raises, exactly as
+    the export would: a book that cannot be checked is a book that cannot
+    be built, and the page says so instead of offering a button that would
+    fail later.
+    """
+    with load_cloud_book(book_id) as store:
+        return review_of(book_draft(store))
+
+
+#: What a file is called while nobody has confirmed the review. A reader
+#: who finds a file called ``kasa-bi-draft.pdf`` in a folder months later
+#: knows what it is; one called ``kasa-bi.pdf`` believes it is the book.
+DRAFT_SUFFIX = "-draft"
+
+
+def export_filename(title: str, extension: str, *, signed_off: bool) -> str:
+    """Name a download so the file itself says whether it was checked.
+
+    The slug comes from ``complete_book_export.book_filename``, unchanged,
+    so a signed-off cloud book is named exactly as the studio names its
+    exports. Only the unconfirmed case differs, and it differs in the name
+    rather than in a caption nobody downloads along with the file: until
+    the person has ticked that they read the review, the file is
+    ``<slug>-draft.<ext>``. The suffix goes on after the slug's own length
+    cap so a long title cannot squeeze it out.
+    """
+    from mdcs.complete_book_export import book_filename
+
+    named = book_filename(title, extension)
+    if signed_off:
+        return named
+    stem, _, found_extension = named.rpartition(".")
+    return f"{stem}{DRAFT_SUFFIX}.{found_extension}"
+
+
 __all__ = [
     "CLOUD_BATCH_ID",
+    "DEFAULT_COVER",
+    "DRAFT_SUFFIX",
     "CloudBookError",
     "CloudBookFiles",
     "CloudBookStore",
+    "ReviewSummary",
     "book_draft",
+    "book_review",
     "cloud_book_docx",
     "cloud_book_exports",
+    "export_filename",
+    "fetch_photographs_for",
     "load_cloud_book",
+    "review_of",
 ]

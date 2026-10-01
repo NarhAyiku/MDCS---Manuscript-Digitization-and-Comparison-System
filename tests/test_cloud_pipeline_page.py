@@ -10,6 +10,17 @@ from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
+#: The application entry point, as an absolute path.
+#:
+#: ``AppTest.from_file("app.py")`` resolved against the working directory
+#: until Streamlit 1.63 and resolves against the file that calls it from
+#: 1.63 onwards — which is this one, in ``tests/``, where there is no
+#: ``app.py``. Either way a suite whose result depends on the interpreter's
+#: working directory is one nobody can trust (EL-117).
+APP_SCRIPT = str(Path(__file__).resolve().parent.parent / "app.py")
+
+
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from cloud_fakes import FakeDatabase, FakeObjectStore  # noqa: E402
@@ -283,19 +294,22 @@ class DownloadTests(ConfiguredTests):
         self.assertTrue(all(download.proto.url for download in downloads))
 
     def test_a_book_that_cannot_be_assembled_says_so(self) -> None:
+        # The check before download is the assembly itself, so a book that
+        # cannot be assembled is found out on the first draw — before any
+        # button is pressed — and nothing is offered (EL-123).
         book_id = self.a_read_book()
         self.database.pages[(book_id, 1)]["document"] = "{not json"
         app = AppTest.from_function(page_script, default_timeout=60)
         app.session_state["cloud_open_book_id"] = book_id
         app.run()
-        next(
-            button
-            for button in app.button
-            if button.label == "Prepare the book-ready files"
-        ).click().run()
         self.assertEqual(list(app.exception), [])
+        self.assertNotIn(
+            "Prepare the book-ready files",
+            [button.label for button in app.button],
+        )
         self.assertEqual(list(app.get("download_button")), [])
         self.assertIn("could not be built", app.error[0].value)
+        self.assertIn("not offered for download", app.error[0].value)
 
 
 class AddingToABookTests(DownloadTests):
@@ -560,6 +574,125 @@ class InterruptedUploadTests(DownloadTests):
             [button.label for button in app.button],
         )
 
+class CheckingTheUploadTests(InterruptedUploadTests):
+    """Owner direction (2026-09-11): a way to ask again, and send the rest."""
+
+    def _awaiting_book_missing_one(self) -> str:
+        session = ingest.open_upload(title="Half sent")
+        for slot in (0, 1, 3):
+            self.store.put(
+                objects.source_key(session.book_id, session.upload_batch, slot),
+                b"page",
+                age_seconds=600.0,
+            )
+        self._mark_interrupted(session.book_id, expected=4, stored=3)
+        return session.book_id
+
+    def _open(self, book_id: str) -> AppTest:
+        app = AppTest.from_function(page_script, default_timeout=60)
+        app.session_state["cloud_open_book_id"] = book_id
+        return app.run()
+
+    def _press(self, app: AppTest, fragment: str) -> AppTest:
+        for button in app.button:
+            if fragment in button.label:
+                return button.click().run()
+        raise AssertionError(
+            f"no button matching {fragment!r} in {[b.label for b in app.button]}"
+        )
+
+    def test_the_upload_step_offers_the_check(self) -> None:
+        app = self._open(self._awaiting_book_missing_one())
+        self.assertEqual(list(app.exception), [])
+        self.assertIn(
+            "Check what reached storage", [b.label for b in app.button]
+        )
+
+    def test_the_check_names_the_places_that_are_still_empty(self) -> None:
+        app = self._press(
+            self._open(self._awaiting_book_missing_one()),
+            "Check what reached storage",
+        )
+        self.assertEqual(list(app.exception), [])
+        warnings = " ".join(item.value for item in app.warning)
+        self.assertIn("3 of 4 file places are filled", warnings)
+        # Slot 2 is page 3 — the person is told the page, not the slot.
+        self.assertIn("page 3", warnings)
+
+    def test_the_check_says_so_when_everything_arrived(self) -> None:
+        session = ingest.open_upload(title="All there")
+        for slot in range(4):
+            self.store.put(
+                objects.source_key(session.book_id, session.upload_batch, slot),
+                b"page",
+                age_seconds=1.0,
+            )
+        # Still marked live, so the book stays on the upload step rather
+        # than moving on to counting its pages while the answer is read.
+        self._mark_interrupted(
+            session.book_id, expected=4, stored=4, age_seconds=2.0
+        )
+        app = self._press(
+            self._open(session.book_id), "Check what reached storage"
+        )
+        self.assertEqual(list(app.exception), [])
+        self.assertEqual(list(app.exception), [])
+        self.assertIn(
+            "All 4 file places are filled",
+            " ".join(item.value for item in app.success),
+        )
+
+    def test_the_check_points_at_the_panel_already_on_screen(self) -> None:
+        # It reports and does not act. A second route to the same fill
+        # could be pressed while the browser was still sending, which is
+        # how an upload loses everything queued inside the panel (EL-097).
+        app = self._press(
+            self._open(self._awaiting_book_missing_one()),
+            "Check what reached storage",
+        )
+        self.assertEqual(list(app.exception), [])
+        captions = " ".join(item.value for item in app.caption)
+        self.assertIn("choose the whole set again in the panel above", captions)
+        self.assertNotIn(
+            "Send the 1 missing file(s)", [b.label for b in app.button]
+        )
+
+    def test_a_live_upload_is_reported_as_a_moving_picture(self) -> None:
+        # The likeliest moment to press it is in the middle of the upload.
+        session = ingest.open_upload(title="Still going")
+        for slot in (0, 1):
+            self.store.put(
+                objects.source_key(session.book_id, session.upload_batch, slot),
+                b"page",
+                age_seconds=1.0,
+            )
+        self._mark_interrupted(
+            session.book_id, expected=4, stored=2, age_seconds=2.0
+        )
+        app = self._press(
+            self._open(session.book_id), "Check what reached storage"
+        )
+        self.assertEqual(list(app.exception), [])
+        self.assertIn(
+            "2 of 4 file places are filled",
+            " ".join(item.value for item in app.warning),
+        )
+        self.assertIn(
+            "still sending", " ".join(item.value for item in app.caption)
+        )
+
+    def test_the_check_does_not_read_or_plan_anything(self) -> None:
+        book_id = self._awaiting_book_missing_one()
+        before = dict(self.database.get_book(book_id))
+        stored = dict(self.store.contents)
+        app = self._press(
+            self._open(book_id), "Check what reached storage"
+        )
+        self.assertEqual(list(app.exception), [])
+        self.assertEqual(self.database.get_book(book_id)["status"], before["status"])
+        self.assertEqual(set(self.store.contents), set(stored))
+
+
 class PartialExportTests(DownloadTests):
     """Whichever edition built is handed over, and the other says why."""
 
@@ -652,7 +785,7 @@ class DeletingABookTests(DownloadTests):
         mine = self.files_of(book_id)
         theirs = self.files_of(other)
         app = self.run_app()
-        app.checkbox(key=f"cloud_book_delete_confirm_{book_id}").set_value(True)
+        app.checkbox(key=f"cloud_book_delete_confirm_{book_id}").set_value(True).run()
         app.button(key=f"cloud_book_delete_commit_{book_id}").click().run()
 
         self.assertEqual(list(app.exception), [])
@@ -675,8 +808,33 @@ class DeletingABookTests(DownloadTests):
         the handler without the checkbox deletes nothing."""
         book_id = self.a_read_book()
         app = self.run_app()
-        app.button(key=f"cloud_book_delete_commit_{book_id}").click().run()
-        self.assertEqual(list(app.exception), [])
+        # The browser-facing half: without the tick there is nothing to
+        # press. (AppTest will not simulate a click on a disabled widget,
+        # which is why the Python half is proven separately below.)
+        self.assertTrue(
+            app.button(key=f"cloud_book_delete_commit_{book_id}").disabled
+        )
+
+        # The Python half: a button that reports itself pressed while the
+        # checkbox reports itself unticked — which is what a tampered
+        # widget payload looks like — still deletes nothing.
+        deleted: list[str] = []
+
+        def pressed_without_confirming() -> None:
+            from unittest.mock import patch as _patch
+
+            from mdcs.cloud import progress_view as view
+
+            with _patch.object(view.st, "button", return_value=True), \
+                    _patch.object(view.st, "checkbox", return_value=False):
+                view.render_book_list(
+                    [{"id": "book-9", "title": "Kasa Bi", "status": "complete"}],
+                    on_open=lambda _: None,
+                    on_delete=deleted.append,
+                )
+
+        AppTest.from_function(pressed_without_confirming, default_timeout=30).run()
+        self.assertEqual(deleted, [])
         self.assertIn(book_id, self.database.books)
 
     def test_another_account_s_book_is_left_alone(self) -> None:
@@ -698,7 +856,7 @@ class DeletingABookTests(DownloadTests):
             raise objects.ObjectStoreError("the bucket said no")
 
         app = self.run_app()
-        app.checkbox(key=f"cloud_book_delete_confirm_{book_id}").set_value(True)
+        app.checkbox(key=f"cloud_book_delete_confirm_{book_id}").set_value(True).run()
         with patch.object(self.store, "delete_prefix", refuse):
             app.button(key=f"cloud_book_delete_commit_{book_id}").click().run()
         self.assertEqual(list(app.exception), [])
@@ -713,7 +871,7 @@ class DeletingABookTests(DownloadTests):
         app = AppTest.from_function(page_script, default_timeout=30)
         app.session_state["cloud_open_book_id"] = book_id
         app.run()
-        app.checkbox(key=f"cloud_open_delete_confirm_{book_id}").set_value(True)
+        app.checkbox(key=f"cloud_open_delete_confirm_{book_id}").set_value(True).run()
         app.button(key=f"cloud_open_delete_commit_{book_id}").click().run()
 
         self.assertEqual(list(app.exception), [])
@@ -777,7 +935,7 @@ class StudioIsUnchangedTests(unittest.TestCase):
 
     def _app(self, environment: dict) -> AppTest:
         with self._environment(environment):
-            app = AppTest.from_file("app.py", default_timeout=60)
+            app = AppTest.from_file(APP_SCRIPT, default_timeout=60)
             app.query_params["app"] = "ebook"
             return app.run()
 
@@ -809,7 +967,7 @@ class StudioIsUnchangedTests(unittest.TestCase):
         # Both runs stay inside the environment: a second run outside it is a
         # differently configured deployment, not the same person clicking.
         with self._environment(CLOUD_ENVIRONMENT):
-            app = AppTest.from_file("app.py", default_timeout=60)
+            app = AppTest.from_file(APP_SCRIPT, default_timeout=60)
             app.query_params["app"] = "ebook"
             app.run()
             self.assertEqual(app.title[0].value, "Cloud reading")
