@@ -46,7 +46,17 @@ def brand_logo_uri() -> str | None:
     return "data:image/svg+xml;base64," + base64.b64encode(payload).decode()
 
 
-def apply_theme(dark_mode: bool) -> None:
+def palette(dark_mode: bool) -> dict[str, str]:
+    """The appearance's colours, as one dictionary.
+
+    Lifted out of ``apply_theme`` so that the parts of the studio which are
+    not Streamlit widgets can be painted from the same values instead of
+    guessing. The upload panel is the case that forced it: it runs in an
+    iframe, which asks the *operating system* what the appearance is, while
+    the page around it asks the reader's own Dark mode switch. A Mac set to
+    dark with the studio in its light appearance put a black slab in the
+    middle of a cream page.
+    """
     if dark_mode:
         colors = {
             "page": "#171915",
@@ -104,6 +114,11 @@ def apply_theme(dark_mode: bool) -> None:
             "danger_edge": "rgba(155,61,54,.38)",
             "info_edge": "rgba(47,93,128,.36)",
         }
+    return colors
+
+
+def apply_theme(dark_mode: bool) -> None:
+    colors = palette(dark_mode)
 
     logo = brand_logo_uri()
     brand_mark = logo or BRAND_MARK.format(stroke=BRAND.replace("#", "%23"))
@@ -131,6 +146,21 @@ def apply_theme(dark_mode: bool) -> None:
           --mdcs-info: {colors["info"]};
           --mdcs-accent: {colors["accent"]};
           --mdcs-shadow: {colors["shadow"]};
+          /* The tinted status surfaces and their edges. Used by the alert
+             rules below, and exposed here because the parts of the studio
+             that write their own stylesheet — the comparison sheet, the
+             facsimile pane — need the same four meanings (pending, gone,
+             added, settled) to survive both appearances. Without them a
+             panel has no choice but to invent a pastel, which is how the
+             comparison sheet came to stay parchment-white on a dark page. */
+          --mdcs-success-tint: {colors["success_tint"]};
+          --mdcs-warning-tint: {colors["warning_tint"]};
+          --mdcs-danger-tint: {colors["danger_tint"]};
+          --mdcs-info-tint: {colors["info_tint"]};
+          --mdcs-success-edge: {colors["success_edge"]};
+          --mdcs-warning-edge: {colors["warning_edge"]};
+          --mdcs-danger-edge: {colors["danger_edge"]};
+          --mdcs-info-edge: {colors["info_edge"]};
           /* Native scrollbars, form widgets, and popups follow the in-app
              appearance toggle instead of the operating-system preference. */
           color-scheme: {colors["scheme"]};
@@ -202,6 +232,16 @@ def apply_theme(dark_mode: bool) -> None:
         [data-testid="stSidebarCollapseButton"] * {{
           color: #F7F7F2 !important;
           fill: #F7F7F2 !important;
+        }}
+        /* Streamlit hides this control until the pointer is over the
+           sidebar — the wrapper is `visibility: hidden` and only the
+           sidebar's own mouseover reveals it. A control nobody can see is
+           a control nobody has: the owner asked for a way to collapse the
+           sidebar while looking straight at the one that was already
+           there. It is also unreachable that way by touch, which has no
+           hover at all. So it stays visible, always. */
+        [data-testid="stSidebarCollapseButton"] {{
+          visibility: visible !important;
         }}
         [data-testid="stSidebarCollapseButton"] button {{
           border-radius: .5rem;
@@ -646,9 +686,14 @@ def apply_theme(dark_mode: bool) -> None:
           border-color:#5A5D48;
           color:#fff;
         }}
+        /* The keyboard focus ring was the dark appearance's light olive,
+           hardcoded, so on the cream page it outlined a control in a
+           colour barely separable from it. The accent token is this
+           colour in dark and the brand olive in light, which is the
+           distinction the ring exists to make. */
         button:focus-visible, input:focus-visible, textarea:focus-visible,
         [role="radio"]:focus-visible {{
-          outline:3px solid #A6AC80 !important;
+          outline:3px solid var(--mdcs-accent) !important;
           outline-offset:2px;
         }}
         [data-testid="stButton"] button[kind="secondary"],

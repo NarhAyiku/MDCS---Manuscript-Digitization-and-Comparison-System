@@ -116,5 +116,95 @@ class StreamlitDomTests(unittest.TestCase):
         self.assertNotIn('data-baseweb="progress-bar"', _css(False))
 
 
+class SidebarCollapseTests(unittest.TestCase):
+    """The sidebar must be collapsible by someone who is not hovering it.
+
+    Streamlit renders the collapse arrow inside a wrapper it keeps at
+    `visibility: hidden` until the sidebar's own mouseover reveals it. On a
+    touch screen that moment never comes, and on a desktop it means the
+    control is invisible at the moment a person goes looking for it — which
+    is exactly how the owner came to ask for a collapse control that was
+    already there.
+    """
+
+    def test_the_collapse_control_does_not_wait_for_a_hover(self) -> None:
+        for dark in (False, True):
+            with self.subTest(dark=dark):
+                css = _css(dark)
+                rule = css.split('[data-testid="stSidebarCollapseButton"] {')
+                self.assertGreater(
+                    len(rule), 1, "no standalone collapse-button rule"
+                )
+                self.assertIn("visibility: visible !important", rule[1])
+
+    def test_the_reopen_arrow_is_still_styled(self) -> None:
+        # Collapsing is only half of it: the control that brings the
+        # sidebar back has to be visible against the page, not the panel.
+        self.assertIn('[data-testid="stExpandSidebarButton"]', _css(False))
+
+
+class PanelsThatWriteTheirOwnCssTests(unittest.TestCase):
+    """Two panels ship a stylesheet of their own, and both used to ignore
+    the appearance entirely.
+
+    The comparison sheet was a fixed parchment and the facsimile pane's
+    diff marks were fixed pastels, so in the dark appearance a white slab
+    and two glowing chips sat on a near-black page. Neither is reachable
+    from `apply_theme`, so the guard is that they name no literal colour.
+    """
+
+    #: The literals both panels used to carry.
+    LIGHT_ONLY = (
+        "#FCFAF3", "#242019", "#F3DC8B", "#F7E0DB", "#DDEDD5",
+        "#E8EDF4", "#7C93B5", "#F8D7D4", "#DCEEDC", "#74251F", "#24582E",
+    )
+
+    def test_the_comparison_sheet_names_no_fixed_colour(self) -> None:
+        from mdcs.pages import compare_review
+
+        css = compare_review._SHEET_CSS
+        for literal in self.LIGHT_ONLY:
+            with self.subTest(literal=literal):
+                self.assertNotIn(literal, css)
+        self.assertIn("var(--mdcs-surface)", css)
+        self.assertIn("var(--mdcs-text)", css)
+
+    def test_the_facsimile_diff_follows_the_one_palette(self) -> None:
+        from mdcs import facsimile, styles
+
+        for dark in (False, True):
+            with self.subTest(dark=dark):
+                markup = facsimile.render_character_diff_html(
+                    "the quick brown fox",
+                    "the slow brown fox",
+                    dark_mode=dark,
+                )
+                for literal in self.LIGHT_ONLY:
+                    self.assertNotIn(literal, markup)
+                self.assertIn(styles.palette(dark)["surface"], markup)
+                self.assertIn(styles.palette(dark)["danger_tint"], markup)
+
+    def test_the_tinted_status_surfaces_are_exposed_as_tokens(self) -> None:
+        # The panels above can only use what apply_theme declares.
+        for dark in (False, True):
+            css = _css(dark)
+            for token in (
+                "--mdcs-success-tint",
+                "--mdcs-warning-tint",
+                "--mdcs-danger-tint",
+                "--mdcs-info-tint",
+                "--mdcs-danger-edge",
+            ):
+                with self.subTest(dark=dark, token=token):
+                    self.assertIn(f"{token}:", css)
+
+    def test_the_focus_ring_is_not_one_appearances_colour(self) -> None:
+        for dark in (False, True):
+            with self.subTest(dark=dark):
+                css = _css(dark)
+                ring = css.split("focus-visible {")[-1]
+                self.assertIn("var(--mdcs-accent)", ring)
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

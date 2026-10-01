@@ -31,20 +31,28 @@ from mdcs.review import (
     pending_segment_ids,
     text_fingerprint,
 )
+from mdcs.natural_order import natural_sorted
 from mdcs.ui import empty_state, page_header
 
 
 _SHEET_CSS = """
 <style>
+  /* Every colour here is a theme token. This sheet used to be a fixed
+     parchment, pale paper with near-black ink, which is right on the
+     cream page and is a white slab in the dark appearance, where it does
+     not dim, does not match the panels beside it, and glares. The four
+     marks keep their meanings (pending, gone, added, settled) by taking
+     the same tinted status surfaces the alerts use, so the text on them
+     can stay ordinary body text and read at full contrast either way. */
   .mdcs-sheet-heading {
     font-size:.72rem;font-weight:800;letter-spacing:.08em;
     text-transform:uppercase;color:var(--mdcs-muted);
     margin:0 0 .45rem .15rem;
   }
   .mdcs-sheet {
-    background:#FCFAF3;color:#242019;
-    border:1px solid #DCD4C1;border-radius:.65rem;
-    box-shadow:0 2px 10px rgba(35,30,20,.12);
+    background:var(--mdcs-surface);color:var(--mdcs-text);
+    border:1px solid var(--mdcs-border);border-radius:.65rem;
+    box-shadow:0 2px 10px var(--mdcs-shadow);
     padding:1.25rem 1.45rem;
     min-height:280px;max-height:640px;overflow-y:auto;
     white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.85;
@@ -53,29 +61,34 @@ _SHEET_CSS = """
     font-size:.95rem;
   }
   .mdcs-sheet mark.mdcs-pending {
-    background:#F3DC8B;color:#25231A;border-radius:.2rem;
+    background:var(--mdcs-warning-tint);color:var(--mdcs-text);
+    box-shadow:inset 0 0 0 1px var(--mdcs-warning-edge);
+    border-radius:.2rem;
     padding:.06rem .14rem;box-decoration-break:clone;
     -webkit-box-decoration-break:clone;
   }
   .mdcs-sheet del.mdcs-removed {
-    background:#F7E0DB;color:#8F2B1F;
-    text-decoration:line-through;text-decoration-color:#B0453A;
+    background:var(--mdcs-danger-tint);color:var(--mdcs-text);
+    text-decoration:line-through;
+    text-decoration-color:var(--mdcs-danger);
     border-radius:.2rem;padding:.06rem .1rem;
     box-decoration-break:clone;-webkit-box-decoration-break:clone;
   }
   .mdcs-sheet ins.mdcs-added {
-    background:#DDEDD5;color:#1F5423;
-    text-decoration:underline;text-decoration-color:#4F8C49;
+    background:var(--mdcs-success-tint);color:var(--mdcs-text);
+    text-decoration:underline;
+    text-decoration-color:var(--mdcs-success);
     text-underline-offset:.16em;
     border-radius:.2rem;padding:.06rem .1rem;
     box-decoration-break:clone;-webkit-box-decoration-break:clone;
   }
   .mdcs-sheet span.mdcs-kept {
-    text-decoration:underline dotted #7C93B5;
+    text-decoration:underline dotted var(--mdcs-info);
     text-underline-offset:.2em;
   }
   .mdcs-sheet span.mdcs-settled {
-    background:#E8EDF4;border-radius:.2rem;padding:.06rem .1rem;
+    background:var(--mdcs-info-tint);border-radius:.2rem;
+    padding:.06rem .1rem;
     box-decoration-break:clone;-webkit-box-decoration-break:clone;
   }
   .mdcs-sheet .mdcs-gap {opacity:.8;font-size:.85em;}
@@ -201,23 +214,46 @@ def _comparison_legend() -> None:
             margin:.1rem 0 .55rem;align-items:center;
           }
           .mdcs-legend > span {white-space:nowrap;}
+          /* The same five meanings as the sheet, from the same tokens.
+             These were fixed pastels with dark ink, so in the dark
+             appearance the legend floated as pale chips on a near-black
+             page while the sheet beside it had already changed. */
+          .mdcs-chip {
+            border-radius:.2rem;padding:.03rem .3rem;
+            color:var(--mdcs-text);text-decoration:none;
+          }
+          .mdcs-chip-pending {
+            background:var(--mdcs-warning-tint);
+            box-shadow:inset 0 0 0 1px var(--mdcs-warning-edge);
+          }
+          .mdcs-chip-removed {
+            background:var(--mdcs-danger-tint);
+            text-decoration:line-through;
+            text-decoration-color:var(--mdcs-danger);
+          }
+          .mdcs-chip-added {
+            background:var(--mdcs-success-tint);
+            text-decoration:underline;
+            text-decoration-color:var(--mdcs-success);
+            text-underline-offset:.16em;
+          }
+          .mdcs-chip-kept {
+            background:var(--mdcs-surface);
+            text-decoration:underline dotted var(--mdcs-info);
+            text-underline-offset:.2em;
+          }
+          .mdcs-chip-settled {background:var(--mdcs-info-tint);}
         </style>
         <div class="mdcs-legend">
-          <span><mark style="background:#F3DC8B;color:#25231A;
-            border-radius:.2rem;padding:.03rem .3rem;">wording</mark>
+          <span><mark class="mdcs-chip mdcs-chip-pending">wording</mark>
             still to review</span>
-          <span><del style="background:#F7E0DB;color:#8F2B1F;
-            border-radius:.2rem;padding:.03rem .3rem;">wording</del>
+          <span><del class="mdcs-chip mdcs-chip-removed">wording</del>
             replaced with the book’s</span>
-          <span><ins style="background:#DDEDD5;color:#1F5423;
-            border-radius:.2rem;padding:.03rem .3rem;">wording</ins>
+          <span><ins class="mdcs-chip mdcs-chip-added">wording</ins>
             brought in from the book</span>
-          <span><span style="background:#FCFAF3;color:#242019;
-            border-radius:.2rem;padding:.03rem .3rem;
-            text-decoration:underline dotted #7C93B5;">wording</span>
+          <span><span class="mdcs-chip mdcs-chip-kept">wording</span>
             kept as transcribed</span>
-          <span><span style="background:#E8EDF4;color:#242019;
-            border-radius:.2rem;padding:.03rem .3rem;">wording</span>
+          <span><span class="mdcs-chip mdcs-chip-settled">wording</span>
             book side, already reviewed</span>
         </div>
         """
@@ -638,8 +674,8 @@ def render(store: ProjectStore) -> None:
             ),
         )
         if uploaded_references:
-            ordered = sorted(
-                uploaded_references, key=lambda upload: upload.name.lower()
+            ordered = natural_sorted(
+                uploaded_references, key=lambda upload: upload.name
             )
             items = [
                 (

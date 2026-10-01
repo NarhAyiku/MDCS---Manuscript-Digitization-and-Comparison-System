@@ -634,10 +634,23 @@ def render_character_diff_html(
     escaped_left_label = html.escape(_normal_text(baseline_label), quote=True)
     escaped_right_label = html.escape(_normal_text(current_label), quote=True)
 
-    surface = "#22251F" if dark_mode else "#FFFFFF"
-    text_color = "#F2F3ED" if dark_mode else "#20221E"
-    muted = "#B9BCAF" if dark_mode else "#696D64"
-    border = "#464836" if dark_mode else "#D8DAD2"
+    # Taken from the one palette rather than copied out of it. These four
+    # were hand-duplicated here and the two diff colours below were not
+    # duplicated at all — they were fixed light pastels, so the pane went
+    # dark around them and left pale pink and pale green chips glowing on
+    # it. A second copy of a palette only stays right until one of them
+    # changes.
+    from mdcs.styles import palette
+
+    colors = palette(dark_mode)
+    surface = colors["surface"]
+    text_color = colors["text"]
+    muted = colors["muted"]
+    border = colors["border"]
+    removed_tint = colors["danger_tint"]
+    removed_rule = colors["danger"]
+    added_tint = colors["success_tint"]
+    added_rule = colors["success"]
 
     return f"""
 <style>
@@ -673,16 +686,16 @@ def render_character_diff_html(
 }}
 .mdcs-character-diff .removed {{
   border-radius:3px;
-  background:#F8D7D4;
-  color:#74251F;
-  text-decoration-color:#A33A32;
+  background:{removed_tint};
+  color:{text_color};
+  text-decoration-color:{removed_rule};
 }}
 .mdcs-character-diff .added {{
   border-radius:3px;
-  background:#DCEEDC;
-  color:#24582E;
+  background:{added_tint};
+  color:{text_color};
   text-decoration:none;
-  border-bottom:2px solid #4B8556;
+  border-bottom:2px solid {added_rule};
 }}
 .mdcs-character-diff .empty {{ color:{muted}; font-style:italic; }}
 @media (max-width:700px) {{
