@@ -32,8 +32,12 @@ services:
       # sync: false means "prompt me, never store it in the repo".
       - key: OPENAI_API_KEY
         sync: false
-      - key: ANTHROPIC_API_KEY
-        sync: false
+      # Claude is out of the chain (owner direction, 2026-09-03): its account
+      # has no credit, so every fallback paid a failed call before reaching
+      # Gemini. Restore both lines here and on the Modal worker secret, and
+      # put claude back in MDCS_VLM_FALLBACK_PROVIDERS, once it is funded.
+      # - key: ANTHROPIC_API_KEY
+      #   sync: false
       - key: GEMINI_API_KEY
         sync: false
 
@@ -42,7 +46,7 @@ services:
       - key: MDCS_VLM_PROVIDER
         value: openai
       - key: MDCS_VLM_FALLBACK_PROVIDERS
-        value: claude,gemini
+        value: gemini
 
       # Which model reads a page. This is the single largest cost decision
       # in MDCS and it must be set explicitly: page reading asks for the
@@ -109,3 +113,78 @@ services:
         sync: false
       - key: MODAL_TOKEN_SECRET
         sync: false
+
+  # ---------------------------------------------------------------------
+  # The pipeline's clock, for a deployment that does not use Modal.
+  #
+  # A book moves from stage to stage in ingest.advance_book, and the web
+  # service only calls it while somebody has the book's page open — so on a
+  # deployment with no scheduler, a person who closes the tab (as the upload
+  # panel tells them they may) leaves a planned book that nothing reads.
+  #
+  # With MDCS_MODAL_APP set there is nothing to do here: mdcs/cloud/modal_app.py
+  # carries a `sweep` function on a two-minute schedule, which is the same
+  # call and costs nothing extra. Uncomment this only for a deployment that
+  # reads pages on the web service itself, and give it the same
+  # MDCS_DATABASE_URL and bucket settings as the service above.
+  #
+  # - type: cron
+  #   name: mdcs-sweep
+  #   runtime: docker
+  #   plan: starter
+  #   region: frankfurt
+  #   schedule: "*/2 * * * *"
+  #   dockerCommand: python scripts/mdcs_sweep.py --quiet
+  #   envVars:
+  #     - key: MDCS_DATABASE_URL
+  #       sync: false
+  #     - key: MDCS_OBJECT_STORE_BUCKET
+  #       sync: false
+  #     - key: MDCS_OBJECT_STORE_ENDPOINT
+  #       sync: false
+  #     - key: MDCS_OBJECT_STORE_ACCESS_KEY_ID
+  #       sync: false
+  #     - key: MDCS_OBJECT_STORE_SECRET_ACCESS_KEY
+  #       sync: false
+  #     - key: MDCS_LOAD_DOTENV
+  #       value: "0"
+
+  # ---------------------------------------------------------------------
+  # The public site.
+  #
+  # A second, free, static service rather than pages served by the
+  # application. Two reasons, both of which a visitor can feel:
+  #
+  #  * The application's HTML shell is filled in by JavaScript after the
+  #    page loads, so a crawler, a chat link preview, or a slow connection
+  #    sees an empty document. Static HTML has its title, description and
+  #    social card in the source.
+  #  * Reaching the workspace costs roughly 2.1 MB of JavaScript before
+  #    anything is drawn. Somebody deciding whether MDCS is for them
+  #    should not have to download an application to read a paragraph;
+  #    these pages ship no JavaScript at all.
+  #
+  # The output in site/ is committed, and tests/test_site.py fails if it
+  # drifts from site_src/, so no build step runs here. To rebuild after
+  # editing site_src/: python3 scripts/build_site.py
+  - type: web
+    name: mdcs-site
+    runtime: static
+    staticPublishPath: ./site
+    # Render serves 404.html for an address that matches no file. Verify
+    # this after the first deploy: a soft 200 on a wrong URL is exactly
+    # the behaviour this service exists to replace.
+    routes:
+      - type: rewrite
+        source: /index.html
+        destination: /
+    headers:
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin
+      - path: /assets/*
+        name: Cache-Control
+        value: public, max-age=31536000, immutable

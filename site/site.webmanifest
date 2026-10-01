@@ -1,0 +1,20 @@
+{
+  "name": "MDCS \u2014 Manuscript Digitization & Comparison System",
+  "short_name": "MDCS",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F6F6F2",
+  "theme_color": "#464836",
+  "icons": [
+    {
+      "src": "/assets/logo-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/assets/logo-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

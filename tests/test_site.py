@@ -1,0 +1,225 @@
+"""The public site is generated, so these tests guard the generator.
+
+Two kinds of check live here. The first is that ``site/`` — which is
+committed, and which Render publishes without running a build — still
+matches ``site_src/``. The second is that the qualities the site was built
+for survive: one heading per page, a title and description that are the
+page's own, alt text on every image, a canonical that points at the URL the
+page is actually served from, and no trace of the framework's name in
+anything a reader or a crawler sees.
+"""
+
+from __future__ import annotations
+
+import html
+import re
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import brand_app_shell  # noqa: E402
+import build_site  # noqa: E402
+
+
+class SiteBuildTests(unittest.TestCase):
+    """site/ is committed output; it must never drift from its source."""
+
+    def test_committed_site_matches_its_source(self) -> None:
+        differences = build_site.check(build_site.build())
+        self.assertEqual(
+            differences,
+            [],
+            "site/ is out of date — run: python3 scripts/build_site.py",
+        )
+
+    def test_the_build_refuses_a_page_with_two_headings(self) -> None:
+        pages = build_site.load_pages(
+            {"page": [self._entry()]}
+        )
+        pages[0].body += "<h1>a second heading</h1>"
+        reader = build_site._BodyReader()
+        reader.feed(pages[0].body)
+        reader.close()
+        pages[0].fragment = reader.result
+        problems = build_site.validate(pages, set())
+        self.assertTrue(
+            any("headings" in problem for problem in problems),
+            f"a second <h1> should have been rejected; got {problems}",
+        )
+
+    def test_the_build_refuses_an_image_without_alt_text(self) -> None:
+        page = build_site.load_pages({"page": [self._entry()]})[0]
+        page.body = '<h1>Only one</h1><img src="/assets/logo.svg" />'
+        reader = build_site._BodyReader()
+        reader.feed(page.body)
+        reader.close()
+        page.fragment = reader.result
+        problems = build_site.validate([page], set())
+        self.assertTrue(
+            any("alt" in problem for problem in problems),
+            f"an image with no alt should have been rejected; got {problems}",
+        )
+
+    def test_the_build_refuses_a_link_that_goes_nowhere(self) -> None:
+        page = build_site.load_pages({"page": [self._entry()]})[0]
+        page.body = '<h1>Only one</h1><a href="/not-a-page/">go</a>'
+        reader = build_site._BodyReader()
+        reader.feed(page.body)
+        reader.close()
+        page.fragment = reader.result
+        problems = build_site.validate([page], set())
+        self.assertTrue(
+            any("goes nowhere" in problem for problem in problems),
+            f"a dangling internal link should have been rejected; got {problems}",
+        )
+
+    @staticmethod
+    def _entry() -> dict:
+        """A minimal, valid page entry that individual tests then spoil."""
+        return {
+            "slug": "how-it-works",
+            "file": "how-it-works.html",
+            "title": "A title that is comfortably long enough to pass",
+            "description": (
+                "A description written to sit inside the length a search "
+                "result will actually display without being cut short."
+            ),
+            "h1": "",
+            "og_image": "/assets/og-home.jpg",
+            "og_image_alt": "A card.",
+        }
+
+
+class RenderedPageTests(unittest.TestCase):
+    """What the committed HTML actually says."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.site = ROOT / "site"
+        cls.pages = sorted(cls.site.rglob("*.html"))
+        cls.html = {path: path.read_text(encoding="utf-8") for path in cls.pages}
+
+    def test_there_are_pages_to_check(self) -> None:
+        self.assertGreaterEqual(len(self.pages), 7)
+
+    def test_every_page_has_exactly_one_heading(self) -> None:
+        for path, markup in self.html.items():
+            with self.subTest(page=path.name):
+                self.assertEqual(len(re.findall(r"<h1[ >]", markup)), 1)
+
+    def test_titles_and_descriptions_are_unique(self) -> None:
+        titles, descriptions = [], []
+        for markup in self.html.values():
+            titles.append(re.search(r"<title>(.*?)</title>", markup).group(1))
+            descriptions.append(
+                re.search(r'name="description" content="(.*?)"', markup).group(1)
+            )
+        self.assertEqual(len(titles), len(set(titles)))
+        self.assertEqual(len(descriptions), len(set(descriptions)))
+
+    def test_every_image_has_alt_text(self) -> None:
+        for path, markup in self.html.items():
+            for tag in re.findall(r"<img\b[^>]*>", markup):
+                with self.subTest(page=path.name, tag=tag[:60]):
+                    self.assertIn("alt=", tag)
+
+    def test_the_canonical_points_at_the_page_it_is_on(self) -> None:
+        for path, markup in self.html.items():
+            canonical = re.search(r'rel="canonical" href="([^"]+)"', markup).group(1)
+            expected = path.relative_to(self.site).as_posix()
+            expected = "/" if expected == "index.html" else "/" + expected
+            expected = expected.replace("/index.html", "/")
+            with self.subTest(page=path.name):
+                self.assertTrue(
+                    canonical.endswith(expected),
+                    f"{path.name}: canonical {canonical} does not end with {expected}",
+                )
+
+    def test_the_framework_is_never_named_to_a_reader(self) -> None:
+        for path, markup in self.html.items():
+            with self.subTest(page=path.name):
+                self.assertNotIn("streamlit", markup.lower())
+
+    def test_the_404_is_not_offered_for_indexing(self) -> None:
+        markup = (self.site / "404.html").read_text(encoding="utf-8")
+        self.assertIn('content="noindex, follow"', markup)
+        self.assertNotIn("/404", (self.site / "sitemap.xml").read_text())
+
+    def test_the_sitemap_lists_every_public_page(self) -> None:
+        sitemap = (self.site / "sitemap.xml").read_text(encoding="utf-8")
+        listed = set(re.findall(r"<loc>(.*?)</loc>", sitemap))
+        self.assertEqual(len(listed), 6)
+        for url in listed:
+            self.assertTrue(url.endswith("/"), f"{url} should be a directory URL")
+
+    def test_robots_points_at_the_sitemap(self) -> None:
+        robots = (self.site / "robots.txt").read_text(encoding="utf-8")
+        self.assertIn("Sitemap: ", robots)
+        self.assertIn("sitemap.xml", robots)
+
+    def test_llms_txt_describes_the_products(self) -> None:
+        text = (self.site / "llms.txt").read_text(encoding="utf-8")
+        self.assertIn("Manuscript", text)
+        self.assertIn("E-Book Studio", text)
+
+    def test_the_faq_schema_repeats_the_visible_questions(self) -> None:
+        markup = (self.site / "faq" / "index.html").read_text(encoding="utf-8")
+        visible = [
+            html.unescape(re.sub(r"<[^>]+>", "", heading)).strip()
+            for heading in re.findall(r"<h2>(.*?)</h2>", markup, re.S)
+        ]
+        for question in visible:
+            with self.subTest(question=question[:40]):
+                self.assertIn(html.escape(question, quote=False), markup)
+
+    def test_no_page_ships_javascript(self) -> None:
+        for path, markup in self.html.items():
+            scripts = re.findall(r"<script\b[^>]*>", markup)
+            with self.subTest(page=path.name):
+                # The only script tag is the JSON-LD block, which is data.
+                self.assertTrue(
+                    all('type="application/ld+json"' in tag for tag in scripts),
+                    f"{path.name} loads executable script: {scripts}",
+                )
+
+
+class AppShellTests(unittest.TestCase):
+    """The application's HTML shell, rewritten at image-build time."""
+
+    SHELL = (
+        "<!DOCTYPE html>\n<html lang='en'>\n  <head>\n"
+        '    <link rel="shortcut icon" href="./favicon.png" />\n\n'
+        "    <title>Streamlit</title>\n\n"
+        "    <!-- initialize -->\n  </head>\n</html>\n"
+    )
+
+    def test_the_title_stops_naming_the_framework(self) -> None:
+        result = brand_app_shell.rebrand(self.SHELL, "https://mdcs.test")
+        self.assertIn(f"<title>{brand_app_shell.TITLE}</title>", result)
+        self.assertNotIn("<title>Streamlit</title>", result)
+
+    def test_the_shell_gains_a_description_and_a_social_card(self) -> None:
+        result = brand_app_shell.rebrand(self.SHELL, "https://mdcs.test")
+        self.assertIn('name="description"', result)
+        self.assertIn('property="og:image"', result)
+        self.assertIn('name="twitter:card"', result)
+
+    def test_the_workspace_is_kept_out_of_search_results(self) -> None:
+        result = brand_app_shell.rebrand(self.SHELL, "https://mdcs.test")
+        self.assertIn('content="noindex, follow"', result)
+
+    def test_running_it_twice_changes_nothing_the_second_time(self) -> None:
+        once = brand_app_shell.rebrand(self.SHELL, "https://mdcs.test")
+        twice = brand_app_shell.rebrand(once, "https://mdcs.test")
+        self.assertEqual(once, twice)
+
+    def test_it_refuses_a_shell_it_does_not_recognise(self) -> None:
+        with self.assertRaises(SystemExit):
+            brand_app_shell.rebrand("<html><head></head></html>", "https://mdcs.test")
+
+
+if __name__ == "__main__":
+    unittest.main()

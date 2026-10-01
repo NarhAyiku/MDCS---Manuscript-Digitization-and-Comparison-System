@@ -1,0 +1,29 @@
+# MDCS — Manuscript Digitization & Comparison System
+
+> MDCS turns photographs of old pages into text you can trust. It is
+> two independent products sharing one sign-in: the Manuscript
+> Workspace, for pages where the exact wording, spelling and marks
+> matter and must be compared against a published edition; and the
+> E-Book Studio, for turning a photographed hard-copy book into an
+> ordered Word or PDF e-book.
+
+Pages are read by an AI vision service, and only when a person asks
+for a reading. Nothing is transmitted on its own, a failed reading
+writes nothing, and the final wording is always reviewed by a human
+before it is used. Source alphabets are preserved rather than
+flattened to English.
+
+## Pages
+
+- [Home](https://mdcs.onrender.com/): Two independent tools for old pages: preserve and compare a manuscript where every word matters, or turn a photographed book into an ordered Word or PDF e-book.
+- [Manuscript Workspace](https://mdcs.onrender.com/manuscript-workspace/): Read handwritten pages beside their photographs, keep uncertain repairs separate from accepted text, and compare your transcription against a published edition.
+- [E-Book Studio](https://mdcs.onrender.com/ebook-studio/): Photograph the pages of a hard-copy book, let MDCS restore their printed order, and assemble an ordered Word or PDF e-book with a fresh table of contents.
+- [How it works](https://mdcs.onrender.com/how-it-works/): Both MDCS products begin with page photographs and then separate, because a manuscript whose exact wording matters needs different decisions from a printed book.
+- [Questions](https://mdcs.onrender.com/faq/): What you can upload, what leaves your computer and when, which alphabets survive the round trip, what you get back, and who can open your pages.
+- [Privacy](https://mdcs.onrender.com/privacy/): Which pages are transmitted and at which moment, which services hold them, what MDCS keeps, and what it does not collect. Written to be checked against the source.
+
+## Notes
+
+- The application itself is at https://mdcs.onrender.com/ and requires an account.
+- MDCS is software, not a local business: it has no premises, no
+  opening hours and no walk-in service.

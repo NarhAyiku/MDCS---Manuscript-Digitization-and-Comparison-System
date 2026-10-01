@@ -1,0 +1,124 @@
+# The public site, described once.
+#
+# Every page, the navigation, the sitemap, robots.txt and llms.txt are all
+# generated from this table, so a page cannot exist without a title, and a
+# title cannot drift out of the sitemap. scripts/build_site.py refuses to
+# build if two pages share a title or a description, if a page has anything
+# other than one <h1>, if an <img> has no alt text, or if an internal link
+# points at a page that is not listed here.
+
+[site]
+# The one place the public origin is written. Everything canonical, every
+# Open Graph URL and every sitemap entry is derived from it. Change this
+# line (or set MDCS_SITE_ORIGIN) on the day the custom domain is pointed
+# here; nothing else needs editing.
+origin = "https://mdcs.onrender.com"
+# Where the Streamlit application itself answers. On the current single
+# service this is the same origin; once the marketing site moves to the
+# apex domain this becomes the app subdomain.
+app_origin = "https://mdcs.onrender.com"
+name = "MDCS"
+full_name = "Manuscript Digitization & Comparison System"
+locale = "en"
+# Left empty deliberately. A privacy notice needs a real address to write to,
+# and inventing one would be worse than shipping without it, so the build
+# prints a note until this is set rather than filling the gap itself.
+contact = ""
+# Left empty on purpose. See docs/WEBSITE.md: adding a third-party
+# analytics script to a site that fronts unpublished manuscripts is the
+# owner's decision, not a default. Set MDCS_SITE_ANALYTICS to opt in.
+analytics = ""
+
+# ---------------------------------------------------------------------------
+# Pages. Order is navigation order and sitemap order.
+# ---------------------------------------------------------------------------
+
+[[page]]
+slug = ""
+file = "home.html"
+nav = "Home"
+title = "MDCS — Manuscript Digitization & Comparison System"
+description = "Two independent tools for old pages: preserve and compare a manuscript where every word matters, or turn a photographed book into an ordered Word or PDF e-book."
+h1 = "One home. Two independent products."
+og_image = "/assets/og-home.jpg"
+og_image_alt = "An MDCS share card: the seal, the line 'One home. Two independent products.', and a photographed page of an 1875 Twi grammar."
+priority = "1.0"
+schema = "home"
+
+[[page]]
+slug = "manuscript-workspace"
+file = "manuscript-workspace.html"
+nav = "Manuscript Workspace"
+title = "Manuscript Workspace — preserve and compare a manuscript | MDCS"
+description = "Read handwritten pages beside their photographs, keep uncertain repairs separate from accepted text, and compare your transcription against a published edition."
+h1 = "Preserve and compare a manuscript"
+og_image = "/assets/og-manuscript.jpg"
+og_image_alt = "An MDCS share card headed 'Preserve and compare a manuscript', beside a photograph of Adinkra cloth from 1825."
+priority = "0.9"
+schema = "product"
+breadcrumb = "Manuscript Workspace"
+
+[[page]]
+slug = "ebook-studio"
+file = "ebook-studio.html"
+nav = "E-Book Studio"
+title = "E-Book Studio — turn a printed book into an e-book | MDCS"
+description = "Photograph the pages of a hard-copy book, let MDCS restore their printed order, and assemble an ordered Word or PDF e-book with a fresh table of contents."
+h1 = "Turn a printed book into an e-book"
+og_image = "/assets/og-ebook.jpg"
+og_image_alt = "An MDCS share card headed 'Turn a printed book into an e-book', beside an 1875 printed title page."
+priority = "0.9"
+schema = "product"
+breadcrumb = "E-Book Studio"
+
+[[page]]
+slug = "how-it-works"
+file = "how-it-works.html"
+nav = "How it works"
+title = "How MDCS works — from page photographs to a finished text | MDCS"
+description = "Both MDCS products begin with page photographs and then separate, because a manuscript whose exact wording matters needs different decisions from a printed book."
+h1 = "From page photographs to a finished text"
+og_image = "/assets/og-home.jpg"
+og_image_alt = "An MDCS share card: the seal, the line 'One home. Two independent products.', and a photographed page of an 1875 Twi grammar."
+priority = "0.8"
+schema = "howto"
+breadcrumb = "How it works"
+
+[[page]]
+slug = "faq"
+file = "faq.html"
+nav = "Questions"
+title = "Questions about MDCS — files, languages and privacy"
+description = "What you can upload, what leaves your computer and when, which alphabets survive the round trip, what you get back, and who can open your pages."
+h1 = "Questions about MDCS"
+og_image = "/assets/og-home.jpg"
+og_image_alt = "An MDCS share card: the seal, the line 'One home. Two independent products.', and a photographed page of an 1875 Twi grammar."
+priority = "0.7"
+schema = "faq"
+breadcrumb = "Questions"
+
+[[page]]
+slug = "privacy"
+file = "privacy.html"
+nav = "Privacy"
+title = "Privacy — what MDCS does with your pages | MDCS"
+description = "Which pages are transmitted and at which moment, which services hold them, what MDCS keeps, and what it does not collect. Written to be checked against the source."
+h1 = "What MDCS does with your pages"
+og_image = "/assets/og-home.jpg"
+og_image_alt = "An MDCS share card: the seal, the line 'One home. Two independent products.', and a photographed page of an 1875 Twi grammar."
+priority = "0.5"
+schema = "page"
+breadcrumb = "Privacy"
+
+# Not in the navigation and not in the sitemap: a 404 is not a destination.
+[[page]]
+slug = "404"
+file = "not-found.html"
+title = "Page not found (404) | MDCS"
+description = "That address is not part of the MDCS site. The two products, the process and the questions page are all one click away from here."
+h1 = "That page is not here"
+og_image = "/assets/og-home.jpg"
+og_image_alt = "An MDCS share card: the seal, the line 'One home. Two independent products.', and a photographed page of an 1875 Twi grammar."
+schema = "page"
+listed = false
+noindex = true
