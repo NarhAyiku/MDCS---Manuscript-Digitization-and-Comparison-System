@@ -601,3 +601,119 @@ class UploadLineTests(unittest.TestCase):
 
     def test_an_upload_that_said_nothing_draws_no_line(self) -> None:
         self.assertEqual(self.line(), "")
+
+
+class StalledBookNoticeTests(unittest.TestCase):
+    """A book that has stopped must not look like a book that is working.
+
+    This is the EL-115 complaint written as a test: "Counting the pages…"
+    was shown for sixteen hours with nothing behind it, and a person with
+    no way to tell a stalled book from a slow one re-uploads a book that is
+    already safely stored.
+    """
+
+    def note(self, status: str, still_for: float, **counts: int) -> str:
+        return progress_view.stall_notice(
+            {"status": status}, db.BookProgress(**counts), still_for
+        )
+
+    def test_a_book_that_is_moving_says_nothing_extra(self) -> None:
+        self.assertEqual(self.note("reading", 5.0, total=10, done=3), "")
+
+    def test_stillness_shorter_than_the_threshold_says_nothing(self) -> None:
+        self.assertEqual(
+            self.note(
+                "inspecting", progress_view.STALL_NOTICE_SECONDS - 1.0
+            ),
+            "",
+        )
+
+    def test_a_finished_book_is_never_called_stalled(self) -> None:
+        # A complete book stops changing for ever, which is not a fault.
+        for status in ("complete", "failed", "awaiting_upload"):
+            with self.subTest(status=status):
+                self.assertEqual(self.note(status, 86_400.0), "")
+
+    def test_a_stopped_book_says_what_is_wrong_and_that_nothing_is_lost(
+        self,
+    ) -> None:
+        said = self.note("inspecting", 600.0)
+        self.assertIn("10 minutes", said)
+        self.assertIn("stored and safe", said)
+        self.assertIn("none of it needs sending again", said)
+        self.assertIn("picked up again by itself", said)
+
+    def test_a_stalled_reading_counts_the_pages_already_safe(self) -> None:
+        said = self.note("reading", 600.0, total=757, done=738)
+        self.assertIn("738 page(s) already read are saved and safe", said)
+        self.assertIn("Nothing needs sending again", said)
+
+    def test_the_notice_never_names_the_machinery(self) -> None:
+        # Same constraint the status words are held to: this is read by the
+        # person who owns the book, not by whoever maintains the pipeline.
+        for status in ("inspecting", "reading"):
+            said = self.note(status, 3_600.0, total=5, done=2).lower()
+            for word in ("modal", "mdcs_pages", "bucket", "worker", "spawn"):
+                with self.subTest(status=status, word=word):
+                    self.assertNotIn(word, said)
+
+
+class WhenTheNoticeAppearsTests(unittest.TestCase):
+    """The clock behind the notice, which must cost no extra query."""
+
+    def setUp(self) -> None:
+        self.state: dict[str, object] = {}
+        patcher = patch.object(progress_view, "st")
+        self.st = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.st.session_state = self.state
+
+    def still(self, status: str, done: int, now: float) -> float:
+        return progress_view._still_for(
+            "book-1",
+            {"status": status, "updated_at": None},
+            db.BookProgress(total=10, done=done),
+            now=now,
+        )
+
+    def test_the_clock_starts_at_zero_and_runs_while_nothing_changes(
+        self,
+    ) -> None:
+        self.assertEqual(self.still("reading", 3, 1_000.0), 0.0)
+        self.assertEqual(self.still("reading", 3, 1_300.0), 300.0)
+
+    def test_a_page_finishing_resets_the_clock(self) -> None:
+        self.still("reading", 3, 1_000.0)
+        self.assertEqual(self.still("reading", 3, 1_300.0), 300.0)
+        # One more page read: the book is alive, so the wait starts over.
+        self.assertEqual(self.still("reading", 4, 1_301.0), 0.0)
+
+    def test_a_reading_book_is_not_judged_by_its_own_record(self) -> None:
+        """`updated_at` is written once when a reading starts.
+
+        Trusting it would call every healthy long book stalled — the trap
+        `ingest._reading_has_stalled` documents.
+        """
+        from datetime import datetime, timedelta, timezone
+
+        long_ago = datetime.now(timezone.utc) - timedelta(hours=3)
+        seconds = progress_view._still_for(
+            "book-1",
+            {"status": "reading", "updated_at": long_ago},
+            db.BookProgress(total=10, done=3),
+            now=1_000.0,
+        )
+        self.assertEqual(seconds, 0.0)
+
+    def test_a_book_that_is_not_reading_is_judged_by_its_record(self) -> None:
+        """So a stall that began before this tab opened is still seen."""
+        from datetime import datetime, timedelta, timezone
+
+        long_ago = datetime.now(timezone.utc) - timedelta(minutes=40)
+        seconds = progress_view._still_for(
+            "book-1",
+            {"status": "inspecting", "updated_at": long_ago},
+            db.BookProgress(),
+            now=1_000.0,
+        )
+        self.assertGreater(seconds, progress_view.STALL_NOTICE_SECONDS)

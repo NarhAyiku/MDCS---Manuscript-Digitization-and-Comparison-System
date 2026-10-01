@@ -40,12 +40,44 @@ partly failed is told to choose those files again, and before this the
 second attempt landed on slots 0, 1, 2 — over the opening pages of the book
 they had just sent, silently, because writing over a key that already exists
 is a successful PUT.
+
+**What the panel already knows, it does not send twice.** The advice after a
+partial failure is "choose those files again", and people reasonably choose
+the whole folder again instead. Before the audit of 2026-10-01 the original
+panel matched a re-selection only against its *failed* files: those went
+back to their own slots, and every other file in the folder — the hundreds
+already stored — was treated as new and appended to fresh slots. Duplicate
+pages, and an ``expected`` count the book could never reach, so it never
+completed. Now every file the panel has ever assigned a slot is remembered
+by identity (name, size, last-modified), and a re-selection is matched
+against all of them: stored ones are skipped and counted on screen, failed
+ones return to their own place, and a new slot is handed out only to an
+identity the panel has never seen. The same rule the "Finish this upload"
+panel already applied by position, applied here by identity.
+
+**A wait that ends, ends the upload.** The thirty-minute wait for a lost
+connection is shared by every file in flight, but the files still queued
+behind them had not joined it, and when the wait ran out each of them in
+turn failed, found the line down, and started a fresh thirty-minute wait of
+its own. A 700-file queue could cycle like that for hours, past the six-hour
+life of its upload links, with the person watching a panel that never
+reached an end. Now the first wait to run out ends the run: everything still
+queued is marked not sent without another attempt, the finishing marker is
+written with the honest counts — which the server reads as "not every place
+is filled" and keeps the book waiting — and the panel shows one end state
+with the way forward, which is to reload and let the fill panel skip what is
+stored. A panel that has outlived its upload links reaches the same end
+state by a different sentence, because an expired link fails as a 403 that
+R2 sends without CORS headers, which the browser reports as status 0 — the
+exact shape of a dead connection (EL-080).
 """
 
 from __future__ import annotations
 
 import json
 from typing import Any
+
+from mdcs.cloud import objects
 
 #: Uploads in flight at once, and the ceiling the panel may raise itself to.
 #:
@@ -106,26 +138,32 @@ _OUTAGE_WAIT_SECONDS = 1800
 #: behind it.
 _MARK_TIMEOUT_SECONDS = 20
 
+#: How long the panel's upload links live, counted from the moment the panel
+#: was drawn, and how much of that it declines to use. The links are minted
+#: when the page renders and the payload does not carry their expiry, so the
+#: panel assumes the default lifetime (``MDCS_UPLOAD_URL_TTL_SECONDS`` on
+#: the server; the default here must not drift from ``objects``). It stops
+#: starting files half an hour before the end, because a file begun on a
+#: link that expires mid-transfer fails as a 403 — which R2 sends without
+#: CORS headers, so the browser reports status 0 and the panel would read a
+#: dead link as a dead connection and wait thirty minutes for it to return
+#: (EL-080). Any status 0 past the deadline is read as the expiry it almost
+#: certainly is, and the end state names it rather than the connection.
+_URL_LIFETIME_SECONDS = objects.DEFAULT_UPLOAD_TTL_SECONDS
+_URL_EXPIRY_MARGIN_SECONDS = 1800
+
 _PANEL_TEMPLATE = """
 <style>
+  /* The appearance is handed in by the application, not read from the
+     operating system. An iframe asks the OS what the appearance is; the
+     page around it asks the reader's own Dark mode switch. On a Mac set to
+     dark with the studio in its light appearance the two disagreed, and
+     `color-scheme: light dark` had the browser paint this frame's canvas
+     near-black — a slab in the middle of a cream page, with the rest of
+     the panel dutifully dark to match it. There is one right answer and
+     the application already knows it. */
   :root {
-    color-scheme: light dark;
-    --mdcs-ink: #1c1917;
-    --mdcs-soft: #6b6560;
-    --mdcs-line: #e3ddd5;
-    --mdcs-ground: #ffffff;
-    --mdcs-accent: #8a5a2b;
-    --mdcs-good: #2f6f4f;
-    --mdcs-bad: #a3372c;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --mdcs-ink: #f2ede6;
-      --mdcs-soft: #a8a09a;
-      --mdcs-line: #3b3733;
-      --mdcs-ground: #1b1917;
-      --mdcs-accent: #d0a06a;
-    }
+__THEME__
   }
   * { box-sizing: border-box; }
   body {
@@ -138,23 +176,45 @@ _PANEL_TEMPLATE = """
   .drop {
     border: 1.5px dashed var(--mdcs-line);
     border-radius: 12px;
-    padding: 1.6rem 1.2rem;
+    padding: 1.7rem 1.3rem;
     text-align: center;
     background: var(--mdcs-ground);
+    box-shadow: 0 1px 2px var(--mdcs-shadow);
     transition: border-color .15s ease, background .15s ease;
   }
-  .drop.hot { border-color: var(--mdcs-accent); }
-  .drop h4 { margin: 0 0 .3rem; font-size: 1.02rem; font-weight: 600; }
-  .drop p { margin: 0 0 .9rem; color: var(--mdcs-soft); font-size: .86rem; }
+  .drop.hot {
+    border-color: var(--mdcs-accent);
+    border-style: solid;
+    background: var(--mdcs-tint);
+  }
+  .drop h4 {
+    margin: 0 0 .35rem;
+    font-size: 1.02rem;
+    font-weight: 600;
+    letter-spacing: -.005em;
+  }
+  .drop p {
+    margin: 0 auto .95rem;
+    max-width: 46ch;
+    color: var(--mdcs-soft);
+    font-size: .86rem;
+    line-height: 1.45;
+  }
   button {
     font: inherit;
     font-weight: 600;
-    color: var(--mdcs-ground);
+    color: var(--mdcs-on-accent);
     background: var(--mdcs-accent);
-    border: 0;
+    border: 1px solid transparent;
     border-radius: 8px;
-    padding: .5rem 1.1rem;
+    padding: .5rem 1.15rem;
     cursor: pointer;
+    transition: filter .15s ease;
+  }
+  button:hover:not([disabled]) { filter: brightness(1.08); }
+  button:focus-visible {
+    outline: 2px solid var(--mdcs-accent);
+    outline-offset: 2px;
   }
   button[disabled] { opacity: .55; cursor: default; }
   #files { margin-top: .9rem; display: grid; gap: .35rem; }
@@ -173,7 +233,7 @@ _PANEL_TEMPLATE = """
     grid-column: 1 / -1;
     height: 4px;
     border-radius: 3px;
-    background: var(--mdcs-line);
+    background: var(--mdcs-track);
     overflow: hidden;
   }
   .bar span {
@@ -185,10 +245,16 @@ _PANEL_TEMPLATE = """
   }
   #summary { margin-top: .9rem; font-size: .86rem; color: var(--mdcs-soft); }
   #summary.done { color: var(--mdcs-good); font-weight: 600; }
-  #overall { margin-top: .9rem; display: none; }
+  #overall {
+    display: none;
+    margin-top: 1.1rem;
+    padding-top: 1.1rem;
+    border-top: 1px solid var(--mdcs-line);
+    text-align: left;
+  }
   #overall.on { display: block; }
   #count {
-    font-size: 1.5rem;
+    font-size: 1.6rem;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     letter-spacing: -.01em;
@@ -197,9 +263,9 @@ _PANEL_TEMPLATE = """
   #whole {
     height: 8px;
     border-radius: 4px;
-    background: var(--mdcs-line);
+    background: var(--mdcs-track);
     overflow: hidden;
-    margin: .5rem 0 .2rem;
+    margin: .5rem 0 .25rem;
   }
   #whole span {
     display: block;
@@ -235,6 +301,7 @@ _PANEL_TEMPLATE = """
     <div id="failed"></div>
   </div>
   <div id="summary"></div>
+  <button id="reload" hidden>Reload this page</button>
 </div>
 
 <script id="mdcs-upload-payload" type="application/json">__PAYLOAD__</script>
@@ -277,16 +344,29 @@ _PANEL_TEMPLATE = """
   const leftEl = document.getElementById("left");
   const sendingLabel = document.getElementById("sendingLabel");
   const failedLabel = document.getElementById("failedLabel");
+  const reload = document.getElementById("reload");
   let running = false;
   // Which destination the next *new* file gets, across every send this panel
-  // makes. Failed files are different: their original destination is kept in
-  // retrySlots, because appending a failed page to the end changes the book's
-  // order just as surely as overwriting its opening page does (EL-109).
+  // makes. A file the panel has already placed is different: its destination
+  // is remembered in knownSlots, by identity, and it goes back there whether
+  // it is being retried or merely re-chosen. Appending a failed page to the
+  // end changes the book's order just as surely as overwriting its opening
+  // page does (EL-109), and appending an already-stored page duplicates it
+  // and inflates the count the book has to reach — the trap a person fell
+  // into by re-choosing the whole folder when told to re-choose the failed
+  // files (audit 2026-10-01).
   let nextSlot = 0;
   let visitExpected = 0;
   const storedSlots = new Set();
   const failedSlots = new Set();
-  const retrySlots = [];
+  const knownSlots = new Map();
+  // When the panel was drawn, which is when its upload links were minted;
+  // see __LINK_LIFE__ below.
+  const opened = Date.now();
+  // Why the run stopped early, if it did: "outage" when the shared wait for
+  // the connection ran out, "expired" when the upload links did. Once set,
+  // nothing else is attempted in this run — see giveUp.
+  let gaveUp = "";
 
   function fileIdentity(file) {
     return [file.name || "", file.size || 0, file.lastModified || 0].join("|");
@@ -344,6 +424,18 @@ _PANEL_TEMPLATE = """
 
   choose.addEventListener("click", () => picker.click());
   picker.addEventListener("change", () => start(picker.files));
+  // Shown only in the give-up end state. This panel is an iframe, so it is
+  // the page around it that has to reload — that is what mints fresh links
+  // and brings back the "Finish this upload" panel. The frame's sandbox may
+  // refuse to navigate the page, silently; the end state says what to do
+  // then, so the button is a convenience and never the only way.
+  reload.addEventListener("click", () => {
+    try {
+      window.top.location.reload();
+    } catch (error) {
+      reload.textContent = "Use your browser's reload button";
+    }
+  });
 
   ["dragenter", "dragover"].forEach((name) =>
     drop.addEventListener(name, (event) => {
@@ -428,6 +520,28 @@ _PANEL_TEMPLATE = """
     return status === 0 || status === 429 || status >= 500;
   }
 
+  // A request whose body this device could not read fails in exactly the
+  // same shape as a dropped connection: no status, no response, nothing to
+  // tell them apart by. Chrome names it net::ERR_FILE_NOT_FOUND in a
+  // console the person is not looking at, and the panel called it "the
+  // connection dropped" — sending them to check a line that was working
+  // while the real fault was a photograph that had moved, been renamed, or
+  // had not finished coming down from iCloud. Reading one byte says which
+  // it is: a file that is still there answers, and a file that is not
+  // throws. It costs a single byte, and only after a failure.
+  function fileIsReadable(file) {
+    try {
+      const head = file.slice ? file.slice(0, 1) : null;
+      if (!head || !head.arrayBuffer) return Promise.resolve(true);
+      return head.arrayBuffer().then(
+        () => true,
+        () => false
+      );
+    } catch (error) {
+      return Promise.resolve(false);
+    }
+  }
+
   function pause(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
@@ -491,10 +605,37 @@ _PANEL_TEMPLATE = """
     return mark("active", pulse());
   }
 
+  // Whether this panel's upload links are past the point of safe use. They
+  // were minted when the panel was drawn and live for a fixed time; past
+  // that, a PUT fails as a 403 that arrives without CORS headers, which the
+  // browser reports as status 0 — indistinguishable from a dead connection,
+  // and the panel used to wait thirty minutes for a line that was fine.
+  function linksExpired() {
+    return Date.now() - opened >= __LINK_LIFE__ * 1000;
+  }
+
+  // End the run. The first wait that runs out, or the first sign that the
+  // links have expired, stops every file still queued: without this, each
+  // queued file in turn failed, found the line down, and began a fresh
+  // thirty-minute wait of its own — a 700-file queue would cycle for hours,
+  // past the life of its links, and never reach an end state.
+  function giveUp(why) {
+    if (!gaveUp) gaveUp = why;
+  }
+
+  function whyGivenUp() {
+    return gaveUp === "expired"
+      ? "not sent — the upload links expired"
+      : "not sent — the connection did not come back within " +
+        Math.round(__OUTAGE_WAIT__ / 60) + " minutes";
+  }
+
   // Wait for a lost connection to return, for at most __OUTAGE_WAIT__
   // seconds. Every worker that fails while the line is down shares this
-  // one wait, so four files failing together ask once, not four times.
+  // one wait, so four files failing together ask once, not four times —
+  // and once the wait has run out, nothing in this run starts another one.
   function waitForLink(ui, pulse) {
+    if (gaveUp) return Promise.resolve(false);
     if (ui) ui.state.textContent = "connection lost · waiting for it to return";
     if (!linkWait) {
       linkWait = (async () => {
@@ -503,8 +644,13 @@ _PANEL_TEMPLATE = """
         try {
           while (Date.now() - began < __OUTAGE_WAIT__ * 1000) {
             await pause(__LINK_POLL__ * 1000);
+            if (linksExpired()) {
+              giveUp("expired");
+              return false;
+            }
             if (await linkIsUp(pulse)) return true;
           }
+          giveUp("outage");
           return false;
         } finally {
           outageNote = "";
@@ -517,6 +663,7 @@ _PANEL_TEMPLATE = """
 
   async function send(file, slot, ui, pulse) {
     let attempt = 0;
+    let unreadable = false;
     for (;;) {
       const outcome = await attemptSend(file, slot, ui, attempt);
       if (outcome.ok) {
@@ -529,18 +676,36 @@ _PANEL_TEMPLATE = """
         return false;
       }
       // No status at all is what a dead connection looks like — and also
-      // what a refused request looks like. Ask which, because they are
-      // worth different things: a refusal is worth three more attempts, an
+      // what a refused request looks like, and what a file this device can
+      // no longer read looks like. Ask which, because they are worth
+      // different things: a refusal is worth three more attempts, an
       // outage is worth waiting out, and spending the three attempts on an
       // outage is how a 731-file upload came to hold 52 files.
-      if (outcome.status === 0 && !(await linkIsUp(pulse))) {
+      //
+      // The unreadable file is asked about first, and is never treated as
+      // an outage. It is still worth retrying — a photograph coming down
+      // from iCloud is unreadable now and readable a moment later, which is
+      // how a 1,200-file upload survived a folder that kept going away —
+      // but calling it an outage would put every other worker into the
+      // shared half-hour wait over one missing photograph, and would tell
+      // the person their connection had dropped when it had not.
+      unreadable = outcome.status === 0 && !(await fileIsReadable(file));
+      if (unreadable) {
+        ui.state.textContent = "this device cannot read the file — trying again";
+      }
+      // Past the deadline, a request with no status is the expired link it
+      // almost certainly is, not an outage worth waiting out.
+      if (outcome.status === 0 && !unreadable && linksExpired()) {
+        giveUp("expired");
+      } else if (outcome.status === 0 && !unreadable && !(await linkIsUp(pulse))) {
         if (await waitForLink(ui, pulse)) continue;
+      }
+      // The wait ran out, or the panel had already given up while this
+      // file was in flight: it is listed with the others, keeps its place,
+      // and is not tried again in this run.
+      if (gaveUp) {
         ui.close();
-        noteFailure(
-          file,
-          "the connection was lost and did not come back within " +
-            Math.round(__OUTAGE_WAIT__ / 60) + " minutes"
-        );
+        noteFailure(file, whyGivenUp());
         return false;
       }
       attempt += 1;
@@ -548,11 +713,15 @@ _PANEL_TEMPLATE = """
         ui.close();
         noteFailure(
           file,
-          outcome.stalled
-            ? "the transfer kept stopping part-way"
-            : outcome.status
-              ? "the storage service answered " + outcome.status
-              : "the connection dropped"
+          unreadable
+            ? "this device could not read the file — it may have been " +
+              "moved or renamed since you chose it, or may still be " +
+              "downloading from iCloud"
+            : outcome.stalled
+              ? "the transfer kept stopping part-way"
+              : outcome.status
+                ? "the storage service answered " + outcome.status
+                : "the connection dropped"
         );
         return false;
       }
@@ -641,34 +810,56 @@ _PANEL_TEMPLATE = """
         return;
       }
     } else {
+      // Every file is matched against what this panel already knows before
+      // it is given anywhere new to go. A file already stored is skipped
+      // and counted on screen; a file that failed, or was never started,
+      // goes back to its own place; only an identity the panel has never
+      // seen is given the next free slot. So re-choosing the whole folder
+      // after a partial failure — which is what people do, whatever the
+      // advice says — sends exactly the missing files, and `expected` stays
+      // at the number of distinct files rather than growing with every
+      // re-selection until the book could never complete.
+      //
+      // Two files with one identity in a single selection are the one case
+      // where the identity is not trusted: the second is treated as new, as
+      // it always was, rather than silently written over the first.
+      const seenNow = new Set();
       chosen.forEach((file) => {
         const identity = fileIdentity(file);
-        const retryAt = retrySlots.findIndex(
-          (entry) => entry.identity === identity
-        );
-        if (retryAt >= 0) {
-          const retry = retrySlots.splice(retryAt, 1)[0];
-          jobs.push({ file: file, slotIndex: retry.slotIndex });
+        const known = seenNow.has(identity) ? undefined : knownSlots.get(identity);
+        seenNow.add(identity);
+        if (known !== undefined) {
+          if (storedSlots.has(known)) {
+            alreadyStored += 1;
+            return;
+          }
+          jobs.push({ file: file, slotIndex: known });
           return;
         }
         if (nextSlot >= slots.length) {
           overflow += 1;
           return;
         }
+        knownSlots.set(identity, nextSlot);
         jobs.push({ file: file, slotIndex: nextSlot });
         nextSlot += 1;
         visitExpected += 1;
       });
       if (!jobs.length) {
-        summary.className = "";
+        summary.className = alreadyStored && !overflow ? "done" : "";
         summary.textContent =
-          "This panel has no destinations left. Reload the page to add more " +
-          "pages to this book.";
+          alreadyStored && !overflow
+            ? "All " + alreadyStored + " of these files are already in " +
+              "storage; nothing to send."
+            : "This panel has no destinations left. Reload the page to add " +
+              "more pages to this book.";
         return;
       }
     }
 
     running = true;
+    gaveUp = "";
+    reload.hidden = true;
     choose.disabled = true;
     list.innerHTML = "";
     failedList.innerHTML = "";
@@ -736,9 +927,24 @@ _PANEL_TEMPLATE = """
     tick();
 
     let cursor = 0;
+    // Files still queued when the run gave up. They are counted as failed
+    // and keep their places, but are not listed one by one: four hundred
+    // identical lines say less than one line with the number in it.
+    let neverStarted = 0;
     async function worker() {
       while (cursor < jobs.length) {
         const job = jobs[cursor++];
+        // Do not begin a file on a link that is about to expire; and once
+        // the run has given up, begin nothing at all.
+        if (!gaveUp && linksExpired()) giveUp("expired");
+        if (gaveUp) {
+          failed += 1;
+          neverStarted += 1;
+          storedSlots.delete(job.slotIndex);
+          failedSlots.add(job.slotIndex);
+          tick();
+          continue;
+        }
         started += 1;
         tick();
         if (
@@ -756,10 +962,6 @@ _PANEL_TEMPLATE = """
           failed += 1;
           storedSlots.delete(job.slotIndex);
           failedSlots.add(job.slotIndex);
-          retrySlots.push({
-            identity: fileIdentity(job.file),
-            slotIndex: job.slotIndex,
-          });
         }
         tick();
       }
@@ -767,6 +969,14 @@ _PANEL_TEMPLATE = """
     await Promise.all(
       Array.from({ length: Math.min(concurrency(), jobs.length) }, worker)
     );
+    if (neverStarted) {
+      const line = document.createElement("div");
+      line.textContent =
+        neverStarted + " more file(s) were never started — " +
+        whyGivenUp().replace("not sent — ", "");
+      failedList.appendChild(line);
+      failedLabel.hidden = false;
+    }
 
     // The heartbeat stops before the finishing mark is written, so the
     // server can never see a "still going" marker that is newer than the
@@ -794,12 +1004,53 @@ _PANEL_TEMPLATE = """
       told = await mark("done", finishedMark());
     }
 
-    choose.disabled = false;
     running = false;
     sendingLabel.hidden = true;
+
+    // The run gave up — on the connection, or on its own links. One end
+    // state, with the counts and the one thing that works: a reload mints
+    // fresh links and comes back as "Finish this upload", which skips every
+    // place already stored. The finishing marker was attempted above with
+    // the honest counts; whether or not it landed, the server will not
+    // bind a book whose numbered places are not all filled, so nothing is
+    // lost by stopping here (EL-109). Choosing again in this panel is not
+    // offered: its links may be the very thing that failed.
+    if (gaveUp) {
+      const total = visitExpected + overflow;
+      const kept = storedSlots.size;
+      const cause =
+        gaveUp === "expired"
+          ? "The upload links have expired after __LINK_HOURS__ hours. "
+          : "The connection did not come back within " +
+            Math.round(__OUTAGE_WAIT__ / 60) + " minutes. ";
+      summary.className = "";
+      summary.textContent =
+        cause + kept + " of " + total + " file(s) are stored. " +
+        (kept < total
+          ? "Reload this page to send the rest; the ones already stored " +
+            "are kept and will be skipped."
+          : "Reload this page so the server is told; nothing is sent again.") +
+        " If the button below does nothing, use your browser's own reload.";
+      reload.hidden = false;
+      choose.disabled = true;
+      return;
+    }
+
+    choose.disabled = false;
+    // "Add the remaining ones the same way" was advice this panel cannot
+    // take. Every destination it holds has been spent, so the next
+    // selection made here is refused outright with "no destinations left",
+    // and the person is left choosing the same files over and over against
+    // a panel that will never accept them. Reloading is what actually
+    // works: the page mints a fresh pool, and because the finishing marker
+    // records how many files were chosen, it comes back as "Finish this
+    // upload" — the whole set again, with every place already stored
+    // skipped rather than sent twice.
     const tail = overflow
-      ? " This panel had room for " + slots.length + " files; add the " +
-        "remaining " + overflow + " the same way."
+      ? " This panel had room for " + slots.length + " files. Reload this " +
+        "page to send the remaining " + overflow + ": it comes back asking " +
+        "for the whole set again, and the files already in storage are not " +
+        "sent a second time."
       : "";
     if (stored === jobs.length && !overflow && !failedSlots.size) {
       summary.className = "done";
@@ -838,6 +1089,41 @@ _PANEL_TEMPLATE = """
 """
 
 
+def _theme_block(dark: bool) -> str:
+    """The panel's colours, written from the studio's own palette.
+
+    Every one of these is the value the page outside the frame is using, so
+    the panel is part of the page rather than a window onto somewhere else.
+    ``color-scheme`` is stated outright for the same reason: left to say
+    "light dark" it is the browser, not the studio, that decides what to
+    paint the frame's canvas.
+    """
+    from mdcs import styles
+
+    colors = styles.palette(dark)
+    tokens = {
+        "color-scheme": "dark" if dark else "light",
+        "--mdcs-ink": colors["text"],
+        "--mdcs-soft": colors["muted"],
+        "--mdcs-line": colors["border"],
+        "--mdcs-ground": colors["surface"],
+        "--mdcs-accent": colors["accent"],
+        "--mdcs-good": colors["success"],
+        "--mdcs-bad": colors["danger"],
+        "--mdcs-shadow": colors["shadow"],
+        # The accent carries text in the dark appearance and is carried by
+        # it in the light one, so the pairing is stated rather than assumed.
+        "--mdcs-on-accent": colors["page"] if dark else "#FFFFFF",
+        # A wash under a dragged file — the studio's green, which reads as
+        # "yes, here" in both appearances — and a track the filled half of a
+        # rail can be seen against, the border colour being too close to the
+        # surface to read as one.
+        "--mdcs-tint": colors["success_tint"],
+        "--mdcs-track": colors["surface_alt"],
+    }
+    return "\n".join(f"    {name}: {value};" for name, value in tokens.items())
+
+
 def panel_html(
     payload: dict[str, Any],
     *,
@@ -846,6 +1132,7 @@ def panel_html(
         "They go straight to storage from this browser — nothing waits on "
         "the server, and you can close the tab once they are stored."
     ),
+    dark: bool = False,
 ) -> str:
     """Build the uploader's HTML for one set of pre-signed destinations.
 
@@ -856,7 +1143,8 @@ def panel_html(
     """
     encoded = json.dumps(payload).replace("<", "\\u003c")
     return (
-        _PANEL_TEMPLATE.replace("__PAYLOAD__", encoded)
+        _PANEL_TEMPLATE.replace("__THEME__", _theme_block(dark))
+        .replace("__PAYLOAD__", encoded)
         .replace("__PARALLEL__", str(_PARALLEL_UPLOADS))
         .replace("__PARALLEL_MAX__", str(_PARALLEL_UPLOADS_MAX))
         .replace("__RETRIES__", str(_UPLOAD_RETRIES))
@@ -864,6 +1152,11 @@ def panel_html(
         .replace("__LINK_POLL__", str(_LINK_POLL_SECONDS))
         .replace("__MARK_TIMEOUT__", str(_MARK_TIMEOUT_SECONDS))
         .replace("__OUTAGE_WAIT__", str(_OUTAGE_WAIT_SECONDS))
+        .replace(
+            "__LINK_LIFE__",
+            str(max(0, _URL_LIFETIME_SECONDS - _URL_EXPIRY_MARGIN_SECONDS)),
+        )
+        .replace("__LINK_HOURS__", str(round(_URL_LIFETIME_SECONDS / 3600)))
         .replace(
             "__HEARTBEAT__",
             str(
@@ -888,6 +1181,7 @@ def render_uploader(
     height: int = 320,
 ) -> None:
     """Draw the direct-to-bucket upload panel."""
+    import streamlit as st
     import streamlit.components.v1 as components
 
     # Streamlit marks this deprecated in favour of ``st.iframe``, which takes
@@ -896,7 +1190,12 @@ def render_uploader(
     # real change and not a rename; until it is made, this is the supported
     # way to run a script inside a sandboxed frame.
     components.html(
-        panel_html(payload, headline=headline, subline=subline),
+        panel_html(
+            payload,
+            headline=headline,
+            subline=subline,
+            dark=bool(st.session_state.get("dark_mode")),
+        ),
         height=height,
         scrolling=True,
     )
