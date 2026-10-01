@@ -141,3 +141,28 @@ follow-up instead of deleting history.
   human ground truth and a reproducible metric such as CER or WER.
 - Source files, persisted artifacts, and tests are primary evidence. Label
   untested expectations as proposed or unverified.
+
+## Engineering memory index (added 2026-10-01)
+
+The three records above stay authoritative. These files summarise and index
+them, for planning work:
+
+- `PROJECT_STATE.md`: one-page snapshot of status, deploy state and blockers
+- `FEATURE_MAP.md`: each feature → its code, data, services, tests and known issues
+- `ENGINEERING_RULES.md`: conventions observed here, plus the owner's working agreement
+- `DECISIONS.md`: decisions already taken, and the open ones awaiting the owner
+- `TASKS.md`: the actionable backlog, with status and acceptance criteria
+- `docs/ARCHITECTURE.md`, `docs/API.md`, `docs/DATABASE.md`,
+  `docs/DEPLOYMENT.md`, `docs/SECURITY.md`, `docs/TROUBLESHOOTING.md`
+
+Owner's working agreement (2026-10-01): plan before code and wait for
+approval on new tasks; trace bugs to their root cause before fixing; never
+commit, push or deploy without an explicit instruction. Keep
+`PROJECT_STATE.md` and `TASKS.md` current when status changes.
+
+**Branching (owner decision 2026-10-01, `DECISIONS.md` ADR-010):** every
+change goes on a `feature/<short-description>` or `fix/<short-description>`
+branch. `main` is production — Render deploys whatever is merged to it — so
+merging to `main` is the deploy. **Never push to `main`. The owner merges.**
+This supersedes the practice, visible in the history up to `b5ccc0f`, of
+committing on `main`.

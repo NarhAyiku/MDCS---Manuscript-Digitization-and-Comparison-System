@@ -1,0 +1,111 @@
+# SECURITY
+
+Security posture as observed on 2026-10-01, from source plus the records.
+Lessons in detail are in [`ERROR_LEARNING.md`](ERROR_LEARNING.md) (EL-###).
+**The GitHub repository is public** (EL-038), so treat every committed byte
+as published.
+
+## Authentication
+
+- Supabase Auth (`mdcs/auth.py`) supports email and password, Google OAuth
+  with PKCE, and password recovery through `verify_otp(token_hash)`.
+  Sign-up is off unless `MDCS_ALLOW_SIGN_UP` is set.
+- `MDCS_REQUIRE_AUTH=1` in production fails closed: if sign-in is
+  misconfigured, everyone is refused.
+- Sessions (`mdcs/auth_sessions.py`): the cookie `mdcs_session` holds 32
+  random bytes. Only their SHA-256 is stored, in `mdcs_sessions`, and the
+  Supabase tokens never reach the browser. Expiry slides over 30 days.
+  Signing out deletes the row.
+- The PKCE verifier is kept server-side under a random `mdcs_flow` id in a
+  locked store with a TTL (15 min) and a size cap (2000).
+- Each visitor gets their own Supabase client (EL-067, resolved 2026-09-30).
+- The reset form gives the same reply whether or not the account exists.
+- Status: Google sign-in and reset are **unproven live** (EL-122).
+
+## Authorization
+
+- **Manuscript Workspace: none per account.** All signed-in users share one
+  on-disk `ProjectStore` (EL-066, **open**). The sign-in page claims
+  privacy (`mdcs/auth.py:925`). Keep sign-up off until this is resolved
+  (TASKS T-005).
+- **Cloud books are owner-scoped in Python.** `list_books(owner_id=…)`
+  filters, and deletion re-checks the owner
+  (`mdcs/pages/cloud_pipeline.py:162`). Opening a book
+  (`cloud_pipeline.py:709`) has no owner comparison. The risk is low because
+  the id comes from server session state (TASKS T-006).
+- The database closes the REST surface entirely (revokes plus RLS with no
+  policies). App queries run as owner and bypass RLS. See `DATABASE.md`.
+
+## Secrets
+
+- `.gitignore` covers `.env`, `.env.*` (except `.env.example`),
+  `.streamlit/secrets.toml`, keys and credentials JSON.
+- Local `.env` and its two backups are mode `0600` (checked 2026-10-01).
+  This supersedes the "0644" observation in EL-003 and BUILD_STATUS.
+- Production sets real env vars (`sync: false` in `render.yaml`) with
+  `MDCS_LOAD_DOTENV=0`. Modal workers use the secret `mdcs-secrets`.
+- `scripts/mdcs_doctor.py` reports which variables are present, never their
+  values. Database errors are scrubbed of credentials (EL-079).
+- Scan 2026-10-01: no live key patterns in tracked or untracked files. The
+  only hit is a deliberate fake Postgres URL in `tests/test_cloud_db.py:242`.
+- No pre-commit secret scanning and no CI.
+
+## User Data
+
+- Manuscript images, transcriptions and exports are the user's material.
+  They are gitignored (`manuscript_project/`, `*.docx`, `*.pdf`).
+- **Not gitignored:** three `Screenshot *.png` files at the repository root
+  (TASKS T-011).
+- Cloud data lives in R2 and Supabase Postgres. Deleting a cloud book is not
+  recoverable.
+
+## External Services
+
+- Page images are sent to OpenAI, falling back to Gemini, with
+  `store=False` for OpenAI. The cloud pipeline sends every page of a book.
+  Interactive sends are started by a button, and the UI copy describes the
+  boundary (EL-017). There is no audit event for batch or background sends.
+- Agents must never send manuscript material to a provider without the
+  owner's explicit authorisation for that task (AGENTS.md).
+
+## Input Validation
+
+- Intake identifies file formats by content, not by extension. Zip files
+  are opened in memory with a member-count limit and size-claim checks, and
+  names are reduced to `Path(...).name`. Nothing calls `extractall`
+  (`mdcs/intake.py`).
+- R2 keys are built from book ids and slot numbers, never from raw filenames
+  alone.
+- SQL is parameterised. One f-string in `db.list_books` builds the WHERE
+  clause from fixed column names only.
+- Model output is validated against Pydantic (`mdcs/layout.py`).
+- `unsafe_allow_html=True` is used about 35 times. These uses have not been
+  audited one by one (NEEDS VERIFICATION).
+
+## Logging
+
+- **Production shows stack traces to users:** `.streamlit/config.toml`
+  `showErrorDetails = "stacktrace"` is not overridden in the Dockerfile
+  `CMD` (TASKS T-004). Several UI messages also interpolate raw exception
+  text, for example `cloud_pipeline.py:156`.
+- There is no monitoring or alerting service. Logs live in Render and Modal
+  dashboards only.
+
+## Dependency Security
+
+- Lower-bound pins only (`requirements.txt`) and no lockfile, so builds can
+  drift (Streamlit 1.63 changed `AppTest` behaviour, EL-117).
+- No dependency audit is run (NEEDS VERIFICATION: `pip-audit` not
+  installed).
+- `pymupdf` (AGPL) is used only in the Modal image and in tests, not in the
+  web image.
+
+## Known Risks (ranked)
+
+1. Shared Manuscript Workspace data across accounts, with privacy copy that
+   says otherwise (EL-066).
+2. Stack traces shown in production.
+3. Public repository with no secret-scanning guard.
+4. No owner check when opening a cloud book (low, defence in depth).
+5. No budget controls on provider or Modal spend beyond the provider
+   accounts' own limits.

@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
+Last reviewed: **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -68,6 +68,10 @@ manuscript text. Do not delete resolved entries; append a dated resolution.
 - **Prevention / next check:** Restrict secret files to the owner, keep values
   out of docs/tests/logs, rotate any key exposed elsewhere, and add a
   pre-commit secret scan after version control exists.
+- **Follow-up 2026-10-01 (Claude, onboarding audit):** `stat` now shows
+  `.env`, `.env.backup-20260829` and `.env.backup-20260830` at `-rw-------`
+  (owner-only); the permission half is done. Still open: no pre-commit secret
+  scan, and the repository is public (EL-038).
 
 ## EL-004 — OCR confidence is not transcription accuracy
 
@@ -3807,6 +3811,89 @@ close-up-check failure.
   does not mint a second cookie, and that a missing or raising database
   means "not remembered" rather than "cannot sign in".
 
+- **Update 2026-09-11 10:35 — the timing, and the actual fix. This
+  supersedes the two updates above wherever they disagree.** `mdcs-6f`
+  supplied the missing half and it has been checked against the code.
+
+  What happened: the 19 frozen pages were found at 09:33:32 with
+  `started_at` between 09:17:12 and 09:19:07, `attempts=1`, null `error`,
+  while `process_page` reported `backlog=0, num_total_runners=0` — nothing
+  was still reading them, which is what made a resend safe rather than a
+  double-read. The jobs were rebuilt by hand from the running rows and
+  sent between roughly 09:35 and 09:37; the last page landed 09:38:41 and
+  the book flipped to `complete` at 09:38:54.
+
+  Why it had to be done by hand, which is the finding: **recovery needs two
+  clocks to expire, in series, and this entry's earlier "recovery due
+  09:51:09" was wrong.** `_reading_has_stalled` measures 1800s of page
+  silence and would indeed have been true at 09:51 — but it only reaches
+  the work through `db.claim_stalled_book` and then `start_reading`, and
+  `start_reading` asks `db.pending_page_jobs`, which admits a `running` row
+  only once `started_at < now() - STALE_RUNNING_MINUTES` (`db.py:69`, 45
+  minutes). At 09:51 those rows were 32-34 minutes old, so the pass would
+  have found **nothing eligible** — and worse, `claim_stalled_book` sets
+  `updated_at = now()` when it claims (`db.py:623`), which is deliberate
+  so two sweepers cannot both restart a book, but it means the failed pass
+  locks out the next one for a further 1800 seconds. The real recovery was
+  therefore about **10:21**, an hour after the workers died, for 19 pages
+  worth twenty seconds of work.
+
+  **So the prevention above is wrong as written: scaling
+  `READING_STALL_SECONDS` alone fixes nothing.** Dropping either clock on
+  its own leaves the other in the way — a shorter book clock just burns
+  more empty passes against a 45-minute row clock, and a shorter row clock
+  is never reached while the book clock is stamped by the pass that found
+  nothing. Whatever is done has to treat them as one mechanism. The
+  cheapest honest version: before stamping, check whether the claim
+  actually found work, and do not consume the window when it did not.
+  Better still, take the evidence the resend relied on — no runners and no
+  backlog against pages marked `running` is proof of death that needs no
+  clock at all.
+
+  Shipped meanwhile, and separate from any of that:
+  `progress_view.stall_notice` says on the page, after four minutes of
+  stillness, that the book has stopped and is not lost — so the hour above
+  is at least an hour a person can see.
+
+  **Why review never caught it, and what to do — the closing note.**
+  `claim_stalled_book`'s docstring names the stamp as intended: *"the
+  update's only other effect, refreshing `updated_at`, is precisely what
+  stops the next caller a second later from restarting it again."* That is
+  correct for the case it was written for. The defect is narrower than
+  "the claim consumes the window": **the claim is taken on the right to
+  try, and stamped before anyone knows whether there is anything to try.**
+  There are two callers (`ingest.py:1182`, the lost inspection, and
+  `ingest.py:1223`, the stalled reading) and only the second can find
+  nothing to do, because only it reaches the work through the 45-minute
+  row clock. One caller in two behaving correctly is why the line reads as
+  right in review.
+
+  Two fixes, and they are not alternatives — the first is partial:
+
+  1. *Ordering, not clockwork.* In `advance_book`'s reading-stall branch,
+     call `tasks.page_jobs_for_book(book_id)` first and return `"reading"`
+     untouched when it is empty; claim only when there is something to
+     send. One extra query on a path that runs at most twice an hour, no
+     unclaim, and `claim_stalled_book` stays the atomic gate so two
+     pollers still cannot both resend. In the observed case this moves
+     real recovery from about 10:21 to about 10:02 — the 45-minute row
+     clock still dominates, so it is an improvement and not a cure.
+  2. *Proof instead of a clock.* `num_total_runners == 0` and
+     `backlog == 0` against rows marked `running` is evidence the workers
+     are dead, and needs no elapsed time at all; it is what was actually
+     checked before the manual resend. Two cautions for whoever builds it:
+     it is Modal-specific, so it belongs behind `ingest.modal_configured()`
+     with the clock as the fallback for the local path; and
+     `get_current_stats()` is a live read of one *function across the whole
+     workspace*, not of one book — with two books reading at once,
+     `runners == 0` still soundly proves "these rows are dead", but it
+     stops being sound the moment it is used to reason about a particular
+     book's inputs.
+
+  Neither is implemented, and neither should be bolted onto an unrelated
+  change: this is the pipeline's recovery timing, and it wants its own
+  piece of work with its own tests.
+
 ## EL-122 — A sign-in that leaves the site comes back as a stranger
 
 - **Date:** 2026-09-30
@@ -3838,3 +3925,208 @@ close-up-check failure.
 - **Prevention / next check:** Every round-trip test clears
   `st.session_state` between start and finish (`ProviderRoundTripTests`).
   The first live Google sign-in and the first live reset are the real proof.
+
+## EL-123 — A status is not a check, and a file name is the only caption that travels with the file
+
+- **Date:** 2026-10-01
+- **Status:** Resolved in code (uncommitted, branch `fix/uat-sourcebook-findings`)
+- **Area:** E-Book Studio, cloud pipeline page, publication
+- **Observation:** The cloud page offered Word and PDF downloads the moment a
+  book's status was `complete` — or `failed` with anything read. The assembler
+  those files come from already knew far more: on the owner's real 747-sheet
+  book, eleven notices (sheets numbered 5 then 122; eight sentence breaks
+  across sheets with no readable folio, so a photograph may be missing; four
+  photographed contents pages replaced; 21 unreadable places) and a note on
+  516 of 747 sheets, all written into `draft.notices` and `entry.warnings`,
+  which nothing in `mdcs/cloud` or the page ever read. The only hint on screen
+  was an advisory warning counting flagged sections; the file left as
+  `<title>.docx`, indistinguishable from a finished book once in a folder.
+- **Evidence:** UAT 2026-10-01 (S-055); `cloud_pipeline.py` download gate;
+  `store_adapter.review_of`.
+- **Learning:** When a pipeline computes evidence of doubt, the screen that
+  hands over the result must show that evidence *before* the control that
+  hands it over, require an explicit acknowledgement rather than an advisory,
+  and encode the unreviewed state in the artefact itself (`-draft` in the
+  name), because captions do not travel with downloads.
+- **Prevention / next check:** `store_adapter.ReviewSummary` /
+  `book_review`; the "Before you download" section and sign-off box; files
+  named `-draft` until signed off, and always for a book with unread pages.
+  Cache the review per `updated_at`; forget it with the prepared files and
+  the tick whenever the book changes. Tests: `tests/test_cloud_publication_gate.py`.
+
+## EL-124 — Sixty-two characters chose the face for a 747-page book, and a font registered by position lied to every later book
+
+- **Date:** 2026-10-01
+- **Status:** Resolved in code (uncommitted)
+- **Area:** Complete-book export, PDF fonts
+- **Observation:** EL-112's fix — Liberation Serif first in the candidate
+  list — was defeated on the real book: the picker demands a face covering
+  *every* character the book uses, and Liberation Serif has no superscript
+  zero (`⁰`, 18 pages) nor the reader's own `⟦ ⟧` markers, so the whole book
+  fell to DejaVu Serif, 28% wider; the squeeze shrank the type and the bottom
+  sixth of the page went blank. Separately, reportlab keeps the first font
+  registered under a name for the life of the process, and the names were
+  `MDCSBookSerif{index}`; a test that narrowed the candidates to DejaVu
+  registered it as index 0, after which every Liberation book in that process
+  was measured and drawn in DejaVu under Liberation's name — five tests failed
+  only when run after it.
+- **Evidence:** PDF font list of the 2026-10-01 export (DejaVu on all pages);
+  `tests/test_cloud_store_adapter.py::WordExportTests::test_raised_characters_do_not_push_the_book_off_its_serif`.
+- **Learning:** Characters that are set specially (raised as superscript,
+  markers that become `[...]`) are not characters the face must carry; and a
+  process-wide registry must be keyed by the file, never by a position in a
+  list that tests and configuration can change.
+- **Prevention / next check:** `_raised_as_superscript`, `_plain_for_measuring`,
+  `_registered_name` in `complete_book_export.py`. The real book now embeds
+  Liberation Serif only.
+
+## EL-125 — A heuristic that can delete a photographed page must be biased to keep it; a folio parser cannot judge a folio alone
+
+- **Date:** 2026-10-01
+- **Status:** Resolved in code (uncommitted)
+- **Area:** Complete-book assembly, integrity
+- **Observation:** (1) Four "Alphabetical Index of Cases Reported" leaves
+  were classed as contents pages purely because their lines end in page
+  numbers, and with "Rebuild the table of contents" on by default they were
+  replaced by the generated Contents: their text left the book and the notice
+  said only "4 photographed contents page(s) were recognised". (2) On page
+  129 the reader filed the "v" of "ALUWAH and Others v BARTLETT" as
+  `printed_page_number`; "v" is a faultless roman five, so the finished book
+  printed folio "v" between 128 and 130 and the case name lost its "v".
+- **Evidence:** UAT 2026-10-01: page 7's text absent from the PDF; page 129
+  composite. Fixtures in `ContentsHeuristicTests`, `SourcebookIntegrityTests`,
+  `VersusLineTests`, `RomanFolioReviewTests`.
+- **Learning:** A classifier whose positive outcome removes a page needs a
+  shape test that tells the thing from its look-alikes (a contents list's
+  numbers run forward; an index's jump about), explicit negatives (Index,
+  Table of Cases, Bibliography, Glossary never qualify), a positional
+  constraint (dot leaders alone only before the first body page), and a
+  notice that names each affected page. A single-sheet parse cannot tell page
+  five from *versus*: the judgement needs the neighbours
+  (`_review_roman_folios`) — an unsupported roman folio is put back into the
+  heading when it is versus-shaped, dropped with a warning when it sits
+  between two arabic folios, and the sheet numbered by estimate. Also:
+  `layout.py` appends the page-number block *last* in reading order with no
+  box, so no rule may use that block's `order` as its place on the sheet.
+- **Prevention / next check:** `_NOT_TOC_HEADING_PATTERN`,
+  `_dot_leader_numbers_run_forward`, `continuity.versus_line`. Residual: a
+  genuine front-matter page v whose book has no other roman folio would be
+  demoted, with a warning naming the two headings.
+
+## EL-126 — The photograph's line endings are evidence of its measure, not of its wording
+
+- **Date:** 2026-10-01
+- **Status:** Resolved in code (uncommitted)
+- **Area:** Facsimile planner
+- **Observation:** The reader transcribes a quotation line by line, so its
+  text carries a break wherever the printed line ended; the planner honoured
+  each as a hard break in a column of a different width, leaving a two-word
+  stub, a full line, another stub ("…were fair / comments on matters…") on
+  every quotation. Separately, "Applications refused." — one printed line,
+  boxed tight to its own ink — was narrower than the words at the book's size,
+  so it wrapped to two lines and justification stretched the first across
+  the box.
+- **Evidence:** page 400 composites before and after; `tests/test_page_facsimile.py`.
+- **Learning:** Prose reflows to the measure; a hard break stays only where
+  the author put one (a numbered or lettered item, a line ending in a colon,
+  a blank line) and in verse, drum poetry and lists, where the break is the
+  text. A break that goes becomes one space, so emphasis offsets still point
+  at the same characters. And the box says how many lines the original
+  printed: text that needs more lines than that in the box's width gets the
+  column, not a wrap.
+- **Prevention / next check:** `page_facsimile.flowed_text`, `_printed_lines`.
+  The reader has no explicit "keeps line breaks" signal; a `line_breaks`
+  field is a prompt-v8 candidate.
+
+## EL-127 — A retry rule that only remembers failures invites the one action the advice forbids; a wait that resets after it expires is a wait per file, not per outage
+
+- **Date:** 2026-10-01
+- **Status:** Resolved in code (uncommitted); real-browser behaviour unverified
+- **Area:** Cloud upload panel
+- **Observation:** The panel remembered its failed files by identity so they
+  would return to their own slots, and told the person to re-choose those
+  files; people re-choose the folder, and because every *stored* file was
+  unknown to the panel it was appended as new — duplicate pages and an
+  `expected` the book could never reach. Separately, the 30-minute outage
+  wait was shared by the files in flight and cleared in a `finally`, so the
+  first queued file to fail after it started its own; a long queue cycled in
+  30-minute rounds for hours, past the six-hour life of its presigned URLs,
+  after which every failure was a 403-without-CORS that reads as status 0 —
+  the shape of the outage it was waiting out.
+- **Evidence:** audit 2026-10-01; `PanelRunTests` (re-choosing the folder:
+  6 slots, no new slots, 2 PUTs; the give-up end state; the expiry).
+- **Learning:** Remember everything the panel has ever placed, not only what
+  failed, and hand out a new slot only to an identity never seen. A give-up
+  must be a state of the run, not of the wait: once set nothing queued is
+  attempted, the finishing marker carries honest counts (which the server
+  refuses to bind on), and the screen shows one end state and one way
+  forward (reload into fill mode).
+- **Prevention / next check:** `knownSlots`, `giveUp()` in `uploader.py`.
+  Unverified: `window.top.location.reload()` inside Streamlit's component
+  iframe may be blocked by the sandbox; the copy says to use the browser's
+  own reload. Node tests drop the line on a request *count*, not a clock.
+
+## EL-128 — Review apparatus leaked into the deliverable, and a cover is a picture
+
+- **Date:** 2026-10-01
+- **Status:** Resolved in code (uncommitted)
+- **Area:** Complete-book export, folios and covers
+- **Observation:** The e-book printed "424?" with a painted "Original page
+  number unclear" note on 104 sheets of the a1159938 sourcebook, and typeset
+  the cover's words instead of showing the cover. Both came from one label
+  (`folio_label`) serving two audiences: the reviewer, who must know which
+  numbers were inferred, and the reader of the finished book, who expects
+  the hard copy. The back-cover rule demanded zero readable words, so the
+  real cover (24 words on artwork) was typeset as a text page with folio
+  "739?".
+- **Evidence:** UAT 2026-10-01; `tests/test_complete_book.py`
+  (`test_an_estimated_folio_prints_plainly_with_no_note`,
+  `test_finished_edition_reproduces_the_cover_photograph`,
+  `test_the_cover_can_be_reproduced_in_black_and_white`);
+  `tests/test_cloud_store_adapter.py::ReviewKeepsTheDoubtTests`,
+  `CoverPhotographTests`.
+- **Learning:** Separate the two labels — `folio_label`/`warnings` for the
+  review, `printed_label` for the exports — so doubt is kept where it is
+  acted on and never printed where it cannot be. A cover is artwork: judge
+  it by text *area* from the reader's boxes (≤20% of the sheet), and
+  reproduce it as the photograph (≤2000 px, JPEG 85; colour or greyscale),
+  fetching only the cover images rather than 747 page PNGs.
+- **Prevention / next check:** Photograph order decides which sheet is
+  "front": on this book the real cover was shot last and the title leaf
+  first, so the cover is reproduced at the back. Owner decision pending
+  (reorder the photographs, or a cloud control to mark the front cover —
+  `KIND_FRONT_COVER` already exists in the studio). The cloud page still
+  needs the one-line colour/black-and-white choice.
+
+## EL-129 — A reader's box traces the ink, not the line grid
+
+- **Date:** 2026-10-01
+- **Status:** Resolved in code (uncommitted)
+- **Area:** Facsimile planner, type size and page fill
+- **Observation:** Output pages carried two lines more than their
+  photographs yet ended a sixth of the page short. Measured on ten sheets of
+  a1159938 (all exactly 3000×4000, so the 4:3 assumption was never the
+  cause): n printed lines occupy (n − 0.33) line pitches of box, so fitting
+  `lines × ratio × size ≤ box` chose a size one step too large and a leading
+  5% too tight, and the two errors compounded. The foot was a fixed 0.6 in
+  margin while the fullest photographs run to 639 of 648 pt.
+- **Evidence:** `scratchpad/fill_page` measurements; before/after table in
+  S-055; `tests/test_page_facsimile.py::DerivedMetricsTests`.
+- **Learning:** The size that reproduces a photograph's setting is the one
+  at which the whole book's paragraphs *agree* on a single pitch (weighted
+  MAD of log pitch across boxes) — independent of the photograph's aspect.
+  The pitch, the foot and the lines a page carries belong to the fullest
+  pages, not to a fixed margin. Two traps: a verification measurer built
+  with raised digits in its character set silently drops reportlab to the
+  0.5-em fallback (every width 30% off, no error) — build it exactly as the
+  export does; and measure the photograph before trusting a UAT count (page
+  150 has 35 body lines, not 44).
+- **Prevention / next check:** `derive_metrics` → `_agreed_size`,
+  `_fullest_pages`, `BookMetrics.pitch/lines_per_page`; `MIN_BOTTOM` 0.5 in
+  is what the Word footer strip needs — once folios go to the head (v7
+  `page_number_position`) it can drop to ~0.35 in and the leading reach the
+  photo's pitch. Camera framing varies ±10% between sheets and cannot be
+  matched per page. Photo width/height should be stored at inspection
+  (additive `mdcs_pages` columns) so a book shot at another aspect is
+  planned at its own.
+
