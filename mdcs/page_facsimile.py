@@ -1,0 +1,1077 @@
+"""Set each page of a book the way its photograph shows it.
+
+The reader returns, for every block on a page, a bounding box in units of
+the photograph (0..1 of its width and height), an alignment, a first-line
+indent and the fragments printed in italic or bold. This module turns those
+observations into a page plan the Word and PDF exports both follow, so the
+finished page keeps the photograph's spacing, its relative type sizes, its
+alignment and its emphasis — one photographed page per output page, and
+nothing on the page that the photograph does not show.
+
+Two ideas keep it honest and steady:
+
+- **The book's type is one size.** A photographed paragraph fixes the size
+  its words were set in, but every box carries a little noise. So the body
+  size is the one at which the book's paragraphs *agree* on a single line
+  pitch — the size whose line counts, box by box, divide the box heights
+  most evenly — and the leading, the text block's foot and the lines a full
+  page carries are read off the fullest pages, not guessed per block.
+  Headings take their size from their own width. A page then reads like
+  its neighbours, which is what a printed book does.
+- **Positions are anchored, not trusted blindly.** Photographs are framed
+  differently from one sheet to the next, so a block's top is taken relative
+  to the page's own first block, scaled by the page's own text width, and a
+  block is never allowed to start above the one before it. White space the
+  original leaves — before a heading, above a signature — survives; a
+  camera's framing does not move the text.
+
+Everything here is pure: it measures text through a caller-supplied
+function and never touches reportlab or python-docx, so it can be tested
+against numbers and reused by any renderer.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field, replace
+from typing import Callable, Sequence
+
+from mdcs.complete_book import (
+    CHAPTER,
+    PARAGRAPH,
+    SECTION,
+    SPECIAL,
+    BookDraft,
+    BookPageEntry,
+    PageItem,
+)
+from mdcs.layout import TextRun, emphasised_runs
+
+#: ``measure(text, size, bold, italic)`` → width in points.
+Measurer = Callable[[str, float, bool, bool], float]
+
+INCH = 72.0
+#: Photographs of pages are portrait phone frames unless told otherwise.
+#: The cloud path does not store the photograph's dimensions, so this is
+#: what a book is set to there; the real sourcebook's pages are 3000 × 4000
+#: (measured 2026-10-01), so for it the assumption is exact.
+DEFAULT_ASPECT = 4 / 3
+#: The finished page keeps the photograph's proportions: 6¾ × 9 in at 4:3.
+PAGE_WIDTH = 6.75 * INCH
+MIN_MARGIN = 0.5 * INCH
+#: The foot of a book with no full pages to read it off. A book that has
+#: them gets the foot its photographs show, between these bounds: the
+#: lower one is what the Word edition's footer strip needs (0.3 in footer
+#: distance plus one line of folio — below it Word pushes the text up and
+#: a full page spills), the upper one keeps a loosely boxed book readable.
+BOTTOM_MARGIN = 0.6 * INCH
+MIN_BOTTOM = 0.5 * INCH
+MAX_BOTTOM = 1.25 * INCH
+#: What a book with no boxes at all is set in.
+DEFAULT_BODY_SIZE = 10.5
+DEFAULT_LEADING_RATIO = 1.25
+DEFAULT_BODY_TOP = 1.0 * INCH
+SIZE_FLOOR = 6.5
+SIZE_CEILING = 16.0
+#: How much bigger than the body a heading or a passage may be set when its
+#: size comes from its own box — and, when it has no box, how much bigger
+#: each heading role is by convention.
+HEADING_RANGE = (1.0, 2.4)
+RUNNING_HEAD_RANGE = (0.7, 1.1)
+HEADING_SCALE = {"title": 1.6, "chapter": 1.4, "section": 1.15}
+#: Paragraphs shorter than this are too small to fix a type size reliably.
+FIT_MIN_WORDS = 25
+#: A reader's box traces the ink of a paragraph: from the first line's
+#: ascenders to the last line's descenders. That is a third of a line
+#: short of ``lines × pitch`` (measured on the real sourcebook: boxes of
+#: 2, 7, 12, 8 and 3 lines came to 1.8, 6.7, 11.6, 7.5 and 2.7 pitches).
+BOX_LINE_SLACK = 0.33
+#: Fewer paragraphs than this cannot say which size they agree on; the
+#: body is then sized the old way, by the largest size that fits each box.
+AGREEMENT_MIN_PARAGRAPHS = 12
+#: More than this many are strided through evenly: a thousand paragraphs
+#: spread over a book settle its size as surely as every one, in a third
+#: of the time (2,485 paragraphs took 6 s a plan; each edition plans once).
+AGREEMENT_MAX_PARAGRAPHS = 1000
+#: Sizes whose spread of pitches is within this of the tightest are all
+#: "agreed"; the largest of them is taken. The minimum is a shallow one —
+#: on the real sourcebook 10.5 and 10.75 pt lay within 2% of each other
+#: whichever paragraphs were sampled — and a photograph's hyphenated,
+#: justified lines carry more than an unhyphenated setting does at the
+#: same size, so the smaller sizes only look tighter.
+AGREEMENT_TOLERANCE = 1.15
+SIZE_STEP = 0.25
+#: Leading over size, for a book that reads like a book.
+LEADING_RANGE = (1.1, 1.45)
+#: A page that carries fewer lines than this is not a full page, and says
+#: nothing about where the text block's foot is.
+FULL_PAGE_MIN_LINES = 20
+#: A heading's width fixes its size only when the heading is long enough
+#: for the box's slack to be small beside it: readers draw a short block's
+#: box a third too wide, and "K.K." would come out half as big again.
+WIDTH_FIT_MIN_CHARACTERS = 12
+#: A block that starts within this share of the measure from the left edge
+#: is flush left: camera drift moves boxes a few points, indents do not.
+FLUSH_TOLERANCE = 0.05
+#: How far the first block of a page may be squeezed towards the top and
+#: its gaps closed before the type itself is touched, and how far the type
+#: may then be reduced, when a page would otherwise run onto a second one.
+SQUEEZE_STEPS: tuple[tuple[float, float, float], ...] = (
+    (1.0, 1.0, 1.0),
+    (0.75, 1.0, 1.0),
+    (0.5, 1.0, 1.0),
+    (0.25, 1.0, 1.0),
+    (0.0, 1.0, 1.0),
+    (0.0, 0.94, 1.0),
+    (0.0, 0.9, 0.96),
+    (0.0, 0.88, 0.92),
+)
+#: A heading that opens a chapter may sit this far down the page at most.
+MAX_OPENING_DROP = 0.3
+FOLIO_POSITIONS = (
+    "top_left",
+    "top_center",
+    "top_right",
+    "bottom_left",
+    "bottom_center",
+    "bottom_right",
+)
+DEFAULT_FOLIO_POSITION = "bottom_center"
+
+KIND_HEADING = "heading"
+KIND_PARAGRAPH = "paragraph"
+KIND_SPECIAL = "special"
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    return max(low, min(high, value))
+
+
+def _median(values: Sequence[float]) -> float:
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / 2
+
+
+def _weighted_median(pairs: Sequence[tuple[float, float]]) -> float:
+    """The median of values weighted by the second element of each pair."""
+    ordered = sorted(pairs)
+    total = sum(weight for _, weight in ordered)
+    running = 0.0
+    for value, weight in ordered:
+        running += weight
+        if running >= total / 2:
+            return value
+    return ordered[-1][0]
+
+
+@dataclass(frozen=True)
+class BookMetrics:
+    """The dimensions one book is set to, derived once from its pages."""
+
+    page_width: float
+    page_height: float
+    left: float  # left edge of the text block, from the page edge
+    measure: float  # width of the text block
+    body_top: float  # top of an ordinary page's first line, from the top
+    bottom: float  # bottom margin
+    body_size: float
+    leading: float
+    aspect: float  # photograph height / width
+    body_left_units: float
+    body_width_units: float
+    first_top_units: float
+    from_boxes: bool  # False when the book carried no boxes at all
+    #: The line pitch the photographs show, in points of the finished page,
+    #: and the lines a full page of the original carries. The leading is
+    #: the pitch unless that many lines will not fit the text block, in
+    #: which case it is tightened just enough that they do.
+    pitch: float = 0.0
+    lines_per_page: int = 0
+
+    @property
+    def right(self) -> float:
+        return self.left + self.measure
+
+    @property
+    def text_height(self) -> float:
+        return self.page_height - self.body_top - self.bottom
+
+    @property
+    def leading_ratio(self) -> float:
+        return self.leading / self.body_size
+
+
+@dataclass
+class PlacedBlock:
+    """One block, sized and placed on the finished page."""
+
+    item: PageItem
+    kind: str  # KIND_HEADING | KIND_PARAGRAPH | KIND_SPECIAL
+    x: float  # from the text block's left edge
+    width: float
+    top: float  # from the page's top edge
+    height: float
+    size: float
+    leading: float
+    align: str  # left | center | right | justify
+    first_indent: float
+    runs: list[TextRun]
+    bold: bool = False  # block-wide, on top of the runs' own emphasis
+    italic: bool = False
+    lines: int = 1
+
+    @property
+    def bottom(self) -> float:
+        return self.top + self.height
+
+    @property
+    def text(self) -> str:
+        return self.item.text
+
+
+@dataclass
+class PageLayout:
+    """Every block of one page, placed; plus the furniture the page prints."""
+
+    metrics: BookMetrics
+    blocks: list[PlacedBlock] = field(default_factory=list)
+    running_header: PlacedBlock | None = None
+    folio_position: str = DEFAULT_FOLIO_POSITION
+    footnotes: list[PlacedBlock] = field(default_factory=list)
+    footnote_rule_top: float | None = None
+    fits: bool = True
+    #: (gap, leading, size) factors this page needed to stay one page.
+    squeeze: tuple[float, float, float] = (1.0, 1.0, 1.0)
+
+    @property
+    def bottom(self) -> float:
+        tops = [block.bottom for block in self.blocks] + [
+            note.bottom for note in self.footnotes
+        ]
+        return max(tops) if tops else self.metrics.body_top
+
+
+# --------------------------------------------------------------------------
+# Measuring
+
+
+#: Passage types whose lines are prose: the reader's line breaks in them
+#: are the photograph's line endings, not the author's.
+_PROSE_PASSAGES = frozenset({"block_quote"})
+
+#: A line that keeps its own line even inside prose: a numbered or lettered
+#: item — (1), (a), (iv), 1., a) — or a bulleted one. These are where a
+#: statute or a pleading starts a new sub-paragraph, and running them
+#: together would read as one sentence.
+_KEEPS_ITS_LINE = re.compile(
+    r"^\s*(?:\(\s*[0-9]{1,3}\s*\)|\(\s*[a-z]{1,4}\s*\)|[0-9]{1,3}[.)]|[•*\-–—])\s*",
+    re.IGNORECASE,
+)
+
+
+def flowed_text(item: PageItem) -> str:
+    """The item's text with the photograph's line endings made soft.
+
+    The reader transcribes a block quotation line by line, so its text
+    carries a break wherever the printed line ended. Those breaks are
+    evidence of the original's measure, not of its wording: set in a
+    column of a different width — every output column is — honouring each
+    one as a hard break leaves a stub of two words on a line of its own,
+    then a full line, then another stub. On the real sourcebook that was
+    every quotation ("…at the two meetings were fair / comments on matters
+    of public interest…"). A typesetter reflows prose to the measure and
+    keeps a hard break only where the author put one: a new numbered or
+    lettered item, a line that introduces one with a colon, or a blank
+    line between paragraphs. Verse, drum poetry and lists keep every
+    line, because there the break is the text.
+
+    A break that goes becomes one space, so the text keeps its length and
+    every emphasis span still points at the same characters.
+    """
+    if (
+        item.kind != SPECIAL
+        or (item.role or "") not in _PROSE_PASSAGES
+        or "\n" not in item.text
+    ):
+        return item.text
+    lines = item.text.split("\n")
+    pieces = [lines[0]]
+    for previous, line in zip(lines, lines[1:]):
+        keeps = (
+            not previous.strip()
+            or not line.strip()
+            or previous.rstrip().endswith(":")
+            or _KEEPS_ITS_LINE.match(line) is not None
+        )
+        pieces.append(("\n" if keeps else " ") + line)
+    return "".join(pieces)
+
+
+def flowed_item(item: PageItem) -> PageItem:
+    """``item`` with its prose line endings made soft, or itself."""
+    text = flowed_text(item)
+    return item if text is item.text else replace(item, text=text)
+
+
+def count_lines(
+    text: str,
+    size: float,
+    width: float,
+    measure: Measurer,
+    *,
+    bold: bool = False,
+    italic: bool = False,
+    first_indent: float = 0.0,
+) -> int:
+    """How many lines ``text`` takes at ``size`` in a column ``width`` wide.
+
+    Greedy word wrapping, the way both renderers wrap; a word wider than
+    the column takes a line of its own; explicit newlines always break.
+    """
+    if width <= 0:
+        return max(1, len(text.splitlines()) or 1)
+    space = measure(" ", size, bold, italic)
+    lines = 0
+    for raw_line in text.split("\n"):
+        words = raw_line.split()
+        if not words:
+            lines += 1
+            continue
+        available = width - (first_indent if lines == 0 else 0.0)
+        current = 0.0
+        lines += 1
+        for word in words:
+            word_width = measure(word, size, bold, italic)
+            if current == 0.0:
+                current = word_width
+            elif current + space + word_width <= available:
+                current += space + word_width
+            else:
+                lines += 1
+                available = width
+                current = word_width
+    return max(1, lines)
+
+
+def fit_size(
+    text: str,
+    box_width: float,
+    box_height: float,
+    measure: Measurer,
+    *,
+    bold: bool = False,
+    italic: bool = False,
+    leading_ratio: float = 1.2,
+) -> tuple[float, float] | None:
+    """The largest size at which ``text`` wraps into a box, and its leading.
+
+    Returns ``(size, leading)`` with the leading read off the box — its
+    height over the lines the text takes at that size — or None when even
+    the smallest size will not fit.
+    """
+    if box_width <= 0 or box_height <= 0 or not text.strip():
+        return None
+    size = SIZE_CEILING
+    while size >= SIZE_FLOOR:
+        lines = count_lines(
+            text, size, box_width, measure, bold=bold, italic=italic
+        )
+        if lines * leading_ratio * size <= box_height:
+            return size, box_height / lines
+        size -= 0.25
+    return None
+
+
+def width_fit_size(
+    text: str,
+    box_width: float,
+    measure: Measurer,
+    *,
+    bold: bool = False,
+    italic: bool = False,
+) -> float | None:
+    """The size at which the widest line of ``text`` spans ``box_width``."""
+    widest = 0.0
+    for line in text.split("\n"):
+        line = " ".join(line.split())
+        if line:
+            widest = max(widest, measure(line, 1.0, bold, italic))
+    if widest <= 0 or box_width <= 0:
+        return None
+    return box_width / widest
+
+
+# --------------------------------------------------------------------------
+# Book metrics
+
+
+def _layout_pages(draft: BookDraft) -> list[BookPageEntry]:
+    return [
+        entry
+        for entry in draft.included_entries
+        if entry.has_reading
+        and not entry.is_cover
+        and not entry.is_blank
+        and entry.items
+    ]
+
+
+def _body_paragraphs(entry: BookPageEntry) -> list[PageItem]:
+    return [
+        item
+        for item in entry.items
+        if item.kind == PARAGRAPH and item.box is not None
+    ]
+
+
+def derive_metrics(
+    draft: BookDraft,
+    measure: Measurer,
+    *,
+    aspect: float = DEFAULT_ASPECT,
+) -> BookMetrics:
+    """Read the book's text block, type size and leading off its pages."""
+    page_width = PAGE_WIDTH
+    page_height = page_width * aspect
+    pages = _layout_pages(draft)
+    widths: list[float] = []
+    lefts: list[float] = []
+    tops: list[float] = []
+    for entry in pages:
+        paragraphs = _body_paragraphs(entry)
+        if paragraphs:
+            widths.append(max(item.box[2] for item in paragraphs))
+            lefts.append(min(item.box[0] for item in paragraphs))
+        boxed = [item for item in entry.items if item.box is not None]
+        if boxed:
+            tops.append(min(item.box[1] for item in boxed))
+    if not widths:
+        measure_width = page_width - 2 * 0.9 * INCH
+        return BookMetrics(
+            page_width=page_width,
+            page_height=page_height,
+            left=0.9 * INCH,
+            measure=measure_width,
+            body_top=DEFAULT_BODY_TOP,
+            bottom=BOTTOM_MARGIN,
+            body_size=DEFAULT_BODY_SIZE,
+            leading=DEFAULT_BODY_SIZE * DEFAULT_LEADING_RATIO,
+            aspect=aspect,
+            body_left_units=0.9 * INCH / page_width,
+            body_width_units=measure_width / page_width,
+            first_top_units=DEFAULT_BODY_TOP / page_height,
+            from_boxes=False,
+        )
+    width_units = _median(widths)
+    left_units = _median(lefts)
+    top_units = _median(tops) if tops else DEFAULT_BODY_TOP / page_height
+    measure_width = _clamp(
+        width_units * page_width, 0.5 * page_width, page_width - 2 * MIN_MARGIN
+    )
+    left = _clamp(
+        left_units * page_width, MIN_MARGIN, page_width - MIN_MARGIN - measure_width
+    )
+    body_top = _clamp(top_units * page_height, 0.5 * INCH, 1.8 * INCH)
+
+    # Each page is scaled by its own body width, the way layout_page scales
+    # it, so a sheet photographed from closer and one from further away
+    # bear witness in the same points. Vertically the photograph is
+    # ``aspect`` times as tall as it is wide.
+    witnesses: list[_Witness] = []
+    for entry in pages:
+        paragraphs = _body_paragraphs(entry)
+        if not paragraphs:
+            continue
+        scale = measure_width / max(max(item.box[2] for item in paragraphs), 1e-6)
+        for item in paragraphs:
+            words = len(item.text.split())
+            if words < FIT_MIN_WORDS or item.box[2] <= 0 or item.box[3] <= 0:
+                continue
+            witnesses.append(
+                _Witness(
+                    text=item.text,
+                    width=item.box[2] * scale,
+                    height=item.box[3] * scale * aspect,
+                    words=words,
+                    indent=item.first_line_indent,
+                )
+            )
+    agreed = (
+        _agreed_size(witnesses, measure)
+        if len(witnesses) >= AGREEMENT_MIN_PARAGRAPHS
+        else None
+    )
+    if agreed is not None:
+        body_size, pitch = agreed
+    else:
+        body_size = _fitted_size(witnesses, measure)
+        pitch = _pitch_at(witnesses, body_size, measure)
+    body_size = _clamp(body_size, SIZE_FLOOR, SIZE_CEILING)
+    if pitch is None:
+        pitch = body_size * DEFAULT_LEADING_RATIO
+    pitch = _clamp(pitch, LEADING_RANGE[0] * body_size, LEADING_RANGE[1] * body_size)
+
+    # The foot of the text block, and the lines a full page carries, from
+    # the fullest pages: where their lowest body block ends when their
+    # first block sits at the book's body top, as layout_page will place it.
+    bottom = BOTTOM_MARGIN
+    lines_per_page = 0
+    leading = pitch
+    fullest = _fullest_pages(pages, measure_width, aspect, pitch, body_top)
+    if fullest:
+        foot = _median([foot for _, foot in fullest])
+        bottom = _clamp(page_height - foot, MIN_BOTTOM, MAX_BOTTOM)
+        lines_per_page = max(1, int(round((foot - body_top) / pitch + BOX_LINE_SLACK)))
+        # The page cannot always hold the photograph's block and a margin
+        # too: then the leading is tightened just enough that a full page
+        # still carries every one of its lines.
+        leading = _clamp(
+            min(pitch, (page_height - bottom - body_top) / lines_per_page),
+            LEADING_RANGE[0] * body_size,
+            LEADING_RANGE[1] * body_size,
+        )
+    return BookMetrics(
+        page_width=page_width,
+        page_height=page_height,
+        left=left,
+        measure=measure_width,
+        body_top=body_top,
+        bottom=round(bottom, 2),
+        body_size=round(body_size, 2),
+        leading=round(leading, 2),
+        aspect=aspect,
+        body_left_units=left_units,
+        body_width_units=width_units,
+        first_top_units=top_units,
+        from_boxes=True,
+        pitch=round(pitch, 2),
+        lines_per_page=lines_per_page,
+    )
+
+
+@dataclass(frozen=True)
+class _Witness:
+    """One body paragraph with its box, in points of the finished page."""
+
+    text: str
+    width: float
+    height: float
+    words: int
+    indent: bool
+
+    def lines(self, size: float, measure: Measurer) -> int:
+        return count_lines(
+            self.text,
+            size,
+            self.width,
+            measure,
+            first_indent=round(1.5 * size, 2) if self.indent else 0.0,
+        )
+
+    def pitch(self, lines: int) -> float:
+        """The line pitch this box implies, were the text set on ``lines``."""
+        return self.height / max(lines - BOX_LINE_SLACK, 0.5)
+
+
+def _spread(pairs: Sequence[tuple[float, float]]) -> tuple[float, float]:
+    """The weighted median of the values and their weighted spread about it."""
+    centre = _weighted_median(pairs)
+    return centre, _weighted_median([(abs(value - centre), weight) for value, weight in pairs])
+
+
+def _agreed_size(
+    witnesses: Sequence[_Witness], measure: Measurer
+) -> tuple[float, float] | None:
+    """The body size the paragraphs agree on, and the pitch they agree to.
+
+    At the size the book was really set in, every paragraph's lines divide
+    its box into the same pitch. Too large a size gives the long
+    paragraphs an extra line and their pitch drops; too small takes one
+    away and it rises; the spread of pitches across the book is least at
+    the truth. The spread is a weighted median absolute deviation of the
+    log pitch, so it does not care what the pitch is — nor, therefore,
+    what the photograph's aspect was taken to be — only whether the
+    paragraphs agree. Measured against the width fits of lines read off
+    the real sourcebook's photographs, it lands within half a point.
+    """
+    stride = max(1, -(-len(witnesses) // AGREEMENT_MAX_PARAGRAPHS))
+    witnesses = witnesses[::stride]
+    candidates: list[tuple[float, float, float]] = []
+    size = SIZE_CEILING
+    while size >= SIZE_FLOOR - 1e-9:
+        pairs = [
+            (math.log(witness.pitch(witness.lines(size, measure))), float(witness.words))
+            for witness in witnesses
+        ]
+        centre, spread = _spread(pairs)
+        pitch = math.exp(centre)
+        if LEADING_RANGE[0] <= pitch / size <= LEADING_RANGE[1]:
+            candidates.append((spread, size, pitch))
+        size -= SIZE_STEP
+    if not candidates:
+        return None
+    tightest = min(spread for spread, _, _ in candidates)
+    _, size, pitch = max(
+        (candidate for candidate in candidates if candidate[0] <= tightest * AGREEMENT_TOLERANCE + 1e-9),
+        key=lambda candidate: candidate[1],
+    )
+    return size, pitch
+
+
+def _fitted_size(witnesses: Sequence[_Witness], measure: Measurer) -> float:
+    """The old measure of a book too short to agree on a size: the weighted
+    median of the largest size at which each paragraph fits its box."""
+    fits: list[tuple[float, float]] = []
+    for witness in witnesses:
+        result = fit_size(witness.text, witness.width, witness.height, measure)
+        if result is not None:
+            fits.append((result[0], float(witness.words)))
+    return _weighted_median(fits) if fits else DEFAULT_BODY_SIZE
+
+
+def _pitch_at(
+    witnesses: Sequence[_Witness], size: float, measure: Measurer
+) -> float | None:
+    """The weighted median pitch the boxes imply at ``size``."""
+    pairs = [
+        (witness.pitch(witness.lines(size, measure)), float(witness.words))
+        for witness in witnesses
+    ]
+    return _weighted_median(pairs) if pairs else None
+
+
+def _fullest_pages(
+    pages: Sequence[BookPageEntry],
+    measure_width: float,
+    aspect: float,
+    pitch: float,
+    body_top: float,
+) -> list[tuple[int, float]]:
+    """``(lines, foot)`` of the pages that carry the most lines.
+
+    A page's lines are what its boxes hold at the book's pitch; its foot
+    is where its lowest body block ends once its first block is placed at
+    the body top, in points of the finished page. The fullest tenth of
+    the pages (and any within a line of them) speak for the text block;
+    a page of fewer than FULL_PAGE_MIN_LINES lines never does.
+    """
+    measured: list[tuple[int, float]] = []
+    for entry in pages:
+        paragraphs = _body_paragraphs(entry)
+        boxed = [item for item in entry.items if item.box is not None]
+        if not paragraphs or not boxed:
+            continue
+        scale = measure_width / max(max(item.box[2] for item in paragraphs), 1e-6)
+        vscale = scale * aspect
+        lines = 0
+        for item in boxed:
+            if item.kind == PARAGRAPH:
+                lines += _box_lines(item.box[3] * vscale, pitch)
+            else:
+                lines += item.text.count("\n") + 1
+        first_top = min(item.box[1] for item in boxed)
+        lowest = max(item.box[1] + item.box[3] for item in paragraphs)
+        measured.append((lines, body_top + (lowest - first_top) * vscale))
+    counts = sorted(lines for lines, _ in measured)
+    if not counts:
+        return []
+    threshold = max(counts[int(0.9 * len(counts))] - 1, FULL_PAGE_MIN_LINES)
+    return [(lines, foot) for lines, foot in measured if lines >= threshold]
+
+
+def _box_lines(height: float, pitch: float) -> int:
+    """How many lines a box ``height`` points tall holds at ``pitch``."""
+    return max(1, int(round(height / max(pitch, 1e-6) + BOX_LINE_SLACK)))
+
+
+# --------------------------------------------------------------------------
+# One page
+
+
+def _kind_of(item: PageItem) -> str:
+    if item.kind in (CHAPTER, SECTION):
+        return KIND_HEADING
+    if item.kind == SPECIAL:
+        return KIND_SPECIAL
+    return KIND_PARAGRAPH
+
+
+def _inferred_alignment(
+    item: PageItem,
+    kind: str,
+    page_left: float,
+    page_width: float,
+) -> str:
+    """Where the block sits on the page, from its own box when it has one."""
+    explicit = (item.alignment or "").lower()
+    if explicit in ("left", "center", "right", "justify"):
+        if explicit == "justify" and kind != KIND_PARAGRAPH:
+            return "left"
+        return explicit
+    if item.box is not None and page_width > 0:
+        x, _, width, _ = item.box
+        centre = x + width / 2
+        page_centre = page_left + page_width / 2
+        if width < 0.85 * page_width and abs(centre - page_centre) < 0.04:
+            return "center"
+        if (
+            x + width > page_left + page_width - 0.03
+            and x > page_left + 0.2 * page_width
+        ):
+            return "right"
+    if kind == KIND_HEADING:
+        return "center"
+    if kind == KIND_PARAGRAPH:
+        return "justify"
+    return "left"
+
+
+def _block_size(
+    item: PageItem,
+    kind: str,
+    metrics: BookMetrics,
+    scale: float,
+    measure: Measurer,
+    *,
+    bold: bool,
+    italic: bool,
+) -> float:
+    body = metrics.body_size
+    if kind != KIND_HEADING:
+        # Paragraphs and set-off passages are the body's size. A passage's
+        # own box is too short a witness to size it by (see
+        # WIDTH_FIT_MIN_CHARACTERS); its alignment and emphasis are what
+        # distinguish it, and those the reader reports directly.
+        return body
+    low, high = HEADING_RANGE
+    if item.box is not None:
+        box_width = item.box[2] * scale
+        box_height = item.box[3] * scale * metrics.aspect
+        by_width = (
+            width_fit_size(
+                item.text, box_width, measure, bold=bold, italic=italic
+            )
+            if len(" ".join(item.text.split())) >= WIDTH_FIT_MIN_CHARACTERS
+            else None
+        )
+        if by_width is not None:
+            candidate = _clamp(by_width, low * body, high * body)
+            # A heading that wrapped in the original spans the measure
+            # whatever its size, so its width says nothing; fall through
+            # to the box's height for those.
+            if (
+                count_lines(
+                    item.text, candidate, box_width, measure, bold=bold, italic=italic
+                )
+                == len(item.text.split("\n"))
+            ):
+                return round(candidate, 2)
+        fitted = fit_size(
+            item.text, box_width, box_height, measure, bold=bold, italic=italic
+        )
+        if fitted is not None:
+            return round(_clamp(fitted[0], low * body, high * body), 2)
+    if kind == KIND_HEADING:
+        return round(body * HEADING_SCALE.get(item.role or "", 1.15), 2)
+    return body
+
+
+def _printed_lines(item: PageItem, vscale: float, leading: float) -> int:
+    """How many lines the original printed this block on, from its box.
+
+    The box's height in points over the leading, rounded; never fewer than
+    one, and never fewer than the hard breaks the text carries.
+    """
+    if item.box is None:
+        return max(1, item.text.count("\n") + 1)
+    by_height = int(round(item.box[3] * vscale / max(leading, 1e-6)))
+    return max(1, by_height, item.text.count("\n") + 1)
+
+
+def _default_gap(previous: PlacedBlock | None, kind: str, item: PageItem, leading: float) -> float:
+    """Space before a block that has no box to place it by."""
+    if previous is None:
+        return 0.0
+    if kind == KIND_HEADING:
+        return leading
+    if kind == KIND_PARAGRAPH and previous.kind == KIND_PARAGRAPH:
+        return 0.0 if item.first_line_indent else 0.5 * leading
+    return 0.5 * leading
+
+
+def layout_page(
+    entry: BookPageEntry, metrics: BookMetrics, measure: Measurer
+) -> PageLayout:
+    """Place every block of one page the way its photograph shows it.
+
+    A page is one page. When the blocks as measured would run past the
+    foot — a dense sheet, a box drawn generously — the white space between
+    blocks is closed first, then the leading tightened, then the type
+    reduced a little, in that order, and only as far as needed. Splitting a
+    photographed page over two output pages is the last resort, taken only
+    when even the tightest setting overflows.
+    """
+    layout = _layout_pass(entry, metrics, measure, SQUEEZE_STEPS[0])
+    for step in SQUEEZE_STEPS[1:]:
+        if layout.fits:
+            break
+        layout = _layout_pass(entry, metrics, measure, step)
+    return layout
+
+
+def _layout_pass(
+    entry: BookPageEntry,
+    metrics: BookMetrics,
+    measure: Measurer,
+    squeeze: tuple[float, float, float],
+) -> PageLayout:
+    gap_factor, leading_factor, size_factor = squeeze
+    layout = PageLayout(metrics=metrics, squeeze=squeeze)
+    items = [flowed_item(item) for item in entry.items]
+    paragraphs = _body_paragraphs(entry)
+    boxed = [item for item in items if item.box is not None]
+    page_width_units = (
+        max(item.box[2] for item in paragraphs)
+        if paragraphs
+        else metrics.body_width_units
+    )
+    page_left_units = (
+        min(item.box[0] for item in paragraphs)
+        if paragraphs
+        else (min(item.box[0] for item in boxed) if boxed else metrics.body_left_units)
+    )
+    scale = metrics.measure / max(page_width_units, 1e-6)
+    vscale = scale * metrics.aspect
+    first_top_units = min(item.box[1] for item in boxed) if boxed else None
+
+    top0 = metrics.body_top
+    opens_chapter = bool(items) and items[0].kind == CHAPTER
+    if opens_chapter and first_top_units is not None and metrics.from_boxes:
+        drop = (first_top_units - metrics.first_top_units) * vscale
+        top0 += _clamp(drop, 0.0, MAX_OPENING_DROP * metrics.page_height)
+
+    cursor = top0
+    previous: PlacedBlock | None = None
+    for item in items:
+        kind = _kind_of(item)
+        runs = emphasised_runs(item.text, item.emphasis)
+        emphasised = any(run.bold or run.italic for run in runs)
+        # A heading is bold by the convention of print unless the reader
+        # said how it is set; then what the reader saw wins.
+        bold = kind == KIND_HEADING and not emphasised
+        italic = False
+        size = round(
+            _block_size(
+                item, kind, metrics, scale, measure, bold=bold, italic=italic
+            )
+            * size_factor,
+            2,
+        )
+        leading = round(
+            (
+                metrics.leading
+                if kind == KIND_PARAGRAPH
+                else size * metrics.leading_ratio
+            )
+            * leading_factor
+            * (size_factor if kind == KIND_PARAGRAPH else 1.0),
+            2,
+        )
+        align = _inferred_alignment(item, kind, page_left_units, page_width_units)
+        x, width = 0.0, metrics.measure
+        if align in ("left", "justify") and item.box is not None:
+            x = _clamp((item.box[0] - page_left_units) * scale, 0.0, 0.6 * metrics.measure)
+            if x < FLUSH_TOLERANCE * metrics.measure:
+                x = 0.0
+            width = min(item.box[2] * scale, metrics.measure - x)
+            if width >= 0.85 * (metrics.measure - x):
+                width = metrics.measure - x
+            width = max(width, 0.25 * metrics.measure)
+        first_indent = (
+            round(1.5 * size, 2)
+            if kind == KIND_PARAGRAPH and item.first_line_indent and align != "center"
+            else 0.0
+        )
+        lines = count_lines(
+            item.text, size, width, measure, bold=bold, italic=italic, first_indent=first_indent
+        )
+        if (
+            kind != KIND_HEADING
+            and item.box is not None
+            and width < metrics.measure - x
+            and lines > _printed_lines(item, vscale, leading)
+        ):
+            # The box says how many lines the original printed. When the
+            # text at the book's size needs more lines than that in the
+            # box's width, the box is a tight tracing of a short line —
+            # "Applications refused." boxed to its own ink — not a narrow
+            # measure, and wrapping it would print "Applications" on one
+            # line and "refused." on the next, with the first stretched
+            # across the box by justification. The column is what the
+            # original gave such a line, so it gets the column.
+            width = metrics.measure - x
+            lines = count_lines(
+                item.text, size, width, measure, bold=bold, italic=italic, first_indent=first_indent
+            )
+        height = lines * leading
+        if item.box is not None and first_top_units is not None:
+            top = top0 + (item.box[1] - first_top_units) * vscale
+        else:
+            top = cursor + _default_gap(previous, kind, item, leading)
+        if previous is not None:
+            # Closing the gaps keeps a sliver so paragraphs stay distinct.
+            floor = cursor + (0.0 if item.first_line_indent else 0.15 * leading)
+            top = floor + max(0.0, top - floor) * gap_factor
+        top = max(top, cursor)
+        block = PlacedBlock(
+            item=item,
+            kind=kind,
+            x=round(x, 2),
+            width=round(width, 2),
+            top=round(top, 2),
+            height=round(height, 2),
+            size=size,
+            leading=leading,
+            align=align,
+            first_indent=first_indent,
+            runs=runs,
+            bold=bold,
+            italic=italic,
+            lines=lines,
+        )
+        layout.blocks.append(block)
+        cursor = block.bottom
+        previous = block
+
+    layout.running_header = _running_header(
+        entry, metrics, scale, vscale, first_top_units, top0, page_left_units, page_width_units, measure
+    )
+    layout.folio_position = (
+        entry.folio_position
+        if entry.folio_position in FOLIO_POSITIONS
+        else DEFAULT_FOLIO_POSITION
+    )
+
+    if entry.footnotes:
+        note_size = round(metrics.body_size * 0.85, 2)
+        note_leading = round(metrics.leading * 0.85, 2)
+        notes: list[PlacedBlock] = []
+        total = 0.0
+        for footnote in entry.footnotes:
+            runs = emphasised_runs(footnote, [])
+            lines = count_lines(footnote, note_size, metrics.measure, measure)
+            height = lines * note_leading
+            notes.append(
+                PlacedBlock(
+                    item=PageItem(PARAGRAPH, footnote, block_kind="footnote"),
+                    kind=KIND_PARAGRAPH,
+                    x=0.0,
+                    width=metrics.measure,
+                    top=0.0,
+                    height=round(height, 2),
+                    size=note_size,
+                    leading=note_leading,
+                    align="justify",
+                    first_indent=0.0,
+                    runs=runs,
+                    lines=lines,
+                )
+            )
+            total += height
+        rule_gap = 0.5 * metrics.leading
+        # Notes sit at the foot of the page, as printed — unless the text
+        # reaches down to them, in which case they follow it.
+        top = metrics.page_height - metrics.bottom - total
+        top = max(top, cursor + rule_gap)
+        layout.footnote_rule_top = round(top - 0.3 * rule_gap, 2)
+        for note in notes:
+            note.top = round(top, 2)
+            top += note.height
+        layout.footnotes = notes
+        cursor = top
+
+    layout.fits = cursor <= metrics.page_height - metrics.bottom + 0.5 * metrics.leading
+    return layout
+
+
+def _running_header(
+    entry: BookPageEntry,
+    metrics: BookMetrics,
+    scale: float,
+    vscale: float,
+    first_top_units: float | None,
+    top0: float,
+    page_left_units: float,
+    page_width_units: float,
+    measure: Measurer,
+) -> PlacedBlock | None:
+    item = entry.running_header
+    if item is None or not item.text.strip():
+        return None
+    runs = emphasised_runs(item.text, item.emphasis)
+    low, high = RUNNING_HEAD_RANGE
+    size = round(0.9 * metrics.body_size, 2)
+    if item.box is not None:
+        by_width = width_fit_size(item.text, item.box[2] * scale, measure)
+        if by_width is not None:
+            size = round(_clamp(by_width, low * metrics.body_size, high * metrics.body_size), 2)
+    leading = round(size * metrics.leading_ratio, 2)
+    align = _inferred_alignment(item, KIND_HEADING, page_left_units, page_width_units)
+    if align == "justify":
+        align = "center"
+    if item.box is not None and first_top_units is not None:
+        top = top0 - (first_top_units - item.box[1]) * vscale
+    else:
+        top = top0 - 2 * metrics.leading
+    top = _clamp(top, 0.3 * INCH, top0 - 1.3 * metrics.leading)
+    lines = count_lines(item.text, size, metrics.measure, measure)
+    return PlacedBlock(
+        item=item,
+        kind=KIND_HEADING,
+        x=0.0,
+        width=metrics.measure,
+        top=round(top, 2),
+        height=round(lines * leading, 2),
+        size=size,
+        leading=leading,
+        align=align,
+        first_indent=0.0,
+        runs=runs,
+        lines=lines,
+    )
+
+
+def plan_book(
+    draft: BookDraft, measure: Measurer, *, aspect: float = DEFAULT_ASPECT
+) -> tuple[BookMetrics, dict[str, PageLayout]]:
+    """Metrics for the book and a layout for every page that has a reading."""
+    metrics = derive_metrics(draft, measure, aspect=aspect)
+    layouts = {
+        entry.page_id: layout_page(entry, metrics, measure)
+        for entry in draft.included_entries
+        if entry.has_reading
+    }
+    return metrics, layouts
+
+
+__all__ = [
+    "BookMetrics",
+    "DEFAULT_FOLIO_POSITION",
+    "FOLIO_POSITIONS",
+    "KIND_HEADING",
+    "KIND_PARAGRAPH",
+    "KIND_SPECIAL",
+    "Measurer",
+    "PageLayout",
+    "PlacedBlock",
+    "count_lines",
+    "derive_metrics",
+    "fit_size",
+    "layout_page",
+    "plan_book",
+    "width_fit_size",
+]

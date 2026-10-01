@@ -1,0 +1,359 @@
+"""The facsimile planner's own rules, tested on their own.
+
+The planner is otherwise exercised through the editions (test_complete_book,
+test_cloud_store_adapter). What lives here are the rules that decide what
+the planner is *given* — the first of them the line endings a reader
+carries inside a quotation, found on the real sourcebook (UAT 2026-10-01).
+"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from cloud_fakes import FakeDatabase, FakeObjectStore  # noqa: E402
+
+from mdcs import complete_book_export, page_facsimile  # noqa: E402
+from mdcs.cloud import db as cloud_db  # noqa: E402
+from mdcs.cloud import store_adapter  # noqa: E402
+from mdcs.complete_book import (  # noqa: E402
+    BODY,
+    NUMBER_PRINTED,
+    PARAGRAPH,
+    SPECIAL,
+    BookDraft,
+    BookPageEntry,
+    PageItem,
+)
+from mdcs.layout import BoundingBox, LayoutBlock, LayoutDocument  # noqa: E402
+
+#: A quotation as the reader carries it: one entry per printed line of the
+#: original, which was set in a narrower measure than any output column.
+QUOTATION = (
+    "“The words actually used by me, the appellant, at the two meetings were fair\n"
+    "comments on matters of public interest. The matters in question were at the\n"
+    "time of general public interest and concern, and the statements were not made\n"
+    "with intent to scandalize the Assizes or the Court of Appeal, but were fair\n"
+    "comments. The court below ought to have so found.”"
+)
+
+
+def quotation(role: str = "block_quote", text: str = QUOTATION) -> PageItem:
+    return PageItem(SPECIAL, text, block_kind="special_passage", role=role)
+
+
+class FlowedTextTests(unittest.TestCase):
+    """A prose quotation reflows; verse, lists and real breaks do not."""
+
+    def test_a_quotations_line_endings_become_soft(self) -> None:
+        text = page_facsimile.flowed_text(quotation())
+        self.assertNotIn("\n", text)
+        self.assertIn("were fair comments on matters", text)
+
+    def test_the_text_keeps_its_length_so_emphasis_still_points_right(self) -> None:
+        # An emphasis span is a pair of character offsets into the text; a
+        # break that became a space must not move a single character.
+        item = quotation()
+        self.assertEqual(len(page_facsimile.flowed_text(item)), len(item.text))
+
+    def test_numbered_items_a_colon_and_a_blank_line_keep_their_breaks(self) -> None:
+        text = (
+            "The plaintiff claims:\n"
+            "(1) An injunction against the two defendants, who are or were at the\n"
+            "time of this suit the District Commissioner,\n"
+            "(2) Her second claim is for an Order that the said Inquiry Notes of\n"
+            "evidence be brought into Court.\n"
+            "\n"
+            "The learned Judge dismissed the action."
+        )
+        flowed = page_facsimile.flowed_text(quotation(text=text))
+        self.assertEqual(
+            flowed.split("\n"),
+            [
+                "The plaintiff claims:",
+                "(1) An injunction against the two defendants, who are or were at "
+                "the time of this suit the District Commissioner,",
+                "(2) Her second claim is for an Order that the said Inquiry Notes "
+                "of evidence be brought into Court.",
+                "",
+                "The learned Judge dismissed the action.",
+            ],
+        )
+
+    def test_verse_drum_poetry_and_lists_keep_every_line(self) -> None:
+        for role in ("poetry", "drum_verse", "list", "other"):
+            item = quotation(role=role)
+            self.assertIs(page_facsimile.flowed_text(item), item.text, role)
+
+    def test_a_body_paragraph_and_a_heading_are_left_alone(self) -> None:
+        # The copyright page's address is a paragraph whose breaks are its
+        # wording; a title set over three lines is three lines.
+        address = PageItem(
+            PARAGRAPH, "Published by\nBlack Mask Limited\nP. O. Box CT 770,"
+        )
+        self.assertIs(page_facsimile.flowed_text(address), address.text)
+
+    def test_an_untouched_item_is_returned_itself(self) -> None:
+        item = quotation(role="list")
+        self.assertIs(page_facsimile.flowed_item(item), item)
+
+
+class PlannedQuotationTests(unittest.TestCase):
+    """Through the real draft and planner: the placed block carries the
+    reflowed text, so both editions set it as one flowing paragraph."""
+
+    def setUp(self) -> None:
+        self.database = FakeDatabase()
+        self.objects = FakeObjectStore()
+        self.book_id = self.database.create_book(title="Thompson v. A-G")
+        self.database.create_page_stubs(
+            self.book_id,
+            [
+                cloud_db.PageStub(
+                    page_number=1,
+                    source_key=f"books/{self.book_id}/source/b/0001",
+                    source_index=0,
+                    source_name="sheet-1.jpg",
+                )
+            ],
+        )
+        body = (
+            "VAN LARE, J.A. delivered the ruling of the court. In this matter "
+            "we allowed Dr. Danquah to argue both his application for extension "
+            "of time within which to appeal and for leave to appeal together, "
+            "and the applicant alleges as follows:"
+        )
+        document = LayoutDocument(
+            page_id=f"{self.book_id}-p00001",
+            source_sha256="0" * 64,
+            extraction_id="extraction-1",
+            provider="openai",
+            model="gpt-5.6-terra",
+            created_at="2026-10-01T00:00:00+00:00",
+            blocks=[
+                LayoutBlock(
+                    id="b1",
+                    kind="body_paragraph",
+                    order=0,
+                    text=body,
+                    bounding_box=BoundingBox(x=0.12, y=0.10, width=0.76, height=0.12),
+                ),
+                LayoutBlock(
+                    id="q1",
+                    kind="special_passage",
+                    order=1,
+                    text=QUOTATION,
+                    role="block_quote",
+                    bounding_box=BoundingBox(x=0.18, y=0.24, width=0.64, height=0.10),
+                ),
+                LayoutBlock(
+                    id="l1",
+                    kind="special_passage",
+                    order=2,
+                    text="(a) the first ground\n(b) the second ground",
+                    role="list",
+                    bounding_box=BoundingBox(x=0.18, y=0.36, width=0.64, height=0.05),
+                ),
+                # One printed line, boxed tight to its own ink: narrower
+                # than the words measure at the book's size.
+                LayoutBlock(
+                    id="b2",
+                    kind="body_paragraph",
+                    order=3,
+                    text="Applications refused.",
+                    bounding_box=BoundingBox(x=0.12, y=0.44, width=0.10, height=0.018),
+                ),
+            ],
+        )
+        self.database.write_page_result(
+            book_id=self.book_id,
+            page_number=1,
+            text="\n".join(block.text for block in document.blocks),
+            document=document.model_dump(mode="json"),
+            image_key=f"books/{self.book_id}/pages/00001.png",
+            provider="openai",
+            model="gpt-5.6-terra",
+            word_count=len(body.split()) + len(QUOTATION.split()),
+            unclear_count=0,
+        )
+        self.patchers = [
+            patch.object(store_adapter, "db", self.database),
+            patch.object(store_adapter, "objects", self.objects),
+        ]
+        for patcher in self.patchers:
+            patcher.start()
+
+    def tearDown(self) -> None:
+        for patcher in reversed(self.patchers):
+            patcher.stop()
+
+    def test_the_placed_quotation_is_one_flowing_block(self) -> None:
+        with store_adapter.load_cloud_book(self.book_id) as store:
+            draft = store_adapter.book_draft(store)
+        measurer, _ = complete_book_export._reportlab_measurer(set(QUOTATION))
+        _, layouts = page_facsimile.plan_book(draft, measurer)
+        (layout,) = layouts.values()
+        specials = [block for block in layout.blocks if block.item.kind == SPECIAL]
+        self.assertEqual(len(specials), 2)
+        quote, listing = specials
+        self.assertNotIn("\n", "".join(run.text for run in quote.runs))
+        self.assertIn("\n", "".join(run.text for run in listing.runs))
+
+    def test_a_line_boxed_tight_to_its_ink_is_not_wrapped(self) -> None:
+        """"Applications refused." printed on one line; its box, traced to
+        the ink, is narrower than the words at the book's size. The page
+        set it as "Applications" over "refused.", the first stretched by
+        justification (UAT 2026-10-01, page 400). One printed line stays
+        one line."""
+        with store_adapter.load_cloud_book(self.book_id) as store:
+            draft = store_adapter.book_draft(store)
+        measurer, _ = complete_book_export._reportlab_measurer(set(QUOTATION))
+        _, layouts = page_facsimile.plan_book(draft, measurer)
+        (layout,) = layouts.values()
+        (short,) = [
+            block for block in layout.blocks if block.item.text == "Applications refused."
+        ]
+        self.assertEqual(short.height, short.leading, "one printed line stays one line")
+        self.assertAlmostEqual(
+            short.width, layout.metrics.measure - short.x, places=1,
+            msg="the column, not the box",
+        )
+
+
+def half_em(text: str, size: float, bold: bool, italic: bool) -> float:
+    """A measurer in which every character is half an em wide."""
+    return 0.5 * size * len(text)
+
+
+#: The synthetic book's text block: 0.76 of the photograph wide from
+#: x = 0.12, first line at y = 0.10 — so one unit of width is PAGE_WIDTH
+#: points and one unit of height is PAGE_WIDTH × 4/3 points.
+BLOCK_LEFT, BLOCK_WIDTH, BLOCK_TOP = 0.12, 0.76, 0.10
+#: Paragraphs of unequal length, as a page has them: 44 lines in all. At
+#: a size too large, the long ones gain a line before the short ones do,
+#: and the boxes stop agreeing on a pitch.
+PARAGRAPH_LINES = (14, 11, 8, 5, 3, 3)
+LINES_PER_PAGE = sum(PARAGRAPH_LINES)
+#: In half_em at the sizes the planner tries, fourteen four-letter words
+#: fill a line of the block from 10 to 10.5 pt (thirteen on an indented
+#: first line); the agreement is flat across those sizes and the planner
+#: takes the largest.
+WORDS_PER_LINE = 14
+
+
+def photographed_book(pitch_units: float, pages: int = 6, boxed: bool = True) -> BookDraft:
+    """A book of ``pages`` full pages of 44 lines each, every line
+    ``pitch_units`` of the photograph apart, boxed the way a reader boxes
+    them: from the first line's ascenders to the last line's descenders,
+    a third of a line short of lines × pitch."""
+    entries = []
+    for number in range(1, pages + 1):
+        items = []
+        line = 0
+        for lines in PARAGRAPH_LINES:
+            top = BLOCK_TOP + line * pitch_units
+            height = (lines - page_facsimile.BOX_LINE_SLACK) * pitch_units
+            items.append(
+                PageItem(
+                    PARAGRAPH,
+                    " ".join(["word"] * (WORDS_PER_LINE * lines - 1)),
+                    style="first-line-indent:yes",
+                    box=(BLOCK_LEFT, top, BLOCK_WIDTH, height) if boxed else None,
+                )
+            )
+            line += lines
+        entries.append(
+            BookPageEntry(
+                page_id=f"p{number}",
+                name=f"sheet-{number}.jpg",
+                position=number,
+                printed_number=number,
+                display_number=str(number),
+                number_source=NUMBER_PRINTED,
+                section=BODY,
+                items=items,
+                has_reading=True,
+            )
+        )
+    return BookDraft(title="Forty-four lines", author="", entries=entries)
+
+
+class DerivedMetricsTests(unittest.TestCase):
+    """The text block's foot, the leading and the lines a page carries are
+    read off the fullest photographs (UAT 2026-10-01: pages 15 and 150 set
+    short of the photograph, with the bottom of the page left blank)."""
+
+    def foot_of(self, pitch_units: float) -> float:
+        """Where the fixture's lowest box ends on the finished page."""
+        lowest = BLOCK_TOP + (LINES_PER_PAGE - page_facsimile.BOX_LINE_SLACK) * pitch_units
+        vscale = page_facsimile.PAGE_WIDTH * page_facsimile.DEFAULT_ASPECT
+        return BLOCK_TOP * vscale + (lowest - BLOCK_TOP) * vscale
+
+    def test_a_book_of_44_line_pages_carries_44_lines_at_the_derived_leading(self) -> None:
+        metrics, layouts = page_facsimile.plan_book(photographed_book(0.019), half_em)
+        self.assertTrue(metrics.from_boxes)
+        self.assertEqual(metrics.lines_per_page, 44)
+        # The pitch is the photograph's: 0.019 of its height, in points.
+        self.assertAlmostEqual(
+            metrics.pitch, 0.019 * page_facsimile.PAGE_WIDTH * page_facsimile.DEFAULT_ASPECT, delta=0.1
+        )
+        self.assertLessEqual(metrics.leading, metrics.pitch)
+        self.assertEqual(round(metrics.text_height / metrics.leading), 44)
+        for layout in layouts.values():
+            self.assertEqual(sum(block.lines for block in layout.blocks), 44)
+            self.assertTrue(layout.fits)
+            self.assertEqual(layout.squeeze, (1.0, 1.0, 1.0), "44 lines fit without squeezing")
+
+    def test_the_foot_is_read_off_the_fullest_pages_not_fixed(self) -> None:
+        page_height = page_facsimile.PAGE_WIDTH * page_facsimile.DEFAULT_ASPECT
+        bottoms = {}
+        for pitch_units in (0.018, 0.019):
+            metrics = page_facsimile.derive_metrics(photographed_book(pitch_units), half_em)
+            self.assertAlmostEqual(metrics.bottom, page_height - self.foot_of(pitch_units), delta=1.0)
+            self.assertNotAlmostEqual(metrics.bottom, page_facsimile.BOTTOM_MARGIN, delta=1.0)
+            bottoms[pitch_units] = metrics.bottom
+        # Lines set closer together end higher up the page: a deeper foot.
+        self.assertGreater(bottoms[0.018], bottoms[0.019])
+
+    def test_the_foot_never_crowds_the_footer_strip(self) -> None:
+        # Lines so far apart that the photograph's block runs off the page
+        # still leave the Word footer its room, and the leading is then
+        # tightened so a full page keeps all of its lines.
+        metrics, layouts = page_facsimile.plan_book(photographed_book(0.0205), half_em)
+        self.assertAlmostEqual(metrics.bottom, page_facsimile.MIN_BOTTOM)
+        self.assertLess(metrics.leading, metrics.pitch)
+        self.assertEqual(metrics.lines_per_page, 44)
+        self.assertEqual(round(metrics.text_height / metrics.leading), 44)
+        for layout in layouts.values():
+            self.assertTrue(layout.fits)
+
+    def test_a_book_with_no_boxes_still_gets_the_defaults(self) -> None:
+        metrics, layouts = page_facsimile.plan_book(photographed_book(0.019, boxed=False), half_em)
+        self.assertFalse(metrics.from_boxes)
+        self.assertEqual(metrics.body_size, page_facsimile.DEFAULT_BODY_SIZE)
+        self.assertEqual(
+            metrics.leading, page_facsimile.DEFAULT_BODY_SIZE * page_facsimile.DEFAULT_LEADING_RATIO
+        )
+        self.assertEqual(metrics.bottom, page_facsimile.BOTTOM_MARGIN)
+        self.assertEqual(metrics.body_top, page_facsimile.DEFAULT_BODY_TOP)
+        self.assertEqual((metrics.pitch, metrics.lines_per_page), (0.0, 0))
+        self.assertEqual(len(layouts), 6)
+
+    def test_too_few_paragraphs_to_agree_are_sized_by_their_boxes(self) -> None:
+        # One page of four paragraphs cannot say which size the book agrees
+        # on; it is sized the old way, by the largest size that fits each
+        # box, and still gets a pitch and a foot from what it has.
+        metrics = page_facsimile.derive_metrics(photographed_book(0.019, pages=1), half_em)
+        self.assertTrue(metrics.from_boxes)
+        self.assertGreaterEqual(metrics.body_size, page_facsimile.SIZE_FLOOR)
+        self.assertGreater(metrics.pitch, 0.0)
+        self.assertEqual(metrics.lines_per_page, 44)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

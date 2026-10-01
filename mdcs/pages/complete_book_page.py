@@ -83,7 +83,9 @@ BACKGROUND_READ_THRESHOLD = 8
 #: Page previews are shown in groups so a 300-page book stays responsive.
 PREVIEW_GROUP_SIZE = 20
 BACKGROUND_CHANNEL = "ebook"
-_BOOK_EXPORT_EDITION = "typeset-v2-no-photographs"
+# Bumped whenever the finished files would come out differently, so a
+# session that built them under the old rules does not hand them out.
+_BOOK_EXPORT_EDITION = "facsimile-v3"
 
 _NUMBER_SOURCE_LABELS = {
     NUMBER_PRINTED: "printed on the sheet",

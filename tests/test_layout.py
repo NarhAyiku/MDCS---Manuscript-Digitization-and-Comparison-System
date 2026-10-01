@@ -12,6 +12,7 @@ from mdcs.core import OCRResult, ProjectDataError, ProjectStore
 from mdcs.layout import (
     BlockReference,
     BoundingBox,
+    EmphasisSpan,
     HeaderBlock,
     LayoutDocument,
     ManuscriptPageExtraction,
@@ -21,6 +22,7 @@ from mdcs.layout import (
     apply_document_edits,
     attach_readable_suggestions,
     character_error_rate,
+    emphasised_runs,
     extraction_to_document,
     layout_from_plain_text,
     layout_to_plain_text,
@@ -37,6 +39,7 @@ def sample_extraction() -> ManuscriptPageExtraction:
     return ManuscriptPageExtraction(
         schema_version="1",
         page_number="7",
+        page_number_position="bottom_center",
         detected_languages=["Akan", "English"],
         page_header=[
             HeaderBlock(
@@ -45,14 +48,17 @@ def sample_extraction() -> ManuscriptPageExtraction:
                 alignment="center",
                 bounding_box=None,
                 uncertainties=[],
+                emphasis=[EmphasisSpan(text="ƆMAN", style="bold")],
             )
         ],
         body_paragraphs=[
             ParagraphBlock(
                 text="Ɛ́yɛ ɔ́dɔ. Ŋŋ ⁷ ⁸",
                 first_line_indent="yes",
+                alignment="justify",
                 bounding_box=None,
                 uncertainties=[],
+                emphasis=[EmphasisSpan(text="ɔ́dɔ", style="italic")],
             )
         ],
         special_passages=[],
@@ -124,6 +130,61 @@ class LayoutModelTests(unittest.TestCase):
         ] = False
         with self.assertRaises(ValidationError):
             ManuscriptPageExtraction.model_validate(value)
+
+    def test_emphasis_alignment_and_folio_position_are_kept(self) -> None:
+        document = extraction_to_document(
+            sample_extraction(),
+            page_id="page-1",
+            source_sha256="a" * 64,
+            model="test",
+        )
+        header = next(b for b in document.blocks if b.kind == "page_header")
+        paragraph = next(
+            b for b in document.blocks if b.kind == "body_paragraph"
+        )
+        folio = next(b for b in document.blocks if b.kind == "page_number")
+        self.assertEqual(header.alignment, "center")
+        self.assertEqual(header.emphasis[0].style, "bold")
+        self.assertEqual(paragraph.alignment, "justify")
+        self.assertEqual(paragraph.emphasis[0].text, "ɔ́dɔ")
+        self.assertEqual(folio.style, "position:bottom_center")
+        # A reading saved before the fields existed still validates, plain.
+        old = document.model_dump(mode="json")
+        for block in old["blocks"]:
+            block.pop("emphasis", None)
+            block.pop("alignment", None)
+        revived = LayoutDocument.model_validate(old)
+        self.assertEqual(revived.blocks[0].emphasis, [])
+        self.assertIsNone(revived.blocks[0].alignment)
+
+    def test_emphasised_runs_follow_the_spans_and_survive_edits(self) -> None:
+        runs = emphasised_runs(
+            "In the Sallah case the court, in Tuffuor v. Attorney-General, held.",
+            [
+                EmphasisSpan(text="Sallah", style="italic"),
+                EmphasisSpan(text="Tuffuor v.  Attorney-General", style="italic"),
+            ],
+        )
+        self.assertEqual(
+            [(run.text, run.italic) for run in runs],
+            [
+                ("In the ", False),
+                ("Sallah", True),
+                (" case the court, in ", False),
+                ("Tuffuor v. Attorney-General", True),
+                (", held.", False),
+            ],
+        )
+        # A span whose words were edited away styles nothing and loses nothing.
+        runs = emphasised_runs(
+            "Plain words only.", [EmphasisSpan(text="gone", style="bold")]
+        )
+        self.assertEqual([run.text for run in runs], ["Plain words only."])
+        # Bold italic sets both.
+        runs = emphasised_runs(
+            "K.K.", [EmphasisSpan(text="K.K.", style="bold_italic")]
+        )
+        self.assertTrue(runs[0].bold and runs[0].italic)
 
     def test_character_error_rate_normalizes_combining_accents(self) -> None:
         self.assertEqual(character_error_rate("Ɛ\u0301", "Ɛ́"), 0.0)

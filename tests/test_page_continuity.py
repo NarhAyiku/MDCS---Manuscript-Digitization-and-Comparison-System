@@ -19,9 +19,15 @@ from __future__ import annotations
 import unittest
 
 from mdcs.complete_book import (
+    BODY,
+    CHAPTER,
+    FRONT_MATTER,
+    PARAGRAPH,
     UNREADABLE_PLACEHOLDER,
     BookPageEntry,
+    PageItem,
     _apply_continuity,
+    _review_roman_folios,
     mark_unreadable,
 )
 from mdcs.continuity import (
@@ -248,6 +254,134 @@ class UnreadableTextTests(unittest.TestCase):
         self.assertTrue(UNREADABLE_PLACEHOLDER.startswith("["))
         self.assertTrue(UNREADABLE_PLACEHOLDER.endswith("]"))
         self.assertFalse(any(c.isalpha() for c in UNREADABLE_PLACEHOLDER))
+
+
+def _numbered(
+    position: int,
+    number: int | None,
+    numeral: str = "arabic",
+    *,
+    text: str = "",
+    items: list[PageItem] | None = None,
+    versus_at: int | None = None,
+) -> BookPageEntry:
+    from mdcs.complete_book import NUMBER_NONE
+
+    return BookPageEntry(
+        page_id=f"page-{position:04d}",
+        name=f"sheet {position}",
+        position=position,
+        printed_number=number,
+        display_number="",
+        number_source=NUMBER_NONE,
+        section=FRONT_MATTER if numeral == "roman" else BODY,
+        printed_numeral=numeral,
+        printed_text=text,
+        items=items or [PageItem(PARAGRAPH, "body text")],
+        versus_at=versus_at,
+        versus_text="v" if versus_at is not None else "",
+        has_reading=True,
+    )
+
+
+class RomanFolioReviewTests(unittest.TestCase):
+    """A roman folio the neighbouring sheets contradict is given up.
+
+    UAT 2026-10-01, cloud book a1159938, page 129: the "v" of "ALUWAH and
+    Others v BARTLETT" was read as the folio and printed between 128 and
+    130, and the case name lost its "v".
+    """
+
+    def _case_name_items(self) -> list[PageItem]:
+        return [
+            PageItem(CHAPTER, "ALUWAH and Others", role="title"),
+            PageItem(
+                CHAPTER,
+                "BARTLETT (DISTRICT COMMISSIONER) and F. G. CROWTHER",
+                role="title",
+            ),
+            PageItem(PARAGRAPH, "Appeal from the Divisional Court."),
+        ]
+
+    def test_a_versus_among_arabic_folios_goes_back_into_the_heading(
+        self,
+    ) -> None:
+        aluwah = _numbered(
+            2, 5, "roman", text="v", items=self._case_name_items(), versus_at=1
+        )
+        entries = [_numbered(1, 128), aluwah, _numbered(3, 130)]
+        _review_roman_folios(entries)
+        self.assertIsNone(aluwah.printed_number)
+        self.assertEqual(aluwah.section, BODY)
+        self.assertEqual(
+            [item.text for item in aluwah.items][:3],
+            [
+                "ALUWAH and Others",
+                "v",
+                "BARTLETT (DISTRICT COMMISSIONER) and F. G. CROWTHER",
+            ],
+        )
+        self.assertEqual(aluwah.items[1].kind, PARAGRAPH)
+        self.assertTrue(any("case name" in w for w in aluwah.warnings))
+        # Nothing is done to the arabic neighbours.
+        self.assertEqual(entries[0].printed_number, 128)
+        self.assertEqual(entries[2].printed_number, 130)
+
+    def test_a_versus_shape_supported_by_roman_neighbours_is_a_folio(
+        self,
+    ) -> None:
+        # Front matter: iv, then a page v with two capitalised headings.
+        preface = _numbered(
+            2,
+            5,
+            "roman",
+            text="v",
+            items=[
+                PageItem(CHAPTER, "PREFACE", role="title"),
+                PageItem(CHAPTER, "TO THE FIRST EDITION", role="section"),
+            ],
+            versus_at=1,
+        )
+        entries = [_numbered(1, 4, "roman", text="iv"), preface, _numbered(3, 1)]
+        _review_roman_folios(entries)
+        self.assertEqual(preface.printed_number, 5)
+        self.assertEqual(preface.section, FRONT_MATTER)
+        self.assertEqual(len(preface.items), 2)
+        self.assertEqual(preface.warnings, [])
+
+    def test_a_stray_roman_folio_between_arabic_ones_is_not_printed(
+        self,
+    ) -> None:
+        stray = _numbered(2, 11, "roman", text="xi")
+        entries = [_numbered(1, 120), stray, _numbered(3, 122)]
+        _review_roman_folios(entries)
+        self.assertIsNone(stray.printed_number)
+        self.assertEqual(stray.section, BODY)
+        warning = " ".join(stray.warnings)
+        self.assertIn("“xi”", warning)
+        self.assertIn("120", warning)
+        self.assertIn("122", warning)
+        # Its text was no versus line, so nothing is put into the page.
+        self.assertEqual([item.text for item in stray.items], ["body text"])
+
+    def test_the_one_roman_folio_of_a_short_front_matter_is_kept(self) -> None:
+        # No roman neighbour to support it, no arabic sheet before it:
+        # the ordinary case of a thin front matter, left exactly as read.
+        only = _numbered(1, 3, "roman", text="iii")
+        entries = [only, _numbered(2, 1), _numbered(3, 2)]
+        _review_roman_folios(entries)
+        self.assertEqual(only.printed_number, 3)
+        self.assertEqual(only.section, FRONT_MATTER)
+        self.assertEqual(only.warnings, [])
+
+    def test_roman_folios_a_few_places_apart_support_each_other(self) -> None:
+        # vii then x with one sheet between: a missing photograph, not a
+        # misread folio. Both stay.
+        first = _numbered(1, 7, "roman", text="vii")
+        second = _numbered(3, 10, "roman", text="x")
+        entries = [first, _numbered(2, None), second, _numbered(4, 1)]
+        _review_roman_folios(entries)
+        self.assertEqual((first.printed_number, second.printed_number), (7, 10))
 
 
 if __name__ == "__main__":  # pragma: no cover
