@@ -97,6 +97,25 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-058 — 2026-10-01 18:48 GMT — Claude — session-end
+
+- **Repository:** `fix/emphasis-reaches-every-line` at `99a3a2b` ("Record the first user-acceptance test, and give the repository an engineering memory"), working tree 10 modified
+- **Done:**
+  - Written automatically when the window ended, because the repository moved and no entry described it. Nobody has read this work back; treat every line below as a pointer, not an account.
+  - Uncommitted when the window ended: tests/test_complete_book.py, tests/test_continuity.py, tests/test_docx_apparatus.py, tests/test_page_facsimile.py, mdcs/complete_book_export.py, mdcs/docx_apparatus.py, mdcs/page_facsimile.py, mdcs/complete_book.py (+2 more)
+- **Open / next:** Reconstruct what this was: `python3 scripts/mdcs_session_log.py sweep`, then replace this entry's account with a real one.
+- **Records updated:** none — machine-written, records untouched
+
+## S-057 — 2026-10-01 18:32 GMT — Claude — checkpoint
+
+- **Repository:** `feature/faithful-book` at `99a3a2b` ("Record the first user-acceptance test, and give the repository an engineering memory"), working tree clean
+- **Done:**
+  - Owner: 'yes, commit'. Split the whole working tree into three branches from main and pushed them (never main): feature/public-site (a84b1be, PR #1... numbering: PR #2), feature/natural-filename-order (02cc637, PR #1), feature/faithful-book stacked on it (5d55c98..99a3a2b, six commits: appearance, upload, faithful page, publication gate, records; PR #3 based on the ordering branch). Empty local branch fix/uat-sourcebook-findings deleted. Owner merges; nothing deployed.
+  - Owner also directed: the prompt-v7 proof re-read happens live on their next new book (not now); proofread the books already in the pipeline; investigate why italics/bold are missing. Two agents launched: a read-only proofread of a1159938 (unreadable places, numbering notices, flagged sheets, accuracy sample) and an emphasis proof using a synthetic page (one OpenAI call, no manuscript material).
+- **Verified:** feature/faithful-book tip: pytest 1204 passed, 89 subtests, 0 failed (66s); pyflakes 10 (baseline). feature/public-site: test_site 21 passed, build_site --check up to date. feature/natural-filename-order: 66 passed in its four test files. git ls-tree of every branch: only .env.example matches secret/manuscript patterns. The two small branches inherit main's EL-117 AppTest failures (41) because the test fixes ride on feature/faithful-book.
+- **Open / next:** Owner to merge #1 then #3, and #2. After merge: Render deploys the web service itself; the Modal workers need a Modal deploy (modal deploy mdcs/cloud/modal_app.py) from the merged tree on the owner's word, or new books read without emphasis. Cover-shot-last decision, colour/B&W radio, index letters in generated Contents, plans 3a/3c, CI workflow still pending.
+- **Records updated:** SESSION_LOG only (records committed in 99a3a2b).
+
 ## S-056 — 2026-10-01 18:17 GMT — Claude — checkpoint
 
 - **Repository:** `fix/uat-sourcebook-findings` at `b5ccc0f` ("Let a forgotten password be reset, and offer Google sign-in"), working tree 39 modified, 27 untracked

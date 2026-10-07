@@ -1336,6 +1336,146 @@ class FacsimilePageTests(_BookProjectMixin):
         payload = complete_book_pdf_bytes(draft)
         self.assertTrue(payload.startswith(b"%PDF"))
 
+    # -- A footnote's emphasis, and a heading the reader set plain -------
+    #
+    # Emphasis proof on a synthetic page (2026-10-01): prompt v7 returned
+    # spans for every block and the body kept them in both editions, but
+    # a footnote's italic case name printed roman, and a section heading
+    # the reader reported centred and plain was set bold by convention.
+
+    FOOTNOTE = "See Rattray, Ashanti Law and Constitution, p. 214, on the point."
+    FOOTNOTE_ITALIC = "Ashanti Law and Constitution"
+
+    def _noted_page(self, page: dict, note: str, spans: list[EmphasisSpan]) -> None:
+        """A photographed page whose body calls one footnote."""
+        self._save_reading(
+            page,
+            [
+                LayoutBlock(
+                    id="h1",
+                    kind="page_header",
+                    order=0,
+                    text="Judgment delivered on 14 March 1962",
+                    role="section",
+                    style="center",
+                    alignment="center",
+                    bounding_box=_box(0.294, 0.174, 0.391, 0.018),
+                    emphasis=[],
+                ),
+                _boxed_paragraph(
+                    "p1", 1, self.LONG + "¹", _box(0.106, 0.27, 0.743, 0.16),
+                    alignment="justify",
+                    emphasis=[
+                        EmphasisSpan(
+                            text="New Patriotic Party v. Ghana Broadcasting Corporation",
+                            style="italic",
+                        )
+                    ],
+                ),
+                LayoutBlock(
+                    id="f1",
+                    kind="footnote",
+                    order=2,
+                    text=note,
+                    label="¹",
+                    bounding_box=_box(0.106, 0.86, 0.744, 0.03),
+                    emphasis=spans,
+                ),
+                LayoutBlock(
+                    id="n1", kind="page_number", order=3, text="vii",
+                    role="printed_page_number", style="position:bottom_center",
+                ),
+            ],
+        )
+
+    def _pdf_of(self, draft):
+        import pymupdf
+
+        pdf = pymupdf.open(stream=complete_book_pdf_bytes(draft), filetype="pdf")
+        self.addCleanup(pdf.close)
+        return pdf
+
+    def _word_footnotes(self, draft) -> str:
+        with zipfile.ZipFile(io.BytesIO(complete_book_docx_bytes(draft))) as archive:
+            return archive.read("word/footnotes.xml").decode("utf-8")
+
+    def _run_before(self, xml: str, phrase: str) -> str:
+        at = xml.index(phrase)
+        return xml[xml.rfind("<w:r>", 0, at) : at]
+
+    def test_a_footnotes_italic_reaches_both_editions(self) -> None:
+        page = self._add_page("IMG_001.png", 1)
+        self._noted_page(
+            page, self.FOOTNOTE, [EmphasisSpan(text=self.FOOTNOTE_ITALIC, style="italic")]
+        )
+        draft = build_book_draft(self.store)
+        entry = next(e for e in draft.entries if e.footnotes)
+        # The draft carries the spans beside the note, one list per note.
+        self.assertEqual(entry.footnotes, [f"¹ {self.FOOTNOTE}"])
+        self.assertEqual(
+            [[span.text for span in spans] for spans in entry.footnote_emphasis],
+            [[self.FOOTNOTE_ITALIC]],
+        )
+        # PDF: the phrase is set in the italic face, the rest of the note is not.
+        spans = self._spans(self._page_with(self._pdf_of(draft), "Rattray"))
+        italic = [s for s in spans if "Ashanti" in s["text"]]
+        self.assertTrue(italic)
+        for span in italic:
+            self.assertTrue(span["flags"] & 2, span["font"])
+            self.assertTrue(span["font"].endswith("Italic"), span["font"])
+        roman = next(s for s in spans if "Rattray" in s["text"])
+        self.assertFalse(roman["flags"] & 2, roman["font"])
+        # Word: the phrase is a run of its own carrying <w:i/>; its
+        # neighbours are plain, and the note's words all survive.
+        notes = self._word_footnotes(draft)
+        self.assertIn("<w:i/>", self._run_before(notes, self.FOOTNOTE_ITALIC))
+        self.assertNotIn("<w:i/>", self._run_before(notes, "See Rattray"))
+        self.assertIn(" See Rattray, ", notes)
+        self.assertIn(", p. 214, on the point.", notes)
+
+    def test_a_gap_in_a_footnote_leaves_its_italic_in_place(self) -> None:
+        note = "See ⟦unclear⟧ Rattray, Ashanti Law and Constitution, p. 214."
+        page = self._add_page("IMG_001.png", 1)
+        self._noted_page(
+            page,
+            note,
+            [
+                # A span whose fragment holds the marker, and one after it.
+                EmphasisSpan(text="⟦unclear⟧ Rattray", style="bold"),
+                EmphasisSpan(text=self.FOOTNOTE_ITALIC, style="italic"),
+            ],
+        )
+        draft = build_book_draft(self.store)
+        entry = next(e for e in draft.entries if e.footnotes)
+        self.assertEqual(entry.footnotes, ["¹ See [...] Rattray, Ashanti Law and Constitution, p. 214."])
+        self.assertEqual(entry.unreadable_spans, 1)
+        # The marked fragment follows the text; the later span is untouched.
+        self.assertEqual(
+            [span.text for span in entry.footnote_emphasis[0]],
+            ["[...] Rattray", self.FOOTNOTE_ITALIC],
+        )
+        spans = self._spans(self._page_with(self._pdf_of(draft), "Rattray"))
+        italic = [s for s in spans if "Ashanti" in s["text"]]
+        self.assertTrue(italic)
+        self.assertTrue(all(s["flags"] & 2 for s in italic), italic[0]["font"])
+        gap = next(s for s in spans if "[...]" in s["text"])
+        self.assertTrue(gap["flags"] & 16, gap["font"])
+        notes = self._word_footnotes(draft)
+        self.assertIn("[...] Rattray", notes)
+        self.assertNotIn("⟦", notes)
+        self.assertIn("<w:i/>", self._run_before(notes, self.FOOTNOTE_ITALIC))
+
+    def test_a_heading_the_reader_set_plain_is_not_bolded(self) -> None:
+        page = self._add_page("IMG_001.png", 1)
+        self._noted_page(page, self.FOOTNOTE, [])
+        draft = build_book_draft(self.store)
+        spans = self._spans(self._page_with(self._pdf_of(draft), "Rattray"))
+        heading = [s for s in spans if "14 March 1962" in s["text"]]
+        self.assertTrue(heading)
+        for span in heading:
+            self.assertFalse(span["flags"] & 16, span["font"])
+            self.assertFalse(span["flags"] & 2, span["font"])
+
 
 class BookSettingsTests(_BookProjectMixin):
     def test_settings_round_trip_and_ignore_damage(self) -> None:

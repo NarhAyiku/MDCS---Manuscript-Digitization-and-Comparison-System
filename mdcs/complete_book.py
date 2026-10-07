@@ -43,6 +43,7 @@ from mdcs.continuity import (
     first_flow_paragraph,
     last_flow_paragraph,
     page_flow,
+    page_footnote_blocks,
     printed_folio,
     versus_line,
 )
@@ -292,6 +293,16 @@ class BookPageEntry:
     section: str  # FRONT_MATTER | TOC_PAGE | BODY
     items: list[PageItem] = field(default_factory=list)
     footnotes: list[str] = field(default_factory=list)
+    #: The emphasis spans of each footnote, one list per entry of
+    #: ``footnotes`` and in the same order (EmphasisSpan). Kept beside the
+    #: strings rather than folded into them because every reader of
+    #: ``footnotes`` — the plain text, the word count, the Word marker
+    #: search — wants the words alone, and a note whose italics went
+    #: missing was exactly what the emphasis proof of 2026-10-01 found:
+    #: the body kept its case names in italic and the notes printed roman.
+    #: May be shorter than ``footnotes`` (an entry built by hand, or from
+    #: plain text); read it through ``footnote_emphasis_at``.
+    footnote_emphasis: list[list] = field(default_factory=list)
     #: Which numeral the printed folio uses, "arabic" or "roman", and the
     #: folio exactly as read. Roman and arabic folios are separate
     #: sequences and are never compared with each other.
@@ -346,6 +357,12 @@ class BookPageEntry:
         """
         headings = chapter_headings(self.items)
         return headings[0][1] if headings else None
+
+    def footnote_emphasis_at(self, index: int) -> list:
+        """The spans of footnote ``index``, or none when none were kept."""
+        if 0 <= index < len(self.footnote_emphasis):
+            return list(self.footnote_emphasis[index])
+        return []
 
     @property
     def plain_text(self) -> str:
@@ -559,12 +576,16 @@ def _roman(number: int) -> str:
 
 
 def _items_from_document(document: LayoutDocument) -> tuple[
-    list[PageItem], list[str]
+    list[PageItem], list[str], list[list]
 ]:
     """The page's styled reading flow, minus page furniture.
 
     ``page_flow`` already drops printed page numbers, running headers, and
-    unaccepted reconstructions, so what remains is book text.
+    unaccepted reconstructions, so what remains is book text. The third
+    value is the footnotes' emphasis, one list of spans per footnote, read
+    off the same blocks ``page_flow`` flattened to text — so a note's
+    italic case name is set in italic in the finished book, as the body's
+    is.
     """
     flow, footnotes = page_flow(document)
     items: list[PageItem] = []
@@ -577,7 +598,35 @@ def _items_from_document(document: LayoutDocument) -> tuple[
         else:
             kind = PARAGRAPH
         items.append(_item_from_block(kind, part.text, part.block))
-    return items, footnotes
+    footnote_emphasis = [
+        list(block.emphasis) for block in page_footnote_blocks(document)
+    ]
+    return items, footnotes, footnote_emphasis
+
+
+def _mark_unreadable_spans(spans: Sequence[Any]) -> list:
+    """The spans with their fragments marked the way the text was.
+
+    An emphasis span names the fragment it covers; ``emphasised_runs``
+    searches the text for it and, failing, skips the span — the words are
+    always kept, only the styling is lost. So rewriting ⟦unclear⟧ to [...]
+    in the text can never crash a render, but it does leave a span whose
+    fragment held the marker unmatched. Rewriting the fragment the same
+    way keeps such a span pointing at its words. A span whose model cannot
+    be copied is passed through untouched rather than lost.
+    """
+    marked = []
+    for span in spans:
+        text = getattr(span, "text", None)
+        if not isinstance(text, str) or not _UNREADABLE_MARKER.search(text):
+            marked.append(span)
+            continue
+        rewritten, _ = mark_unreadable(text)
+        try:
+            marked.append(span.model_copy(update={"text": rewritten}))
+        except AttributeError:
+            marked.append(span)
+    return marked
 
 
 def _item_from_block(kind: str, text: str, block: Any | None) -> PageItem:
@@ -1616,9 +1665,11 @@ def build_book_draft(
                     store.corrected_text(page["id"]) or ""
                 )
             else:
-                entry.items, entry.footnotes = _items_from_document(
-                    document
-                )
+                (
+                    entry.items,
+                    entry.footnotes,
+                    entry.footnote_emphasis,
+                ) = _items_from_document(document)
                 versus = versus_line(document)
                 if versus is not None:
                     # Remembered, not acted on: whether this "v" is a
@@ -1633,7 +1684,13 @@ def build_book_draft(
             for item in entry.items:
                 text, found = mark_unreadable(item.text)
                 gaps += found
-                marked_items.append(replace(item, text=text))
+                marked_items.append(
+                    replace(
+                        item,
+                        text=text,
+                        emphasis=_mark_unreadable_spans(item.emphasis),
+                    )
+                )
             entry.items = marked_items
             marked_footnotes: list[str] = []
             for footnote in entry.footnotes:
@@ -1641,6 +1698,13 @@ def build_book_draft(
                 gaps += found
                 marked_footnotes.append(text)
             entry.footnotes = marked_footnotes
+            # The spans are fragments, not offsets, so the shorter text
+            # above does not move them; only a fragment that itself held
+            # the marker needs the same rewrite.
+            entry.footnote_emphasis = [
+                _mark_unreadable_spans(spans)
+                for spans in entry.footnote_emphasis
+            ]
             entry.unreadable_spans = gaps
             if gaps:
                 place_word = "place" if gaps == 1 else "places"

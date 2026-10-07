@@ -83,6 +83,7 @@ from mdcs.complete_book import (
 # imported lazily — inside the export call — so "at import time" is
 # whenever the first book in a process happens to be built.
 from mdcs import exporters
+from mdcs.layout import emphasised_runs
 from mdcs.page_facsimile import (
     Measurer,
     PageLayout,
@@ -1026,16 +1027,24 @@ def complete_book_docx_bytes(
             body_paragraphs = render_facsimile(entry, layout)
         else:
             body_paragraphs = render_conventional(entry)
-        for footnote in entry.footnotes:
+        for note_index, footnote in enumerate(entry.footnotes):
             marker, note_text = _split_footnote_marker(footnote)
             if not note_text:
                 continue
+            # The note's italic and bold, split into runs against the text
+            # without its marker — the spans name fragments and are found
+            # by search, so dropping the marker costs nothing. Written as
+            # one plain run until the emphasis proof of 2026-10-01 showed
+            # the notes roman while the body kept its italics.
+            note_runs = emphasised_runs(
+                note_text, entry.footnote_emphasis_at(note_index)
+            )
             # Planted where the original called it when the marker can be
             # found; otherwise attached to the last paragraph of this page,
             # which is the page Word will foot the note on either way.
             placed = False
             for paragraph in body_paragraphs:
-                if notes.add_at_marker(paragraph, marker, note_text):
+                if notes.add_at_marker(paragraph, marker, note_text, note_runs):
                     placed = True
                     break
             if not placed:
@@ -1044,7 +1053,7 @@ def complete_book_docx_bytes(
                     if body_paragraphs
                     else document.add_paragraph()
                 )
-                notes.add(target, note_text)
+                notes.add(target, note_text, note_runs)
 
         if include_images:
             photo = _resolve_image(image_path_for, entry.page_id)
@@ -1422,17 +1431,24 @@ def complete_book_pdf_bytes(
     def escaped(text: str) -> str:
         return _raised_as_superscript(html.escape(text)).replace("\n", "<br/>")
 
-    def markup(block: PlacedBlock) -> str:
-        """The block's runs as paragraph markup: emphasis, never markers."""
+    def runs_markup(runs, *, bold: bool = False, italic: bool = False) -> str:
+        """Text runs as paragraph markup: emphasis, never markers.
+
+        ``bold`` and ``italic`` apply to every run, on top of its own.
+        """
         parts: list[str] = []
-        for run in block.runs:
+        for run in runs:
             piece = escaped(run.text)
-            if run.italic or block.italic:
+            if run.italic or italic:
                 piece = f"<i>{piece}</i>"
-            if run.bold or block.bold:
+            if run.bold or bold:
                 piece = f"<b>{piece}</b>"
             parts.append(piece)
         return "".join(parts)
+
+    def markup(block: PlacedBlock) -> str:
+        """The placed block's runs as paragraph markup."""
+        return runs_markup(block.runs, bold=block.bold, italic=block.italic)
 
     style_counter = {"n": 0}
 
@@ -1813,8 +1829,15 @@ def complete_book_pdf_bytes(
                     spaceAfter=5,
                 )
             )
-            for footnote in entry.footnotes:
-                flowables.append(Paragraph(escaped(footnote), footnote_style))
+            for note_index, footnote in enumerate(entry.footnotes):
+                # A note keeps its own italic and bold on this path too; the
+                # facsimile path gets them through the planner's runs.
+                note_runs = emphasised_runs(
+                    footnote, entry.footnote_emphasis_at(note_index)
+                )
+                flowables.append(
+                    Paragraph(runs_markup(note_runs), footnote_style)
+                )
         return flowables
 
     def render_page(entry: BookPageEntry) -> list:

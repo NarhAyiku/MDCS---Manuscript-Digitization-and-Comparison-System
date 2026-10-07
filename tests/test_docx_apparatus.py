@@ -34,6 +34,57 @@ class FootnoteTests(unittest.TestCase):
             "footnoteReference", package.read("word/document.xml").decode()
         )
 
+    def test_a_notes_italic_is_written_as_a_run_of_its_own(self) -> None:
+        """A footnote's italic case name printed roman in the Word edition
+        while the body kept its italics (emphasis proof, 2026-10-01): the
+        note was filed as one plain run whatever its spans said."""
+
+        from mdcs.layout import EmphasisSpan, emphasised_runs
+
+        document = Document()
+        paragraph = document.add_paragraph("The kings of this era")
+        text = "See Rattray, Ashanti Law, p. 214."
+        runs = emphasised_runs(
+            text,
+            [
+                EmphasisSpan(text="Ashanti Law", style="italic"),
+                EmphasisSpan(text="214", style="bold"),
+            ],
+        )
+        apparatus.Footnotes(document).add(paragraph, text, runs)
+
+        notes = _saved(document).read("word/footnotes.xml").decode()
+
+        def run_before(phrase: str) -> str:
+            at = notes.index(phrase)
+            return notes[notes.rfind("<w:r>", 0, at) : at]
+
+        self.assertIn("<w:i/>", run_before("Ashanti Law"))
+        self.assertNotIn("<w:b/>", run_before("Ashanti Law"))
+        self.assertIn("<w:b/>", run_before("214"))
+        self.assertNotIn("<w:i/>", run_before("See Rattray"))
+        # The space between the note's number and its words survives, and
+        # so does every word.
+        self.assertIn(" See Rattray, ", notes)
+        self.assertIn(", p. ", notes)
+
+    def test_runs_that_do_not_spell_the_note_are_ignored(self) -> None:
+        """The words win over the styling: runs for another note are
+        dropped and the note is filed plain, never with the wrong words."""
+
+        from mdcs.layout import EmphasisSpan, emphasised_runs
+
+        document = Document()
+        paragraph = document.add_paragraph("body")
+        runs = emphasised_runs(
+            "a different note", [EmphasisSpan(text="different", style="italic")]
+        )
+        apparatus.Footnotes(document).add(paragraph, "the note", runs)
+        notes = _saved(document).read("word/footnotes.xml").decode()
+        self.assertIn(" the note", notes)
+        self.assertNotIn("different", notes)
+        self.assertNotIn("<w:i/>", notes)
+
     def test_the_package_declares_the_footnotes_part(self) -> None:
         """Without the content type and the relationship, Word treats the
         file as corrupt rather than as a document missing its notes."""

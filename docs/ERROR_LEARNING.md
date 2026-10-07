@@ -4130,3 +4130,28 @@ close-up-check failure.
   (additive `mdcs_pages` columns) so a book shot at another aspect is
   planned at its own.
 
+
+## EL-130 — An empty list from a reader that always answers is a statement, not silence
+
+- **Date:** 2026-10-01
+- **Status:** Resolved in code
+- **Area:** Facsimile planner, footnotes, Word footnotes
+- **Observation:** Proving prompt v7 on a synthetic page (one OpenAI call,
+  no manuscript material) showed italics and bold reaching the PDF, but two
+  leaks. A heading the reader reported plain (`emphasis=[]`) was still set
+  bold, because the planner's convention treated an empty list as "the
+  reader did not say" — right for v6, wrong for v7, which fills the field on
+  every block. And footnotes lost their spans: `continuity.page_flow`
+  returns them as `list[str]`, so every consumer downstream printed them
+  plain. A `⟦unclear⟧`→`[...]` rewrite also silently dropped any span whose
+  fragment held the marker.
+- **Evidence:** `scratchpad/emphasis` proof; `HeadingConventionTests`,
+  `FootnoteEmphasisTests`, the three end-to-end footnote tests in
+  `tests/test_complete_book.py`.
+- **Learning:** Infer the reading's version from its shape (`alignment is
+  None` means pre-v7) rather than assume it. When adding a per-block
+  attribute, find every seam where a block is reduced to its text and carry
+  the attribute in parallel (`BookPageEntry.footnote_emphasis`). Apply a text
+  rewrite to the span fragments too.
+- **Prevention / next check:** a fixture that sets the attribute on every
+  block kind, not only body paragraphs.

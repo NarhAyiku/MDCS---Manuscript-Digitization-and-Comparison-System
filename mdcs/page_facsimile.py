@@ -860,9 +860,18 @@ def _layout_pass(
         kind = _kind_of(item)
         runs = emphasised_runs(item.text, item.emphasis)
         emphasised = any(run.bold or run.italic for run in runs)
-        # A heading is bold by the convention of print unless the reader
-        # said how it is set; then what the reader saw wins.
-        bold = kind == KIND_HEADING and not emphasised
+        # A heading is bold by the convention of print only when the reader
+        # said nothing about how it is set. Under prompt v7 the reader
+        # reports every block's emphasis, and an empty list is a statement
+        # — "set plain" — not silence: the synthetic page's date line
+        # (role=section, alignment=center, emphasis=[]) came out bold
+        # because an empty list was taken for "the reader did not say"
+        # (emphasis proof, 2026-10-01). What tells a v7 reading from an
+        # older one at the item is the alignment: v7 always carries one,
+        # and a reading made before the field existed carries None. So the
+        # convention applies only to a heading with no alignment; with one,
+        # the runs alone decide, and plain stays plain.
+        bold = kind == KIND_HEADING and not emphasised and item.alignment is None
         italic = False
         size = round(
             _block_size(
@@ -961,13 +970,24 @@ def _layout_pass(
         note_leading = round(metrics.leading * 0.85, 2)
         notes: list[PlacedBlock] = []
         total = 0.0
-        for footnote in entry.footnotes:
-            runs = emphasised_runs(footnote, [])
+        for index, footnote in enumerate(entry.footnotes):
+            # The note's own italic and bold, carried beside the text by
+            # the draft (BookPageEntry.footnote_emphasis). Passing an empty
+            # list here was where a note's italic case name went roman in
+            # both editions while the body kept its own (emphasis proof,
+            # 2026-10-01).
+            spans = entry.footnote_emphasis_at(index)
+            runs = emphasised_runs(footnote, spans)
             lines = count_lines(footnote, note_size, metrics.measure, measure)
             height = lines * note_leading
             notes.append(
                 PlacedBlock(
-                    item=PageItem(PARAGRAPH, footnote, block_kind="footnote"),
+                    item=PageItem(
+                        PARAGRAPH,
+                        footnote,
+                        block_kind="footnote",
+                        emphasis=list(spans),
+                    ),
                     kind=KIND_PARAGRAPH,
                     x=0.0,
                     width=metrics.measure,

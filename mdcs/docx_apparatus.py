@@ -27,7 +27,7 @@ brought onto the same apparatus without a second implementation.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Sequence
 
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.opc.packuri import PackURI
@@ -135,7 +135,13 @@ class Footnotes:
         self._next_id = _FIRST_NOTE_ID
         _ensure_footnote_styles(document)
 
-    def add_at_marker(self, paragraph: Any, marker: str, text: str) -> bool:
+    def add_at_marker(
+        self,
+        paragraph: Any,
+        marker: str,
+        text: str,
+        runs: Sequence[Any] | None = None,
+    ) -> bool:
         """Replace ``marker`` inside ``paragraph`` with a real note reference.
 
         The reading already carries the printed marker in the body text, so
@@ -146,6 +152,10 @@ class Footnotes:
         Only the run holding the marker is rebuilt. Rebuilding the whole
         paragraph would delete the reference runs of any note already planted
         in it, which is how a page carrying two notes lost the first.
+
+        ``runs`` — objects with ``text``, ``bold`` and ``italic``, as
+        ``mdcs.layout.emphasised_runs`` returns — set the note's own italic
+        and bold; see ``_file``.
 
         Returns ``False`` when the marker is not in this paragraph, leaving it
         untouched so the caller can fall back to attaching at the end.
@@ -158,7 +168,7 @@ class Footnotes:
                 continue
             before, _, after = run.text.partition(marker)
             run.text = before
-            note_id = self._file(text)
+            note_id = self._file(text, runs)
             reference = self._reference_element(note_id)
             run._r.addnext(reference)
             if after:
@@ -167,15 +177,27 @@ class Footnotes:
             return True
         return False
 
-    def add(self, paragraph: Any, text: str) -> int:
+    def add(
+        self, paragraph: Any, text: str, runs: Sequence[Any] | None = None
+    ) -> int:
         """Attach a footnote to the end of ``paragraph``. Returns its id."""
 
-        note_id = self._file(text)
+        note_id = self._file(text, runs)
         paragraph._p.append(self._reference_element(note_id))
         return note_id
 
-    def _file(self, text: str) -> int:
-        """Put the note itself in the footnotes part. Returns its id."""
+    def _file(self, text: str, runs: Sequence[Any] | None = None) -> int:
+        """Put the note itself in the footnotes part. Returns its id.
+
+        With ``runs``, the note is written one Word run per text run, each
+        carrying ``<w:i/>`` or ``<w:b/>`` as the run says, so a note's
+        italic case name is italic in the footnote too. Without them the
+        whole note is one plain run, as before. The runs are used only when
+        their text joins back to ``text``: a disagreement means the caller
+        passed runs for another note, and the words must win over the
+        styling (never lose a word to a stale span — the rule the emphasis
+        model itself follows).
+        """
 
         note_id = self._next_id
         self._next_id += 1
@@ -195,12 +217,30 @@ class Footnotes:
         mark_run.append(OxmlElement("w:footnoteRef"))
         body.append(mark_run)
 
-        text_run = OxmlElement("w:r")
-        text_node = OxmlElement("w:t")
-        text_node.set(qn("xml:space"), "preserve")
-        text_node.text = f" {text}"
-        text_run.append(text_node)
-        body.append(text_run)
+        pieces: list[tuple[str, bool, bool]]
+        if runs and "".join(str(run.text) for run in runs) == text:
+            pieces = [
+                (str(run.text), bool(run.bold), bool(run.italic))
+                for run in runs
+                if str(run.text)
+            ]
+        else:
+            pieces = [(text, False, False)]
+        for index, (piece, bold, italic) in enumerate(pieces):
+            text_run = OxmlElement("w:r")
+            if bold or italic:
+                run_properties = OxmlElement("w:rPr")
+                if bold:
+                    run_properties.append(OxmlElement("w:b"))
+                if italic:
+                    run_properties.append(OxmlElement("w:i"))
+                text_run.append(run_properties)
+            text_node = OxmlElement("w:t")
+            text_node.set(qn("xml:space"), "preserve")
+            # The space that separates the note's number from its words.
+            text_node.text = f" {piece}" if index == 0 else piece
+            text_run.append(text_node)
+            body.append(text_run)
 
         note.append(body)
         self._part.element.append(note)

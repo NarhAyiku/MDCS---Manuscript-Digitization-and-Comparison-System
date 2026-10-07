@@ -11,8 +11,11 @@ from mdcs.continuity import (
     build_continuous_book,
     continues_previous,
     first_flow_paragraph,
+    footnote_text,
     last_flow_paragraph,
     merge_continuation,
+    page_flow,
+    page_footnote_blocks,
     printed_folio,
     printed_page_number,
     roman_to_int,
@@ -21,7 +24,7 @@ from mdcs.continuity import (
     versus_line,
 )
 from mdcs.core import ProjectStore
-from mdcs.layout import LayoutBlock, LayoutDocument
+from mdcs.layout import EmphasisSpan, LayoutBlock, LayoutDocument
 
 
 def _document(page_id: str, blocks: list[LayoutBlock]) -> LayoutDocument:
@@ -47,6 +50,46 @@ def _paragraph(identifier: str, order: int, text: str) -> LayoutBlock:
 
 def _page(page_id: str, name: str) -> dict:
     return {"id": page_id, "original_name": name}
+
+
+class FootnoteBlockTests(unittest.TestCase):
+    """``page_footnote_blocks`` walks beside ``page_flow``'s footnotes: same
+    filter, same order, same count — so the draft can keep a note's
+    emphasis spans next to its text (emphasis proof, 2026-10-01)."""
+
+    def test_footnote_blocks_walk_beside_the_flows_footnotes(self) -> None:
+        document = _document(
+            "p1",
+            [
+                _paragraph("p", 0, "Body text."),
+                LayoutBlock(
+                    id="f2",
+                    kind="footnote",
+                    order=2,
+                    text="Second note",
+                    label="²",
+                    emphasis=[EmphasisSpan(text="Second", style="italic")],
+                ),
+                LayoutBlock(
+                    id="f1", kind="footnote", order=1, text="First note", label="¹"
+                ),
+                LayoutBlock(
+                    id="f3",
+                    kind="footnote",
+                    order=3,
+                    text="Dropped",
+                    label="³",
+                    reconstructed=True,
+                    accepted=False,
+                ),
+            ],
+        )
+        flow, footnotes = page_flow(document)
+        blocks = page_footnote_blocks(document)
+        self.assertEqual(footnotes, ["¹ First note", "² Second note"])
+        self.assertEqual([footnote_text(block) for block in blocks], footnotes)
+        self.assertEqual([len(block.emphasis) for block in blocks], [0, 1])
+        self.assertEqual([item.text for item in flow], ["Body text."])
 
 
 class ContinuationHeuristicTests(unittest.TestCase):

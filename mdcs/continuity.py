@@ -148,16 +148,22 @@ def _is_running_header(item_kind: str, role: str | None) -> bool:
     return item_kind == "page_header" and (role or "") == "running_header"
 
 
-def page_flow(document: LayoutDocument) -> tuple[list[_FlowItem], list[str]]:
-    """Split a page into its reading flow and its footnotes.
+def _page_parts(
+    document: LayoutDocument,
+) -> tuple[list[_FlowItem], list["LayoutBlock"]]:
+    """The page's reading flow and its footnote *blocks*, one filter.
 
     Printed page numbers and repeated running headers are navigation for a
     physical page, not book text, so they are excluded from the flow.
     Reconstructed fragments the reviewer has not accepted are excluded, the
-    same rule the exporters use.
+    same rule the exporters use. The footnotes come back as the reader's
+    blocks rather than as text so that a caller which sets the finished
+    page can keep what the block carries beyond its words — its emphasis
+    spans above all. ``page_flow`` flattens them to text for the callers
+    that only read.
     """
     flow: list[_FlowItem] = []
-    footnotes: list[str] = []
+    footnotes: list["LayoutBlock"] = []
     ordered = sorted(document.blocks, key=lambda item: (item.order, item.id))
     for block in ordered:
         if block.reconstructed and not block.accepted:
@@ -170,7 +176,7 @@ def page_flow(document: LayoutDocument) -> tuple[list[_FlowItem], list[str]]:
         if not text:
             continue
         if block.kind == "footnote":
-            footnotes.append(text)
+            footnotes.append(block)
             continue
         flow.append(
             _FlowItem(
@@ -178,6 +184,35 @@ def page_flow(document: LayoutDocument) -> tuple[list[_FlowItem], list[str]]:
             )
         )
     return flow, footnotes
+
+
+def footnote_text(block: "LayoutBlock") -> str:
+    """A footnote as it is printed: its marker, then its words."""
+    return block_display_text(block).strip()
+
+
+def page_flow(document: LayoutDocument) -> tuple[list[_FlowItem], list[str]]:
+    """Split a page into its reading flow and its footnotes, as text.
+
+    The flow items keep their blocks; the footnotes are plain strings, which
+    is all the continuous-book and sequencing callers need. A caller that
+    sets the page — the soft copy's draft — uses ``page_footnote_blocks``
+    beside this so a footnote's italic and bold reach the finished page
+    too. Until it did, the book's body kept its emphasis and its notes lost
+    theirs, because this was the one place a footnote was reduced to its
+    words (emphasis proof on a synthetic page, 2026-10-01).
+    """
+    flow, notes = _page_parts(document)
+    return flow, [footnote_text(block) for block in notes]
+
+
+def page_footnote_blocks(document: LayoutDocument) -> list["LayoutBlock"]:
+    """The footnote blocks ``page_flow`` reports, in the same order.
+
+    Same filter, same order, same count as ``page_flow(document)[1]``, so
+    the two can be walked side by side.
+    """
+    return _page_parts(document)[1]
 
 
 #: Block kinds that carry running prose, and can therefore have a sentence

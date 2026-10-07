@@ -25,12 +25,18 @@ from mdcs.complete_book import (  # noqa: E402
     BODY,
     NUMBER_PRINTED,
     PARAGRAPH,
+    SECTION,
     SPECIAL,
     BookDraft,
     BookPageEntry,
     PageItem,
 )
-from mdcs.layout import BoundingBox, LayoutBlock, LayoutDocument  # noqa: E402
+from mdcs.layout import (  # noqa: E402
+    BoundingBox,
+    EmphasisSpan,
+    LayoutBlock,
+    LayoutDocument,
+)
 
 #: A quotation as the reader carries it: one entry per printed line of the
 #: original, which was set in a narrower measure than any output column.
@@ -353,6 +359,129 @@ class DerivedMetricsTests(unittest.TestCase):
         self.assertGreaterEqual(metrics.body_size, page_facsimile.SIZE_FLOOR)
         self.assertGreater(metrics.pitch, 0.0)
         self.assertEqual(metrics.lines_per_page, 44)
+
+
+#: The synthetic page's date line (emphasis proof, 2026-10-01): a section
+#: heading the reader reported centred and plain, which the planner set bold.
+DATE_LINE = "Judgment delivered on 14 March 1962"
+
+
+def heading_page(alignment: str | None, emphasis: list) -> BookDraft:
+    """One photographed page: a section heading over a body paragraph.
+
+    ``alignment`` is what the reader said about the heading — a prompt-v7
+    reading always says; one made before the field existed carries None.
+    """
+    heading = PageItem(
+        SECTION,
+        DATE_LINE,
+        block_kind="page_header",
+        role="section",
+        alignment=alignment,
+        box=(0.294, 0.174, 0.391, 0.018),
+        emphasis=emphasis,
+    )
+    body = PageItem(
+        PARAGRAPH,
+        " ".join(["word"] * 120),
+        style="first-line-indent:yes",
+        alignment="justify" if alignment else None,
+        box=(BLOCK_LEFT, 0.234, BLOCK_WIDTH, 0.30),
+    )
+    entry = BookPageEntry(
+        page_id="p1",
+        name="sheet-1.jpg",
+        position=1,
+        printed_number=1,
+        display_number="1",
+        number_source=NUMBER_PRINTED,
+        section=BODY,
+        items=[heading, body],
+        has_reading=True,
+    )
+    return BookDraft(title="Penrose", author="", entries=[entry])
+
+
+class HeadingConventionTests(unittest.TestCase):
+    """A heading is bold by the convention of print only when the reader
+    said nothing about it. Under prompt v7 the reader always says: an empty
+    emphasis list means "set plain", and the item's alignment — which v7
+    always carries — is what tells such a reading from an older one."""
+
+    def heading_block(self, alignment: str | None, emphasis: list) -> page_facsimile.PlacedBlock:
+        _, layouts = page_facsimile.plan_book(heading_page(alignment, emphasis), half_em)
+        (layout,) = layouts.values()
+        return next(
+            block for block in layout.blocks if block.kind == page_facsimile.KIND_HEADING
+        )
+
+    def test_a_v7_heading_the_reader_set_plain_stays_plain(self) -> None:
+        block = self.heading_block("center", [])
+        self.assertFalse(block.bold)
+        self.assertFalse(any(run.bold or run.italic for run in block.runs))
+        self.assertEqual(block.align, "center")
+
+    def test_a_heading_read_before_alignment_existed_is_bold_by_convention(self) -> None:
+        block = self.heading_block(None, [])
+        self.assertTrue(block.bold)
+
+    def test_a_v7_heading_the_reader_saw_bold_is_bold_through_its_runs(self) -> None:
+        block = self.heading_block(
+            "center", [EmphasisSpan(text=DATE_LINE, style="bold")]
+        )
+        # The convention is not applied — the runs carry what the reader saw.
+        self.assertFalse(block.bold)
+        self.assertEqual("".join(run.text for run in block.runs), DATE_LINE)
+        self.assertTrue(all(run.bold for run in block.runs))
+
+
+class FootnoteEmphasisTests(unittest.TestCase):
+    """A footnote's italic and bold reach its placed runs, from the spans
+    the draft carries beside the note's text."""
+
+    NOTE = "¹ See Rattray, Ashanti Law and Constitution, p. 214."
+
+    def planned_note(self, entry_changes) -> page_facsimile.PlacedBlock:
+        draft = heading_page("center", [])
+        entry = draft.entries[0]
+        entry_changes(entry)
+        _, layouts = page_facsimile.plan_book(draft, half_em)
+        (layout,) = layouts.values()
+        (note,) = layout.footnotes
+        return note
+
+    def test_a_footnotes_spans_reach_its_runs(self) -> None:
+        def with_note(entry: BookPageEntry) -> None:
+            entry.footnotes = [self.NOTE]
+            entry.footnote_emphasis = [
+                [EmphasisSpan(text="Ashanti Law and Constitution", style="italic")]
+            ]
+
+        note = self.planned_note(with_note)
+        self.assertEqual("".join(run.text for run in note.runs), self.NOTE)
+        self.assertEqual(
+            [run.text for run in note.runs if run.italic],
+            ["Ashanti Law and Constitution"],
+        )
+        self.assertEqual(note.item.emphasis[0].text, "Ashanti Law and Constitution")
+
+    def test_a_footnote_without_spans_is_one_plain_run(self) -> None:
+        # An entry built by hand, or from plain text, has footnotes and no
+        # footnote_emphasis at all: the note is set plain, nothing breaks.
+        def with_note(entry: BookPageEntry) -> None:
+            entry.footnotes = [self.NOTE]
+
+        note = self.planned_note(with_note)
+        self.assertEqual([(run.text, run.bold, run.italic) for run in note.runs], [(self.NOTE, False, False)])
+
+    def test_a_span_the_text_no_longer_holds_is_dropped_not_fatal(self) -> None:
+        def with_note(entry: BookPageEntry) -> None:
+            entry.footnotes = [self.NOTE]
+            entry.footnote_emphasis = [[EmphasisSpan(text="⟦unclear⟧ Rattray", style="bold")]]
+
+        note = self.planned_note(with_note)
+        self.assertEqual("".join(run.text for run in note.runs), self.NOTE)
+        self.assertFalse(any(run.bold for run in note.runs))
 
 
 if __name__ == "__main__":  # pragma: no cover
