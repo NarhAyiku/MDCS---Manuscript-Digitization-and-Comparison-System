@@ -1317,6 +1317,53 @@ class LateArrivalTests(IngestTestCase):
             ],
         )
 
+    def added_keys(self, book_id: str) -> list[str]:
+        return [
+            item["key"]
+            for item in self.database.get_book(book_id)["sources"]
+            if item.get("added")
+        ]
+
+    def test_files_added_past_the_original_selection_are_marked_added(
+        self,
+    ) -> None:
+        """EL-142: pages added to a finished book are placed by folio, so
+        inspection records which files came after the original set."""
+        session = self.a_book()
+        self.store.put(
+            objects.upload_marker_key(session.book_id, "v1", "done"),
+            b'{"expected": 3, "stored": 3, "failed": 0}',
+            age_seconds=900.0,
+        )
+        for slot in range(3):
+            self.upload(session, slot, a_photograph())
+        self.inspect(session.book_id)
+        self.assertEqual(self.added_keys(session.book_id), [])
+        added = [self.upload(session, slot, a_photograph()) for slot in (3, 4)]
+        second = self.inspect(session.book_id)
+        self.assertEqual(second.stubs_written, 2)
+        self.assertEqual(self.added_keys(session.book_id), added)
+        # A third inspection keeps what it knew.
+        self.inspect(session.book_id)
+        self.assertEqual(self.added_keys(session.book_id), added)
+
+    def test_finishing_an_interrupted_upload_adds_nothing(self) -> None:
+        """Files that fill the original selection's own places are not
+        added pages: they already have their places by slot."""
+        session = self.a_book()
+        self.store.put(
+            objects.upload_marker_key(session.book_id, "v1", "active"),
+            b'{"expected": 5, "stored": 3, "failed": 0}',
+            age_seconds=900.0,
+        )
+        for slot in range(3):
+            self.upload(session, slot, a_photograph())
+        self.inspect(session.book_id)
+        for slot in (3, 4):
+            self.upload(session, slot, a_photograph())
+        self.inspect(session.book_id)
+        self.assertEqual(self.added_keys(session.book_id), [])
+
     def test_a_lower_slot_arriving_late_takes_its_place_and_moves_the_rest(
         self,
     ) -> None:

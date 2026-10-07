@@ -267,7 +267,9 @@ class CloudBookStore(ProjectStore):
         rows: Sequence[Mapping[str, Any]],
         root: Path | str | None = None,
         include_unread: bool = True,
+        added_keys: Iterable[str] = (),
     ) -> None:
+        added = {str(key) for key in added_keys}
         self._owned_root = root is None
         resolved = (
             Path(tempfile.mkdtemp(prefix="mdcs-cloud-book-"))
@@ -295,6 +297,12 @@ class CloudBookStore(ProjectStore):
             record = _page_record(
                 row, document, order=order, corrected=correction is not None
             )
+            # A page from a file added to the finished book is placed by
+            # its printed page number when the book is assembled (EL-142).
+            # Set only when true, so every other page keeps exactly the
+            # shape an imported page has.
+            if str(row.get("source_key") or "") in added:
+                record["added_later"] = True
             pages.append(record)
             if document is not None:
                 # The document's own page_id is what the store now knows
@@ -500,7 +508,27 @@ def load_cloud_book(
         rows=rows,
         root=root,
         include_unread=include_unread,
+        added_keys=added_source_keys(book),
     )
+
+
+def added_source_keys(book: Mapping[str, Any]) -> set[str]:
+    """The files that were added to this book after it was first read.
+
+    Inspection marks them in the book's ``sources`` (EL-142); assembly
+    places their pages by printed page number rather than at the end.
+    """
+    sources = book.get("sources") or []
+    if isinstance(sources, str):
+        try:
+            sources = json.loads(sources)
+        except ValueError:
+            return set()
+    return {
+        str(item.get("key"))
+        for item in sources
+        if isinstance(item, Mapping) and item.get("added")
+    }
 
 
 #: The default for the ``cover`` option of the export calls below: the cover

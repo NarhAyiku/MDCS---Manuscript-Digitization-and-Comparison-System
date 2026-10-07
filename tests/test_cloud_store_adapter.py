@@ -238,6 +238,34 @@ class MappingTests(AdapterTestCase):
         self.assertEqual(batch["name"], self.title)
 
 
+class AddedPagesTests(AdapterTestCase):
+    """EL-142: a file added to a finished book is known as one when served."""
+
+    def test_pages_from_added_files_say_so(self) -> None:
+        added = f"books/{self.book_id}/source/b/0004"
+        self.database.set_book_sources(
+            self.book_id,
+            [
+                {"key": f"books/{self.book_id}/source/b/{n:04d}", "size": 1}
+                for n in range(1, 4)
+            ]
+            + [{"key": added, "size": 1, "added": True}],
+        )
+        store = self.open_book()
+        self.assertEqual(
+            [bool(page.get("added_later")) for page in store.pages()],
+            [False, False, False, True],
+        )
+
+    def test_a_book_with_no_record_of_sources_has_no_added_pages(self) -> None:
+        store = self.open_book()
+        self.assertFalse(any(page.get("added_later") for page in store.pages()))
+        self.assertEqual(
+            store_adapter.added_source_keys({"sources": '[{"key": "k", "added": true}]'}),
+            {"k"},
+        )
+
+
 class LayoutServingTests(AdapterTestCase):
     def test_the_reading_is_served_from_memory(self) -> None:
         store = self.open_book()

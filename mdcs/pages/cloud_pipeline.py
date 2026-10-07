@@ -365,9 +365,10 @@ def _render_upload_step(
             payload,
             headline="Add the pages that are still missing",
             subline=(
-                "They are added after the pages this book already has, in "
-                "the order their file names run. Nothing already read is "
-                "read again."
+                "Each page goes into the book where its printed page "
+                "number says — page 373 between 372 and 405. A page with "
+                "no page number in view goes at the end. Nothing already "
+                "read is read again."
             ),
         )
         st.caption(
@@ -996,8 +997,10 @@ def render(store=None) -> None:
             "Add more pages to this book",
             key=f"cloud_add_more_{book['id']}",
             help=(
-                "For a book photographed in more than one sitting, or one "
-                "whose upload was interrupted."
+                "For pages that were never photographed, a book "
+                "photographed in more than one sitting, or one whose "
+                "upload was interrupted. The new pages go in by their "
+                "printed page numbers."
             ),
         ):
             # Fold in anything already stored but unplanned *first*. Page

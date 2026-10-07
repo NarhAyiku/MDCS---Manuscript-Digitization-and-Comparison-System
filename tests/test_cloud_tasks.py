@@ -336,3 +336,205 @@ class FanOutTests(TaskTestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+def a_page_reading(
+    page_id: str,
+    *,
+    markers: int = 0,
+    notes: tuple[str, ...] = (),
+    words: str = "Nkyerɛkyerɛmu a ɛdi kan",
+    usage: dict | None = None,
+) -> SimpleNamespace:
+    """A reading with ⟦unclear⟧ markers and numbered notes, as the service
+    returns them."""
+    blocks = [
+        LayoutBlock(id="b1", kind="body_paragraph", order=0, text=words)
+    ]
+    for index in range(markers):
+        blocks.append(
+            LayoutBlock(
+                id=f"u{index}",
+                kind="body_paragraph",
+                order=len(blocks),
+                text="nsɛm ⟦unclear⟧ bi",
+                needs_review=True,
+            )
+        )
+    for label in notes:
+        blocks.append(
+            LayoutBlock(
+                id=f"n{len(blocks)}",
+                kind="footnote",
+                order=len(blocks),
+                label=label,
+                text="Note text",
+            )
+        )
+    document = LayoutDocument(
+        page_id=page_id,
+        source_sha256="0" * 64,
+        extraction_id="extraction-1",
+        provider="openai",
+        model="gpt-5.6-terra",
+        created_at="2026-08-30T00:00:00+00:00",
+        blocks=blocks,
+    )
+    return SimpleNamespace(
+        document=document,
+        model_requested="gpt-5.6-terra",
+        reasoning_effort="high",
+        image_detail="original",
+        usage=usage or {"input_tokens": 100, "output_tokens": 50},
+    )
+
+
+class SecondLookTests(TaskTestCase):
+    """EL-139 / EL-140: a second look only where the first left work."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        # The crop check ships switched off (EL-139: it can only annotate,
+        # never replace a span), so these tests switch it on to keep its
+        # code honest for the day it is paired with a span re-read.
+        switch = patch.object(tasks, "SECOND_LOOK_UNCLEAR", True)
+        switch.start()
+        self.addCleanup(switch.stop)
+
+    def page_id(self) -> str:
+        return f"{self.book_id}-p00001"
+
+    def crop_check(self, outcome):
+        checks: list[dict] = []
+
+        def check(image_path, document, **keywords):
+            checks.append(keywords)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return SimpleNamespace(
+                document=outcome,
+                usage={"input_tokens": 20, "output_tokens": 10},
+            )
+
+        return checks, patch.object(tasks, "verify_document_crops_vlm", check)
+
+    def test_a_clear_page_is_read_once_and_never_checked(self) -> None:
+        checks, crop = self.crop_check(RuntimeError("must not be called"))
+        with self.reader(a_page_reading(self.page_id())), crop:
+            summary = tasks.process_page(self.job())
+        self.assertTrue(summary["ok"])
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(checks, [])
+        self.assertEqual(summary["second_looks"], [])
+
+    def test_unreadable_places_get_one_crop_check_and_its_better_reading(
+        self,
+    ) -> None:
+        first = a_page_reading(self.page_id(), markers=3)
+        # The close-up made out two of the three places; nothing was lost.
+        better = first.document.model_copy(
+            update={
+                "blocks": [
+                    block.model_copy(update={"text": "nsɛm kɛse bi"})
+                    if block.id in {"u0", "u1"}
+                    else block
+                    for block in first.document.blocks
+                ]
+            }
+        )
+        checks, crop = self.crop_check(better)
+        with self.reader(first), crop:
+            summary = tasks.process_page(self.job())
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(checks), 1)
+        self.assertEqual(checks[0]["model"], "gpt-5.6-terra")
+        self.assertEqual(checks[0]["reasoning_effort"], "high")
+        self.assertEqual(checks[0]["image_detail"], "original")
+        page = self.database.get_page(self.book_id, 1)
+        self.assertEqual(page["text"].count("⟦unclear⟧"), 1)
+        (look,) = summary["second_looks"]
+        self.assertEqual(look["kind"], "unclear_crop_check")
+        self.assertTrue(look["used"])
+        self.assertEqual(look["usage"]["input_tokens"], 20)
+
+    def test_a_worse_crop_check_leaves_the_first_reading(self) -> None:
+        # Fewer markers but fewer words is not a better reading.
+        worse = a_page_reading(self.page_id(), markers=1, words="kan").document
+        checks, crop = self.crop_check(worse)
+        with self.reader(a_page_reading(self.page_id(), markers=2)), crop:
+            summary = tasks.process_page(self.job())
+        page = self.database.get_page(self.book_id, 1)
+        self.assertEqual(page["text"].count("⟦unclear⟧"), 2)
+        self.assertIn("Nkyerɛkyerɛmu", page["text"])
+        self.assertFalse(summary["second_looks"][0]["used"])
+
+    def test_a_failed_crop_check_never_fails_the_page(self) -> None:
+        checks, crop = self.crop_check(VLMRequestError("service busy"))
+        with self.reader(a_page_reading(self.page_id(), markers=2)), crop:
+            summary = tasks.process_page(self.job())
+        self.assertTrue(summary["ok"])
+        page = self.database.get_page(self.book_id, 1)
+        self.assertEqual(page["status"], "done")
+        self.assertEqual(page["text"].count("⟦unclear⟧"), 2)
+        self.assertTrue(
+            any("second look" in w for w in page["document"]["warnings"])
+        )
+        self.assertIn("service busy", summary["second_looks"][0]["error"])
+
+    def test_skipped_note_numbers_are_read_again_larger(self) -> None:
+        first = a_page_reading(
+            self.page_id(),
+            notes=("64", "65", "66", "67", "⁷²", "73"),
+        )
+        fuller = a_page_reading(
+            self.page_id(),
+            notes=("64", "65", "66", "67", "68", "69", "70", "71", "72", "73"),
+            usage={"input_tokens": 200, "output_tokens": 90},
+        )
+        with self.reader(first, fuller):
+            summary = tasks.process_page(self.job())
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.calls[0][1]["max_long_edge"], 2000)
+        self.assertEqual(self.calls[1][1]["max_long_edge"], 3000)
+        page = self.database.get_page(self.book_id, 1)
+        labels = [
+            block["label"]
+            for block in page["document"]["blocks"]
+            if block["kind"] == "footnote"
+        ]
+        self.assertIn("70", labels)
+        (look,) = summary["second_looks"]
+        self.assertEqual(look["kind"], "notes_reread")
+        self.assertTrue(look["used"])
+        self.assertEqual(look["usage"]["input_tokens"], 200)
+
+    def test_a_no_fuller_reread_leaves_the_first_reading(self) -> None:
+        first = a_page_reading(
+            self.page_id(), notes=("41", "42", "43", "44", "48", "49")
+        )
+        with self.reader(first, first):
+            summary = tasks.process_page(self.job())
+        self.assertEqual(len(self.calls), 2)
+        self.assertFalse(summary["second_looks"][0]["used"])
+
+    def test_notes_in_an_unbroken_run_are_not_read_again(self) -> None:
+        first = a_page_reading(
+            self.page_id(),
+            notes=("72", "73", "74", "75", "75a", "76", "77"),
+        )
+        with self.reader(first):
+            summary = tasks.process_page(self.job())
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(summary["second_looks"], [])
+
+    def test_each_second_look_can_be_switched_off(self) -> None:
+        first = a_page_reading(
+            self.page_id(), markers=1, notes=("1", "2", "3", "4", "9")
+        )
+        checks, crop = self.crop_check(RuntimeError("must not be called"))
+        with self.reader(first), crop, patch.object(
+            tasks, "SECOND_LOOK_UNCLEAR", False
+        ), patch.object(tasks, "NOTES_REREAD", False):
+            summary = tasks.process_page(self.job())
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(summary["second_looks"], [])
