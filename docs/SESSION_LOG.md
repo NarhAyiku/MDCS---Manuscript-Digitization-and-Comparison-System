@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-059 — 2026-10-07 20:39 GMT — Claude — checkpoint
+
+- **Repository:** `docs/deploy-2026-10-07` at `5a90538` ("Merge pull request #2 from NarhAyiku/feature/public-site"), working tree clean
+- **Done:** Session resumed 2026-10-07 after a break (S-058 was machine-written: it was the uncommitted footnote/heading emphasis fix, now a10f3e5). Owner: 'help me deploy', then chose 'you merge them' as an explicit exception to owner-merges. Italics fix tested (1216 passed), recorded as EL-130, committed a10f3e5 onto feature/faithful-book. Merged PR #1; deleting its branch auto-closed the stacked PR #3, so the same branch was reopened as PR #4 against main and merged; then merged PR #2. Ran MDCS_MODAL_APP=mdcs modal deploy mdcs/cloud/modal_app.py from clean main 5a90538.
+- **Verified:** main 5a90538: pytest 1237 passed, 135 subtests, 0 failed; vlm.py prompt mdcs-layout-v7-emphasis-alignment. Modal: App deployed in 9.6s (process_page, inspect_book, read_book, sweep). Render mdcs: live at 5a90538 (2026-10-07 20:36 UTC); https://mdcs.onrender.com and /_stcore/health answer 200; mdcs-site service exists.
+- **Open / next:** Not yet proven live: a new book read under v7 carrying italics in its PDF (owner's next upload is the test). The proofread of the existing book a1159938 never finished (agent cut off); restart on owner's word. Lesson: never --delete-branch on the base of a stacked PR; GitHub closes the dependent PR instead of retargeting. Pending: cover-shot-last decision, colour/B&W cover radio, index letters in generated Contents, plans 3a/3c, CI workflow.
+- **Records updated:** SESSION_LOG (this entry, branch docs/deploy-2026-10-07, not pushed); ERROR_LEARNING EL-130 shipped in a10f3e5.
+
 ## S-058 — 2026-10-01 18:48 GMT — Claude — session-end
 
 - **Repository:** `fix/emphasis-reaches-every-line` at `99a3a2b` ("Record the first user-acceptance test, and give the repository an engineering memory"), working tree 10 modified
