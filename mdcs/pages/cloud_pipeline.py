@@ -58,6 +58,11 @@ _REVIEW = "cloud_review_{}"
 #: and looked at the pages it names. A checkbox key, so Streamlit keeps it;
 #: forgotten with the prepared files whenever the book changes underneath it.
 _SIGNED_OFF = "cloud_sign_off_{}"
+#: The two download buttons. Word is named for what it is for, because the
+#: book's author revises the next edition in it and a PDF cannot be edited;
+#: the PDF is named as the copy to read or print (owner review, 2026-10-07).
+WORD_DOWNLOAD_LABEL = "Download for editing (Word)"
+PDF_DOWNLOAD_LABEL = "Download to read or print (PDF)"
 #: The last answer "Check what reached storage" gave, per book. Kept across
 #: the rerun the button causes, and dropped once it has been acted on.
 _CHECKED = "cloud_upload_checked_{}"
@@ -736,8 +741,8 @@ def _render_download(book: dict) -> None:
         "MDCS sets this as a bound book: trade-book pages, readable serif "
         "type, binding margins, chapter openings, running heads, folios, "
         "contents, and footnotes. Covers and publication pages keep their "
-        "proper place. Word is editable; PDF is ready to read, share, or "
-        "print."
+        "proper place. The Word file is the one to edit; the PDF is ready "
+        "to read, share, or print."
     )
     if progress.failed:
         st.caption(
@@ -830,48 +835,59 @@ def _render_download(book: dict) -> None:
             "over until the notes have been read."
         )
 
+    # Word is the edition the owner works in. The book's author revises it
+    # for the next edition, and a PDF cannot be edited without retyping it,
+    # so the Word file comes first and is the primary button; the PDF is a
+    # fixed copy for reading and printing. Both stay behind the same tick
+    # and carry the same -draft rule (EL-123).
+    st.caption(
+        "Revise the book in the Word file. The PDF is a fixed copy for "
+        "reading, sharing and printing, and cannot be edited."
+    )
+
     # One edition failing must not take the other down with it. They are
     # built by different machinery — Word names a font and PDF has to embed
     # one — so a server missing a Unicode font can produce a perfect Word
-    # book and no PDF, and used to hand over neither (EL-098).
-    word_column, pdf_column = st.columns(2)
-    with word_column:
-        if prepared.get("docx"):
-            st.download_button(
-                "Download as Word (.docx)",
-                data=prepared["docx"],
-                file_name=_name("docx"),
-                mime=(
-                    "application/vnd.openxmlformats-officedocument"
-                    ".wordprocessingml.document"
-                ),
-                key=f"cloud_download_docx_{book['id']}",
-                width="stretch",
-                disabled=not signed_off,
-                help=help_text,
-            )
-        else:
-            st.error(
-                "The Word edition could not be built: "
-                f"{prepared.get('docx_error') or 'no reason was recorded.'}"
-            )
-    with pdf_column:
-        if prepared.get("pdf"):
-            st.download_button(
-                "Download as PDF",
-                data=prepared["pdf"],
-                file_name=_name("pdf"),
-                mime="application/pdf",
-                key=f"cloud_download_pdf_{book['id']}",
-                width="stretch",
-                disabled=not signed_off,
-                help=help_text,
-            )
-        else:
-            st.error(
-                "The PDF edition could not be built: "
-                f"{prepared.get('pdf_error') or 'no reason was recorded.'}"
-            )
+    # book and no PDF, and used to hand over neither (EL-098). They are
+    # stacked rather than set side by side, so the order says which is
+    # which on a narrow screen too.
+    if prepared.get("docx"):
+        st.download_button(
+            WORD_DOWNLOAD_LABEL,
+            data=prepared["docx"],
+            file_name=_name("docx"),
+            mime=(
+                "application/vnd.openxmlformats-officedocument"
+                ".wordprocessingml.document"
+            ),
+            key=f"cloud_download_docx_{book['id']}",
+            type="primary",
+            width="stretch",
+            disabled=not signed_off,
+            help=help_text,
+        )
+    else:
+        st.error(
+            "The Word edition could not be built: "
+            f"{prepared.get('docx_error') or 'no reason was recorded.'}"
+        )
+    if prepared.get("pdf"):
+        st.download_button(
+            PDF_DOWNLOAD_LABEL,
+            data=prepared["pdf"],
+            file_name=_name("pdf"),
+            mime="application/pdf",
+            key=f"cloud_download_pdf_{book['id']}",
+            type="secondary",
+            width="stretch",
+            disabled=not signed_off,
+            help=help_text,
+        )
+    else:
+        st.error(
+            "The PDF edition could not be built: "
+            f"{prepared.get('pdf_error') or 'no reason was recorded.'}"
+        )
 
 
 def render(store=None) -> None:

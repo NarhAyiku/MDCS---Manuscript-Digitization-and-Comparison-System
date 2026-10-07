@@ -9,10 +9,12 @@ from pathlib import Path
 from mdcs.complete_book import (
     BODY,
     BOOK_BATCH_KIND,
+    CHAPTER,
     FRONT_MATTER,
     KIND_BLANK,
     KIND_COPYRIGHT,
     KIND_FRONT_COVER,
+    KIND_PAGE,
     NUMBER_ESTIMATED,
     NUMBER_NONE,
     NUMBER_OVERRIDE,
@@ -1783,6 +1785,885 @@ class SourcebookIntegrityTests(_BookProjectMixin):
         self.assertEqual(preface.number_source, NUMBER_PRINTED)
         self.assertEqual(preface.section, FRONT_MATTER)
         self.assertNotIn("v", [item.text for item in preface.items])
+
+
+# --------------------------------------------------------------------------
+# The book owner's review of the sourcebook, Parts I and II (2026-10-07).
+# Every fixture below copies the block structure of a real sheet of cloud
+# books a1159938 (Part I) and 2782009f (Part II), with the text shortened.
+
+_RECURRING_HEAD = "A Sourcebook of the Constitutional Law of Ghana"
+
+_TITLE_PAGE_TEXT = (
+    "GYANDOH & GRIFFITHS’\nSOURCEBOOK OF THE\nCONSTITUTIONAL LAW OF GHANA"
+)
+_COPYRIGHT = (
+    "Copyright © S. O. Gyandoh Jr. and John Griffiths 1972 & 2010. All "
+    "rights reserved. No part of this book may be reproduced or "
+    "transmitted in any form or by any means without the permission of "
+    "the publishers. Published by Black Mask Limited, Cantonments, Accra."
+)
+_CHRONOLOGICAL_LINES = (
+    "State v Otchere and Others ....................... 739\n"
+    "Minister of Local Government v Nii Akrashi II and Others ...... 817\n"
+    "Aidoo v Commissioner of Police (No.2) ....................... 841\n"
+    "Aidoo v Commissioner of Police (No.3) ....................... 850\n"
+    "Akowuah v Commissioner of Police ....................... 857"
+)
+_CHRONOLOGICAL_MORE = (
+    "Awoonor-Williams v. Gbedemah ....................... 1184\n"
+    "Cosser v. Avadetsi ....................... 1220\n"
+    "Captan v. Minister for Home Affairs ....................... 1223\n"
+    "Osman v. Darko ....................... 1244\n"
+    "Osman v. Tedam ....................... 1246"
+)
+_CASE_OPENING = (
+    "Five persons were charged with the offence of conspiracy to commit "
+    "treason, contrary to section 330 of the Criminal Code, and the trial "
+    "proceeded before the Special Criminal Division of the High Court."
+)
+_CASE_TEXT = (
+    "guilty. The prosecution suggested that his plea of guilty was made "
+    "in order to secure a lighter sentence, and the court considered the "
+    "evidence of every witness with care before it reached a conclusion."
+)
+
+
+def _list(identifier: str, order: int, text: str, label: str | None = None) -> LayoutBlock:
+    return LayoutBlock(
+        id=identifier,
+        kind="special_passage",
+        order=order,
+        role="list",
+        label=label,
+        text=text,
+    )
+
+
+class OwnerReviewMixin(_BookProjectMixin):
+    """Pages shaped like the sourcebook's, for the 2026-10-07 review."""
+
+    def _sheet(self, name: str, blocks: list[LayoutBlock]) -> dict:
+        page = self._add_page(name, len(self.store.pages()) + 1)
+        self._save_reading(page, blocks)
+        return page
+
+    def _title_page(self, name: str) -> dict:
+        # Part II sheets 1 and 2: three title blocks, then the edition.
+        return self._sheet(
+            name,
+            [
+                _header("t1", 0, _TITLE_PAGE_TEXT, "title"),
+                _header("t2", 1, "Second Edition", "title"),
+                _header("t3", 2, "Volume Two (Part II)", "title"),
+                _paragraph(
+                    "t4",
+                    3,
+                    "Edited by Kofi Kumado and S. O. Gyandoh Jr. This book "
+                    "may be cited as 2 G & G 2 (2d). Black Mask Ltd, 2010",
+                ),
+            ],
+        )
+
+    def _copyright_page(self, name: str) -> dict:
+        return self._sheet(name, [_paragraph("c1", 0, _COPYRIGHT)])
+
+    def _chronological_index(self, name: str, *, unclear: bool = False) -> dict:
+        # Part II sheet 5: the heading, "Page" as a section, one list.
+        lines = _CHRONOLOGICAL_LINES
+        if unclear:
+            lines = lines.replace("Otchere", "⟦unclear⟧")
+        return self._sheet(
+            name,
+            [
+                _header("r", 0, "v", "running_header"),
+                _header("h", 1, "Chronological Index of Cases Reported", "title"),
+                _header("pg", 2, "Page", "section"),
+                _list("l", 3, lines),
+                _roman_page_number("n", 4, "v"),
+            ],
+        )
+
+    def _index_continuation(self, name: str, folio: str) -> dict:
+        # Part II sheet 7: no heading, the book's head, dot leaders whose
+        # numbers run forward — the shape of a contents page.
+        return self._sheet(
+            name,
+            [
+                _header("r", 0, _RECURRING_HEAD, "running_header"),
+                _list("l", 1, _CHRONOLOGICAL_MORE),
+                _roman_page_number("n", 2, folio),
+            ],
+        )
+
+    def _case_opening(
+        self, name: str, title: str, *, folio: int | None, text: str = _CASE_OPENING
+    ) -> dict:
+        # Part II sheet 17: title, court, date and bench as headings, and
+        # no folio — a case's first page prints none.
+        blocks = [
+            _header("h1", 0, title, "title"),
+            _header("h2", 1, "HIGH COURT (SPECIAL CRIMINAL DIVISION), ACCRA", "section"),
+            _header("h3", 2, "9th December, 1963", "section"),
+            _header("h4", 3, "KORSAH C.J., VAN LARE AND AKUFO-ADOO JJ.S.C.", "section"),
+            _paragraph("p1", 4, text),
+            _paragraph("p2", 5, "The evidence against the first accused was that he pleaded"),
+        ]
+        if folio is not None:
+            blocks.append(_page_number("n", 6, folio))
+        return self._sheet(name, blocks)
+
+    def _case_page(self, name: str, folio: int, head: str = _RECURRING_HEAD) -> dict:
+        return self._sheet(
+            name,
+            [
+                _header("r", 0, head, "running_header"),
+                _paragraph("p", 1, _CASE_TEXT),
+                _page_number("n", 2, folio),
+            ],
+        )
+
+
+class RepeatedPhotographTests(OwnerReviewMixin):
+    """EL-131: Part II's sheets 1–22 were eleven pairs of one page shot twice."""
+
+    def _part_two_front(self) -> list[dict]:
+        return [
+            self._title_page("0000-upload"),
+            self._title_page("0001-upload"),
+            self._copyright_page("0002-upload"),
+            self._copyright_page("0003-upload"),
+            self._chronological_index("0004-upload", unclear=True),
+            self._chronological_index("0005-upload"),
+            self._index_continuation("0006-upload", "vi"),
+            self._case_opening("0016-upload", "STATE v. OTCHERE and Others", folio=None),
+            self._case_opening("0017-upload", "STATE v. OTCHERE and Others", folio=None),
+            self._case_page("0018-upload", 740),
+            self._case_page("0019-upload", 741),
+        ]
+
+    def test_each_repeat_is_left_out_and_named_once(self) -> None:
+        self._part_two_front()
+        draft = build_book_draft(self.store)
+        left_out = [entry.name for entry in draft.entries if entry.excluded]
+        self.assertEqual(
+            left_out, ["0001-upload", "0003-upload", "0004-upload", "0017-upload"]
+        )
+        repeats = [note for note in draft.notices if "photographed twice" in note]
+        self.assertEqual(len(repeats), 1)
+        self.assertIn("4 sheets were photographed twice", repeats[0])
+        self.assertIn("0001-upload repeats 0000-upload", repeats[0])
+        # The clearer reading is kept even when it is the second shot.
+        self.assertIn("0004-upload repeats 0005-upload", repeats[0])
+        self.assertIn("Ordinary page", repeats[0])
+
+    def test_the_folios_run_as_the_book_prints_them(self) -> None:
+        self._part_two_front()
+        draft = build_book_draft(self.store)
+        labels = [entry.printed_label for entry in draft.included_entries]
+        # Title, copyright, v, vi, then the first case's unnumbered
+        # opening page is 739 — the body's, not the front matter's "vii".
+        self.assertEqual(labels, ["", "", "v", "vi", "739", "740", "741"])
+        opening = draft.included_entries[4]
+        self.assertEqual(opening.number_source, NUMBER_ESTIMATED)
+        self.assertEqual(opening.section, BODY)
+        self.assertFalse(
+            [note for note in draft.notices if "do not always increase" in note]
+        )
+
+    def test_a_reviewer_can_put_a_repeat_back(self) -> None:
+        pages = self._part_two_front()
+        settings = load_book_settings(self.store, self.batch["id"])
+        settings["kinds"] = {pages[3]["id"]: KIND_PAGE}
+        save_book_settings(self.store, self.batch["id"], settings)
+        draft = build_book_draft(self.store)
+        by_id = {entry.page_id: entry for entry in draft.entries}
+        self.assertFalse(by_id[pages[3]["id"]].excluded)
+        # The other of the pair goes instead, so the page is still once.
+        self.assertTrue(by_id[pages[2]["id"]].excluded)
+
+    def test_neighbours_with_different_folios_are_not_repeats(self) -> None:
+        self._case_page("0100-upload", 740)
+        self._case_page("0101-upload", 741)
+        draft = build_book_draft(self.store)
+        self.assertFalse([entry for entry in draft.entries if entry.excluded])
+        self.assertFalse(
+            [note for note in draft.notices if "photographed twice" in note]
+        )
+
+    def test_part_one_first_cases_open_on_pages_one_and_two(self) -> None:
+        # Part I: index pages vii–x, a blank xii, then ABADIE (1) and
+        # QUACOE BUAFOO (2) on unnumbered sheets before printed 3.
+        self._title_page("0001-upload")
+        self._copyright_page("0002-upload")
+        self._sheet(
+            "0003-upload",
+            [
+                _header("h", 0, "Alphabetical Index of Cases Reported", "title"),
+                _list("l", 1, "Abadie v Quasie Oyam ......... 1", "A"),
+                _roman_page_number("n", 2, "vii"),
+            ],
+        )
+        self._sheet(
+            "0007-upload",
+            [
+                _header("r", 0, _RECURRING_HEAD, "running_header"),
+                _roman_page_number("n", 1, "xii"),
+            ],
+        )
+        self._case_opening("0008-upload", "ABADIE v QUASIE OYAM", folio=None)
+        self._case_opening(
+            "0009-upload",
+            "QUACOE BUAFOO OF AMANTIN v ENIMIL",
+            folio=None,
+            text=(
+                "Action for the recovery of the stool of Amantin, which the "
+                "plaintiff claims as the rightful successor of his uncle, "
+                "against the defendant, who holds the stool and its property."
+            ),
+        )
+        self._case_page("0010-upload", 3)
+        draft = build_book_draft(self.store)
+        labels = [entry.folio_label for entry in draft.entries]
+        self.assertEqual(labels, ["", "", "vii", "xii", "1?", "2?", "3"])
+
+
+_VOCABULARY = (
+    "applicant respondent tribunal detention minister council ordinance "
+    "governor habeas corpus warrant liberty statute parliament assembly "
+    "judgment appeal evidence witness counsel petition remedy prerogative "
+    "certiorari mandamus prohibition jurisdiction authority executive "
+    "legislature constitution republic citizen custody prison detainee "
+    "affidavit hearing adjournment registrar commissioner inspector police "
+    "officer district region chief stool elders customary tradition "
+    "succession lineage family property land tenure grant lease covenant "
+    "contract damages injunction declaration costs order decree motion "
+    "summons notice service process proceedings trial accused prosecution "
+    "defence verdict sentence conviction acquittal offence charge count "
+    "particulars statement confession inducement promise threat voluntary "
+    "admissible inadmissible precedent authority binding persuasive "
+    "obiter ratio principle doctrine maxim equity fairness natural justice "
+    "bias prejudice interest disqualification audi alteram partem hearing"
+).split()
+
+
+def _page_words(number: int) -> str:
+    """Twenty-odd words that differ from any other page's."""
+    start = (number * 23) % (len(_VOCABULARY) - 24)
+    return " ".join(_VOCABULARY[start : start + 24]) + "."
+
+
+class DistantRepeatTests(OwnerReviewMixin):
+    """EL-131: Part I's sheets 413–444 repeat 381–412; 373–404 never shot."""
+
+    def _part_one_stretch(self) -> None:
+        def page(name: str, number: int | None, folio: int | None = None) -> None:
+            blocks = [
+                _header("r", 0, _RECURRING_HEAD, "running_header"),
+                _paragraph("p", 1, f"{_page_words(number)} Then the court"),
+            ]
+            if folio is not None:
+                blocks.append(_page_number("n", 2, folio))
+            self._sheet(name, blocks)
+
+        page("0378-upload", 371, 371)
+        page("0379-upload", 372, 372)
+        for _ in range(2):  # the stretch, shot twice
+            page("a405", 405, 405)
+            page("a406", 406, 406)
+            # Part I sheet 400: THOMPSON v. ATTORNEY-GENERAL as its head,
+            # no folio.
+            self._sheet(
+                "a407",
+                [
+                    _header("r", 0, "THOMPSON v. ATTORNEY-GENERAL", "running_header"),
+                    _header("s", 1, "In the Court of Appeal, 3 April 1959", "section"),
+                    _paragraph("p", 2, _page_words(407)),
+                ],
+            )
+            page("a408", 408, 408)
+            page("a409", 409, 409)
+        page("0444-upload", 437, 437)
+        page("0445-upload", 438, 438)
+
+    def test_the_second_shot_of_the_stretch_is_left_out(self) -> None:
+        self._part_one_stretch()
+        draft = build_book_draft(self.store)
+        left_out = [entry.position for entry in draft.entries if entry.excluded]
+        self.assertEqual(left_out, [8, 9, 10, 11, 12])
+        notice = next(
+            note for note in draft.notices if "photographed earlier" in note
+        )
+        self.assertIn(
+            "sheets 8–12 repeat sheets 3–7 (printed pages 405–409)", notice
+        )
+        self.assertFalse(
+            [note for note in draft.notices if "photographed twice" in note]
+        )
+        # What is missing is said plainly, and not explained away as a
+        # misread folio because a sentence reads on across the gap.
+        self.assertTrue(
+            any(
+                "printed pages 373–404 were not photographed" in note
+                for note in draft.notices
+            ),
+            draft.notices,
+        )
+        self.assertFalse([note for note in draft.notices if "misread" in note])
+        self.assertEqual(
+            [entry.title for entry in draft.toc], ["THOMPSON v. ATTORNEY-GENERAL"]
+        )
+        self.assertEqual(
+            [entry.printed_label for entry in draft.included_entries],
+            ["371", "372", "405", "406", "407", "408", "409", "437", "438"],
+        )
+
+
+class ContentsPlacementTests(OwnerReviewMixin):
+    """The generated contents follows the title leaf, recto and verso."""
+
+    def test_contents_comes_after_the_copyright_page_and_before_the_index(
+        self,
+    ) -> None:
+        title = self._title_page("0000-upload")
+        copyright_page = self._copyright_page("0002-upload")
+        index = self._sheet(
+            "0004-upload",
+            [
+                _header("h", 0, "Table of Statutes", "title"),
+                _list("l", 1, "Courts Ordinance, c. 4 ........ 333"),
+                _roman_page_number("n", 2, "v"),
+            ],
+        )
+        self._sheet(
+            "0006-upload",
+            [
+                _header("h", 0, "The Courts", "chapter"),
+                _paragraph("p", 1, _CASE_TEXT),
+                _page_number("n", 2, 1),
+            ],
+        )
+        draft = build_book_draft(self.store)
+        order = [
+            page.kind if page.entry is None else page.entry.page_id
+            for page in build_render_plan(draft)
+        ]
+        self.assertEqual(
+            order[:4],
+            [title["id"], copyright_page["id"], RENDER_GENERATED_TOC, index["id"]],
+        )
+
+
+class CaseTitleRecoveryTests(OwnerReviewMixin):
+    """EL-132: "OSMAN v. TEDAM" was read as the running head of its page."""
+
+    def _osman(self) -> list[dict]:
+        # The book's head stands on most pages, the case's on a few.
+        for number in range(1230, 1244):
+            self._case_page(f"{number}.png", number)
+        return [
+            self._case_page("0524-upload", 1244),
+            self._case_page("0525-upload", 1245, head="Osman v. Darko"),
+            # Part II sheet 527: the title as a running head, the court
+            # line under it as a section, no folio.
+            self._sheet(
+                "0526-upload",
+                [
+                    _header("r", 0, "OSMAN v. TEDAM", "running_header"),
+                    _header(
+                        "s",
+                        1,
+                        "(In the Court of Appeal sitting as the Supreme Court, "
+                        "25 February 1970, Apaloo, Lassey, Sowah JJ.A.)",
+                        "section",
+                    ),
+                    _paragraph("p", 2, _CASE_OPENING),
+                ],
+            ),
+            # Sheet 528: the same name in Title Case is the real head.
+            self._case_page("0527-upload", 1247, head="Osman v. Tedam"),
+            self._case_page("0528-upload", 1248),
+            self._case_page("0529-upload", 1249, head="Osman v. Tedam"),
+        ]
+
+    def test_the_title_returns_to_the_top_of_its_page(self) -> None:
+        self._osman()
+        draft = build_book_draft(self.store)
+        tedam = draft.entries[16]
+        self.assertEqual(tedam.items[0].kind, CHAPTER)
+        self.assertEqual(tedam.items[0].text, "OSMAN v. TEDAM")
+        # Printed once: as the title, not again as the page's head.
+        self.assertIsNone(tedam.running_header)
+        self.assertEqual(tedam.display_number, "1246")
+        # The Title Case heads of the next pages stay running heads.
+        for entry in draft.entries[17:]:
+            self.assertNotEqual(entry.items[0].kind, CHAPTER)
+            self.assertIsNotNone(entry.running_header)
+        self.assertEqual(
+            [(entry.title, entry.display_number) for entry in draft.toc],
+            [("OSMAN v. TEDAM", "1246")],
+        )
+        self.assertTrue(
+            any("read as the page's running head" in note for note in draft.notices)
+        )
+
+    def test_a_novels_capitalised_recto_head_stays_a_head(self) -> None:
+        body = _CASE_TEXT
+        self._sheet(
+            "a.png",
+            [
+                _header("h", 0, "The First Journey", "chapter"),
+                _paragraph("p", 1, body),
+                _page_number("n", 2, 1),
+            ],
+        )
+        for number in range(2, 8):
+            head = "AKAN MMEBUSƐM" if number % 2 == 0 else "THE FIRST JOURNEY"
+            self._sheet(
+                f"{number}.png",
+                [
+                    _header("r", 0, head, "running_header"),
+                    _paragraph("p", 1, body),
+                    _page_number("n", 2, number),
+                ],
+            )
+        draft = build_book_draft(self.store)
+        self.assertEqual(
+            [entry.title for entry in draft.toc], ["The First Journey"]
+        )
+        self.assertTrue(
+            all(entry.items[0].kind == PARAGRAPH for entry in draft.entries[1:])
+        )
+
+
+class IndexContinuationTests(OwnerReviewMixin):
+    """EL-133: an index's unheaded pages are never contents pages."""
+
+    def test_the_chronological_index_is_kept_whole(self) -> None:
+        self._title_page("0000-upload")
+        self._chronological_index("0004-upload")
+        more = self._index_continuation("0006-upload", "vi")
+        # Part II sheet 10: the index's name as the running head only.
+        self._sheet(
+            "0009-upload",
+            [
+                _header("r", 0, "Chronological Index of Cases Reported", "running_header"),
+                _list("l", 1, "Republic v. Special Tribunal; Ex parte Forson ...... 1628"),
+                _roman_page_number("n", 2, "vii"),
+            ],
+        )
+        self._case_opening("0016-upload", "STATE v. OTCHERE and Others", folio=None)
+        self._case_page("0018-upload", 740)
+        draft = build_book_draft(self.store)
+        index_pages = draft.entries[1:4]
+        self.assertTrue(all(entry.is_index_page for entry in index_pages))
+        self.assertFalse(any(entry.is_toc_page for entry in draft.entries))
+        printed = [
+            page.entry.page_id
+            for page in build_render_plan(draft)
+            if page.kind == RENDER_PAGE
+        ]
+        self.assertIn(more["id"], printed)
+        self.assertFalse(draft.entries[4].is_index_page)
+
+    def test_a_page_headed_contents_after_an_index_is_still_contents(self) -> None:
+        self._chronological_index("0004-upload")
+        self._sheet(
+            "0005-upload",
+            [
+                _header("h", 0, "Contents", "section"),
+                _list("l", 1, "Part One ....... 1\nPart Two ....... 40"),
+                _roman_page_number("n", 2, "vi"),
+            ],
+        )
+        self._case_page("0006-upload", 1)
+        draft = build_book_draft(self.store)
+        self.assertTrue(draft.entries[1].is_toc_page)
+        self.assertFalse(draft.entries[1].is_index_page)
+
+
+class CaseContentsTests(OwnerReviewMixin):
+    """EL-134: the generated contents of a book of cases lists the cases."""
+
+    def _cases(self) -> None:
+        self._title_page("0000-upload")
+        self._chronological_index("0004-upload")
+        self._case_opening("0016-upload", "STATE v. OTCHERE and Others", folio=None)
+        self._case_page("0018-upload", 740)
+        # Part II sheet 96: END NOTES set under the last page of a case.
+        self._sheet(
+            "0095-upload",
+            [
+                _header("r", 0, _RECURRING_HEAD, "running_header"),
+                _paragraph("p", 1, _CASE_TEXT),
+                _header("e", 2, "END NOTES", "section"),
+                LayoutBlock(id="f", kind="footnote", order=3, label="1", text="Cap. 30."),
+                _page_number("n", 4, 741),
+            ],
+        )
+        # Sheet 97: the next case, with the date and bench as headings,
+        # "IN THE SUPREME COURT" and "JUDGMENT".
+        self._sheet(
+            "0096-upload",
+            [
+                _header("h1", 0, "MINISTER OF LOCAL GOVERNMENT v. NII AKRASHI II and Others", "title"),
+                _header("h2", 1, "IN THE SUPREME COURT", "section"),
+                _header("h3", 2, "23rd December, 1963", "section"),
+                _header("h4", 3, "SARKODEE-ADOO, ADUMUA-BOSSMAN AND BLAY JJ.S.C.", "section"),
+                _header("h5", 4, "JUDGMENT", "section"),
+                _paragraph("p", 5, _CASE_TEXT),
+                _page_number("n", 6, 742),
+            ],
+        )
+        # The book's own head read as a title (Part II, page 972).
+        self._sheet(
+            "0097-upload",
+            [
+                _header("h", 0, _RECURRING_HEAD, "title"),
+                _paragraph("p", 1, _CASE_TEXT),
+                _page_number("n", 2, 743),
+            ],
+        )
+        self._case_page("0098-upload", 744)
+        # A title the reader split over two headings (Part II, 1601), and
+        # one set party, "v", party (Part I, page 118).
+        self._sheet(
+            "0099-upload",
+            [
+                _header("h1", 0, "REPUBLIC v. DIRECTOR OF PRISONS and Others; EX PARTE", "title"),
+                _header("h2", 1, "ODURO", "title"),
+                _header("h3", 2, "COURT OF APPEAL, ACCRA", "title"),
+                _paragraph("p", 3, _CASE_TEXT),
+                _page_number("n", 4, 745),
+            ],
+        )
+        self._sheet(
+            "0100-upload",
+            [
+                _header("h1", 0, "THOMAS HARRISON ODONKOR: Appellant", "chapter"),
+                _header("v", 1, "v", "section"),
+                _header("h2", 2, "KONOR EMMANUEL MATE KOLE and others: Respondents.", "chapter"),
+                _header("h3", 3, "THE SUPREME COURT OF THE GOLD COAST COLONY.", "chapter"),
+                _paragraph("p", 4, _CASE_TEXT),
+                _page_number("n", 5, 746),
+            ],
+        )
+        self._case_page("0101-upload", 747)
+
+    def test_the_contents_lists_the_cases_with_their_folios(self) -> None:
+        self._cases()
+        draft = build_book_draft(self.store)
+        self.assertEqual(
+            [(entry.title, entry.display_number, entry.level) for entry in draft.toc],
+            [
+                ("STATE v. OTCHERE and Others", "739", 1),
+                ("MINISTER OF LOCAL GOVERNMENT v. NII AKRASHI II and Others", "742", 1),
+                ("REPUBLIC v. DIRECTOR OF PRISONS and Others; EX PARTE ODURO", "745", 1),
+                (
+                    "THOMAS HARRISON ODONKOR: Appellant v KONOR EMMANUEL MATE "
+                    "KOLE and others: Respondents.",
+                    "746",
+                    1,
+                ),
+            ],
+        )
+        # A joined entry still links to the heading its page prints.
+        self.assertEqual(
+            draft.toc[2].target, "REPUBLIC v. DIRECTOR OF PRISONS and Others; EX PARTE"
+        )
+        self.assertEqual(draft.toc[3].target, "THOMAS HARRISON ODONKOR: Appellant")
+        # The photographed chronological index is the book's own: the
+        # generated list keeps its ordinary name and place.
+        self.assertEqual(draft.toc_title, "Contents")
+        self.assertIsNone(draft.toc_before_page_id)
+
+    def test_an_ordinary_book_keeps_its_section_headings(self) -> None:
+        self._sheet(
+            "a.png",
+            [
+                _header("h", 0, "The First Journey", "chapter"),
+                _header("s", 1, "At the River", "section"),
+                _paragraph("p", 2, _CASE_TEXT),
+                _page_number("n", 3, 1),
+            ],
+        )
+        draft = build_book_draft(self.store)
+        self.assertEqual(
+            [(entry.title, entry.level) for entry in draft.toc],
+            [("The First Journey", 1), ("At the River", 2)],
+        )
+
+
+class ChronologicalIndexTests(OwnerReviewMixin):
+    """EL-135: Part I's chronological index was never photographed."""
+
+    def _part_one(self) -> dict:
+        self._title_page("0001-upload")
+        self._copyright_page("0002-upload")
+        alphabetical = self._sheet(
+            "0003-upload",
+            [
+                _header("h", 0, "Alphabetical Index of Cases Reported", "title"),
+                _header("r", 1, "Page", "running_header"),
+                _list("a", 2, "Abadie v Quasie Oyam ........... 1", "A"),
+                _list("b", 3, "Bainyi v Dantsi; and Bainyi v Appiah ...... 29", "B"),
+                _roman_page_number("n", 4, "vii"),
+            ],
+        )
+        self._case_opening("0008-upload", "ABADIE v QUASIE OYAM", folio=None)
+        self._case_page("0009-upload", 2)
+        self._case_opening("0010-upload", "BAINYI v DANTSI; and BAINYI v APPIAH", folio=3)
+        self._case_page("0011-upload", 4)
+        return alphabetical
+
+    def test_the_case_list_stands_in_for_it_before_the_alphabetical_index(self) -> None:
+        alphabetical = self._part_one()
+        draft = build_book_draft(self.store)
+        self.assertEqual(draft.toc_title, "Chronological Index of Cases Reported")
+        self.assertEqual(draft.toc_before_page_id, alphabetical["id"])
+        plan = build_render_plan(draft)
+        kinds = [page.kind for page in plan]
+        at = kinds.index(RENDER_GENERATED_TOC)
+        self.assertEqual(kinds.count(RENDER_GENERATED_TOC), 1)
+        self.assertEqual(plan[at + 1].entry.page_id, alphabetical["id"])
+        self.assertTrue(plan[at - 1].entry.is_copyright_page)
+        self.assertTrue(
+            any("No chronological index of cases" in note for note in draft.notices)
+        )
+
+        import pymupdf
+
+        pdf = pymupdf.open(stream=complete_book_pdf_bytes(draft), filetype="pdf")
+        self.addCleanup(pdf.close)
+        text = "\n".join(page.get_text() for page in pdf)
+        self.assertIn("Chronological Index of Cases Reported", text)
+        self.assertNotIn("Contents", text)
+        payload = complete_book_docx_bytes(draft)
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            body = archive.read("word/document.xml").decode("utf-8")
+        self.assertIn("Chronological Index of Cases Reported", body)
+
+    def test_a_photographed_chronological_index_keeps_contents_as_it_was(self) -> None:
+        self._title_page("0000-upload")
+        self._chronological_index("0004-upload")
+        self._sheet(
+            "0010-upload",
+            [
+                _header("h", 0, "Alphabetical Index of Cases Reported", "title"),
+                _list("a", 1, "Adzaku v. Galenku ............ 1553", "A"),
+                _roman_page_number("n", 2, "viii"),
+            ],
+        )
+        self._case_opening("0016-upload", "STATE v. OTCHERE and Others", folio=None)
+        self._case_page("0018-upload", 740)
+        draft = build_book_draft(self.store)
+        self.assertEqual(draft.toc_title, "Contents")
+        self.assertIsNone(draft.toc_before_page_id)
+
+
+class EndnotesPageTests(OwnerReviewMixin):
+    """EL-136: Part I's END NOTES pages lost 46 of their 86 notes."""
+
+    def _note(self, identifier: str, order: int, label: str, text: str, y: float) -> LayoutBlock:
+        return LayoutBlock(
+            id=identifier,
+            kind="footnote",
+            order=order,
+            label=label,
+            text=text,
+            bounding_box=_box(0.1, y, 0.5, 0.012),
+            emphasis=[EmphasisSpan(text="Ibid.", style="italic")] if "Ibid." in text else [],
+        )
+
+    def _end_notes(self) -> tuple[dict, dict]:
+        # Sheet 737: END NOTES as the title, notes 1–40.
+        headed = self._sheet(
+            "0736-upload",
+            [
+                _header("r1", 0, "State v Asantehene's Divisional Court B1: Ex Parte Kusada", "running_header"),
+                _header("r2", 1, "729", "running_header"),
+                _header("h", 2, "END NOTES", "title"),
+                self._note("f1", 3, "1", "L. N. 140A.", 0.10),
+                self._note("f2", 4, "2", "Vol. VIII (1954 Rev.), p. 797.", 0.12),
+                self._note("f3", 5, "3", "Ibid. at p. 615.", 0.14),
+                _page_number("n", 6, 729),
+            ],
+        )
+        # Sheet 738: no heading, superscript labels, 75a among them.
+        labels = ["⁴¹", "⁴²", "⁴³", "⁴⁴", "⁷⁵ᵃ"]
+        texts = [
+            "[1921] 1 K. B. 248.",
+            "(1870) L.R. 5 Q.B. 466 at p. 472.",
+            "[1954] 1 W. L. R. at p. 207.",
+            "[1955] 2 All E.R. 327.",
+            "Ibid. at pp. 407-8, C.A.",
+        ]
+        unheaded = self._sheet(
+            "0737-upload",
+            [_header("r", 0, _RECURRING_HEAD, "running_header")]
+            + [
+                self._note(f"g{index}", index + 1, label, text, 0.1 + 0.02 * index)
+                for index, (label, text) in enumerate(zip(labels, texts))
+            ]
+            + [_page_number("n", 9, 730)],
+        )
+        return headed, unheaded
+
+    def test_the_notes_become_the_pages_text_in_place(self) -> None:
+        self._end_notes()
+        draft = build_book_draft(self.store)
+        headed, unheaded = draft.entries
+        self.assertTrue(headed.is_endnotes_page and unheaded.is_endnotes_page)
+        self.assertEqual(headed.footnotes, [])
+        self.assertEqual(unheaded.footnotes, [])
+        self.assertEqual(
+            [item.text for item in headed.items],
+            ["END NOTES", "1 L. N. 140A.", "2 Vol. VIII (1954 Rev.), p. 797.", "3 Ibid. at p. 615."],
+        )
+        notes = unheaded.items
+        self.assertEqual(
+            [item.text.split()[0] for item in notes], ["41", "42", "43", "44", "75a"]
+        )
+        self.assertTrue(all(item.kind == PARAGRAPH for item in notes))
+        self.assertEqual(notes[0].box, (0.1, 0.1, 0.5, 0.012))
+        self.assertEqual(notes[-1].emphasis[0].text, "Ibid.")
+        # Not a chapter, and not in the contents.
+        self.assertFalse([entry for entry in draft.toc if "NOTES" in entry.title])
+        self.assertTrue(any("end notes" in note for note in draft.notices))
+
+    def test_every_note_reaches_both_editions(self) -> None:
+        import pymupdf
+
+        self._end_notes()
+        draft = build_book_draft(self.store)
+        pdf = pymupdf.open(stream=complete_book_pdf_bytes(draft), filetype="pdf")
+        self.addCleanup(pdf.close)
+        text = " ".join(" ".join(page.get_text() for page in pdf).split())
+        payload = complete_book_docx_bytes(draft)
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            body = archive.read("word/document.xml").decode("utf-8")
+        for note in ("L. N. 140A.", "[1921] 1 K. B. 248.", "[1955] 2 All E.R. 327.", "75a"):
+            self.assertIn(note, text)
+            self.assertIn(note, body)
+
+    def test_a_page_with_a_few_footnotes_keeps_them_as_footnotes(self) -> None:
+        self._sheet(
+            "a.png",
+            [
+                _paragraph("p", 0, _CASE_TEXT),
+                LayoutBlock(id="f", kind="footnote", order=1, label="1", text="[1961] G.L.R. 434."),
+                _page_number("n", 2, 5),
+            ],
+        )
+        entry = build_book_draft(self.store).entries[0]
+        self.assertFalse(entry.is_endnotes_page)
+        self.assertEqual(entry.footnotes, ["1 [1961] G.L.R. 434."])
+
+
+class IndexPageExportTests(_BookProjectMixin):
+    """An index page set as the book sets it, in both editions (EL-137):
+    the main heading on its own line, each level further in, a dot leader
+    to the page numbers flush right — and in Word real paragraphs with a
+    right tab stop and a dot leader, so the owner can edit the index."""
+
+    INDEX = (
+        "  Invalidity of\n"
+        "      Consequential invalidity of minister’s order\n"
+        "            thereunder ........................................425"
+    )
+
+    def _index_book(self):
+        page = self._add_page("IMG_739.png", 739)
+        self._save_reading(
+            page,
+            [
+                LayoutBlock(
+                    id="h1", kind="page_header", order=0, role="title",
+                    text="Index of Subjects",
+                    bounding_box=_box(0.402, 0.109, 0.171, 0.021),
+                ),
+                LayoutBlock(
+                    id="s1", kind="special_passage", order=1, role="list",
+                    label="Act of Parliament", text=self.INDEX,
+                    bounding_box=_box(0.108, 0.14, 0.742, 0.102),
+                ),
+                LayoutBlock(
+                    id="s2", kind="special_passage", order=2, role="list",
+                    text="(a) the first ground\n(b) the second ground",
+                    bounding_box=_box(0.108, 0.26, 0.742, 0.04),
+                ),
+                LayoutBlock(
+                    id="n1", kind="page_number", order=3, text="731",
+                    role="printed_page_number", style="position:top_right",
+                ),
+            ],
+        )
+        return build_book_draft(self.store)
+
+    def test_word_sets_index_lines_on_a_right_dot_tab(self) -> None:
+        from docx import Document
+        from docx.enum.text import WD_TAB_ALIGNMENT, WD_TAB_LEADER
+
+        document = Document(io.BytesIO(complete_book_docx_bytes(self._index_book())))
+        paragraphs = {p.text: p for p in document.paragraphs if p.text.strip()}
+        self.assertIn("Act of Parliament", paragraphs, "the heading is a line of its own")
+        self.assertNotIn("Act of Parliament Invalidity of", paragraphs)
+        heading = paragraphs["Act of Parliament"]
+        self.assertTrue(all(run.bold for run in heading.runs))
+        entry = paragraphs["thereunder\t425"]
+        (stop,) = entry.paragraph_format.tab_stops
+        self.assertEqual(stop.alignment, WD_TAB_ALIGNMENT.RIGHT)
+        self.assertEqual(stop.leader, WD_TAB_LEADER.DOTS)
+        section = document.sections[-1]
+        text_width = section.page_width - section.left_margin - section.right_margin
+        self.assertLess(abs(stop.position - text_width), 12700, "at the right margin")
+        indents = [
+            paragraphs[text].paragraph_format.left_indent or 0
+            for text in (
+                "Act of Parliament",
+                "Invalidity of",
+                "Consequential invalidity of minister’s order",
+                "thereunder\t425",
+            )
+        ]
+        self.assertEqual(indents, sorted(set(indents)), "each level further in")
+        # A lettered list is not an index: one paragraph, as before.
+        self.assertIn("(a) the first ground\n(b) the second ground", paragraphs)
+
+    def test_pdf_sets_the_number_at_the_right_margin(self) -> None:
+        import pymupdf
+
+        from mdcs import page_facsimile
+        from mdcs.complete_book_export import _reportlab_measurer
+
+        draft = self._index_book()
+        measurer, _ = _reportlab_measurer(set())
+        metrics, _ = page_facsimile.plan_book(draft, measurer)
+        pdf = pymupdf.open(stream=complete_book_pdf_bytes(draft), filetype="pdf")
+        self.addCleanup(pdf.close)
+        page = next(page for page in pdf if "Invalidity of" in page.get_text())
+        spans = [
+            span
+            for block in page.get_text("dict")["blocks"]
+            for line in block.get("lines", [])
+            for span in line["spans"]
+            if span["text"].strip()
+        ]
+        number = next(span for span in spans if span["text"].strip() == "425")
+        entry = next(span for span in spans if span["text"].strip() == "thereunder")
+        lettered = next(span for span in spans if "(a) the first ground" in span["text"])
+        # The lettered list's lines run from the text block's left edge,
+        # and an index line's numbers end at its right edge.
+        self.assertAlmostEqual(
+            number["bbox"][2], metrics.left + metrics.measure, delta=1.0
+        )
+        self.assertGreater(number["bbox"][0], entry["bbox"][2] + 50, "a leader between")
+        self.assertAlmostEqual(entry["bbox"][3], number["bbox"][3], delta=1.0)
+        self.assertLess(lettered["bbox"][0], entry["bbox"][0])
+        self.assertTrue(
+            any(set(span["text"].replace(" ", "")) == {"."} for span in spans),
+            "a dot leader",
+        )
 
 
 if __name__ == "__main__":  # pragma: no cover

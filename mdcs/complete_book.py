@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Sequence
@@ -346,6 +347,23 @@ class BookPageEntry:
     #: can carry two capitalised headings too.
     versus_at: int | None = None
     versus_text: str = ""
+    #: Every running head the reader found on the sheet, in reading order.
+    #: ``running_header`` is the one the finished page prints; the full
+    #: list is what ``_recover_case_titles`` weighs across the book, since
+    #: the reader sometimes files a case's capitalised title as a head
+    #: (EL-132).
+    running_heads: list[PageItem] = field(default_factory=list)
+    #: Set when the sheet is a second photograph of its neighbour and was
+    #: left out for that reason (``_leave_out_repeated_photographs``,
+    #: EL-131): the name of the sheet kept in its place.
+    repeat_of: str | None = None
+    #: Set when the sheet is a page of an index — headed as one, or
+    #: carrying on an index from the sheet before (EL-133). Such a page is
+    #: never a contents page and adds nothing to the generated contents.
+    is_index_page: bool = False
+    #: Set when the sheet is a page of notes set at the end of a part or
+    #: of the book (EL-136): its notes are its body text, in place.
+    is_endnotes_page: bool = False
 
     @property
     def chapter_title(self) -> str | None:
@@ -458,6 +476,14 @@ class BookDraft:
     notices: list[str] = field(default_factory=list)
 
     regenerate_toc: bool = True
+    #: The heading the generated contents page prints, and — when set —
+    #: the sheet it is placed immediately before. A book of law reports
+    #: whose chronological index of cases was not photographed gets its
+    #: generated case list under that name, in that index's place: in
+    #: front of the alphabetical index (EL-135). Every other book keeps
+    #: "Contents", placed as ``build_render_plan`` always placed it.
+    toc_title: str = "Contents"
+    toc_before_page_id: str | None = None
 
     @property
     def included_entries(self) -> list[BookPageEntry]:
@@ -670,6 +696,18 @@ def _page_furniture(document: Any) -> tuple[PageItem | None, str]:
         ):
             position = block.style.split(":", 1)[1] or "unknown"
     return header, position
+
+
+def _running_heads(document: Any) -> list[PageItem]:
+    """Every running head the sheet prints, in reading order (EL-132)."""
+    return [
+        _item_from_block(SECTION, block.text.strip(), block)
+        for block in sorted(document.blocks, key=lambda item: (item.order, item.id))
+        if not (block.reconstructed and not block.accepted)
+        and block.kind == "page_header"
+        and (block.role or "") == "running_header"
+        and block.text.strip()
+    ]
 
 
 def _looks_like_heading(line: str) -> bool:
@@ -963,6 +1001,37 @@ def _first_body_index(entries: Sequence[BookPageEntry]) -> int:
     return len(entries)
 
 
+def _headed_as_index(entry: BookPageEntry) -> bool:
+    """Whether the sheet is headed as an index, in its text or its head.
+
+    The running head counts: a continuation page of the sourcebook's
+    "Alphabetical Index of Cases Reported" carries that name only as its
+    running head (Part I, page ix).
+    """
+    if _names_other_front_matter(entry.items):
+        return True
+    return any(
+        _NOT_TOC_HEADING_PATTERN.match(" ".join(head.text.split()))
+        for head in entry.running_heads
+    )
+
+
+def _opens_new_part(entry: BookPageEntry) -> bool:
+    """Whether the sheet starts something an index cannot run on into.
+
+    A chapter or case title, or a contents heading, ends an index: the
+    first case of the sourcebook follows its indexes directly.
+    """
+    return any(
+        item.kind == CHAPTER
+        or (
+            item.kind == SECTION
+            and _TOC_HEADING_PATTERN.match(item.text.strip())
+        )
+        for item in entry.items
+    )
+
+
 def _detect_toc_pages(entries: Sequence[BookPageEntry]) -> None:
     """Mark the book's own contents page(s), including continuations.
 
@@ -977,18 +1046,34 @@ def _detect_toc_pages(entries: Sequence[BookPageEntry]) -> None:
     """
     body_start = _first_body_index(entries)
     previous_was_toc = False
+    in_index = False
     for index, entry in enumerate(entries):
-        if (
-            entry.excluded
-            or entry.is_title_page
-            or entry.is_copyright_page
-            or entry.is_cover
-            or entry.is_blank
-        ):
+        if entry.excluded:
+            continue
+        if entry.is_blank:
+            # A blank leaf inside an index does not end it.
             previous_was_toc = False
             continue
+        if entry.is_title_page or entry.is_copyright_page or entry.is_cover:
+            previous_was_toc = in_index = False
+            continue
+        # An index — headed as one, or carrying on from a sheet that is one
+        # — is never a contents page (EL-133). Book owner's review of Part
+        # II (2026-10-07): the Chronological Index of Cases runs over
+        # several sheets, and the ones without its heading — dot leaders,
+        # page numbers running forward — were taken for contents pages and
+        # replaced, so the index came out "cut short". The owner's rule: a
+        # photographed page is replaced only when it is headed Contents.
+        if _headed_as_index(entry) or (in_index and not _opens_new_part(entry)):
+            entry.is_index_page = True
+            in_index = True
+        else:
+            in_index = False
         if entry.kind_locked:
             previous_was_toc = entry.is_toc_page
+            continue
+        if entry.is_index_page:
+            previous_was_toc = False
             continue
         before_body = index < body_start
         if _looks_like_toc(entry.items, before_body=before_body):
@@ -1077,6 +1162,482 @@ def _detect_book_title(
                 author = candidate
                 break
     return title, author
+
+
+# --------------------------------------------------------------------------
+# Whole-book judgements: a sheet shot twice, a title read as a running head,
+# a page of end notes. Each needs more than the one sheet to decide.
+
+#: A word, for telling a second photograph of a sheet from the sheet: three
+#: letters or more, so folios, initials and section numbers do not count.
+_REPEAT_WORD = re.compile(r"[^\W\d_]{3,}")
+#: Both sheets must carry at least this many such words — a near-empty
+#: sheet (a blank leaf with a running head, a half-title) resembles every
+#: other near-empty sheet and proves nothing — and share at least this
+#: much of them (Jaccard: shared words over all words).
+_REPEAT_MIN_WORDS = 15
+_REPEAT_MIN_SIMILARITY = 0.8
+#: How many repeats a notice names one by one.
+_REPEATS_NAMED = 12
+
+
+def _sheet_words(entry: BookPageEntry) -> set[str]:
+    texts = [item.text for item in entry.items]
+    texts.extend(entry.footnotes)
+    texts.extend(head.text for head in entry.running_heads)
+    return {word.casefold() for word in _REPEAT_WORD.findall(" ".join(texts))}
+
+
+def _folio_key(entry: BookPageEntry) -> tuple[str, int] | None:
+    if entry.printed_number is None:
+        return None
+    return (entry.printed_numeral, entry.printed_number)
+
+
+def _clearer_reading(
+    first: BookPageEntry, second: BookPageEntry
+) -> tuple[BookPageEntry, BookPageEntry]:
+    """(kept, left out): fewer unreadable places, then more words, then first."""
+
+    def rank(entry: BookPageEntry) -> tuple[int, int, int]:
+        words = entry.word_count + sum(len(note.split()) for note in entry.footnotes)
+        return (entry.unreadable_spans, -words, entry.position)
+
+    return (first, second) if rank(first) <= rank(second) else (second, first)
+
+
+def _leave_out_repeated_photographs(
+    entries: Sequence[BookPageEntry], notices: list[str]
+) -> None:
+    """Leave out a sheet that is a second photograph of the sheet before it.
+
+    Book owner's review of Part II of the Ghana constitutional-law
+    sourcebook (cloud book 2782009f, 2026-10-07, EL-131): sheets 1–22 were
+    eleven adjacent pairs — every front-matter page and the first case's
+    first page had been photographed twice. Each pair was typeset twice,
+    so the copyright page appeared twice, every folio after it was paired
+    ("v, v, vi, vi"), and the first case was printed twice over.
+
+    Two sheets are one page photographed twice when they carry the same
+    printed folio (or neither carries one) and nearly the same words: a
+    word-set similarity of at least ``_REPEAT_MIN_SIMILARITY`` over words
+    of three letters or more, both sheets carrying at least
+    ``_REPEAT_MIN_WORDS`` of them. On the two real books that separates
+    exactly the eleven pairs (similarity 0.90–1.00) from every other
+    neighbouring pair (at most 0.68, and those carry different folios).
+
+    The clearer reading is kept — fewer places the reader could not make
+    out, then more words, then the earlier photograph — and the other is
+    left out the way a reviewer leaves a sheet out, never deleted. A sheet
+    whose kind the reviewer set by hand is never the one left out, which
+    is how a wrong guess is undone: set the sheet's kind to "Ordinary
+    page" in the studio.
+    """
+    repeats: list[tuple[BookPageEntry, BookPageEntry]] = []
+    kept: BookPageEntry | None = None
+    kept_words: set[str] = set()
+    for entry in entries:
+        if entry.excluded:
+            # Left out by the reviewer: as though it were not there.
+            continue
+        if not entry.has_reading:
+            kept, kept_words = None, set()
+            continue
+        words = _sheet_words(entry)
+        if (
+            kept is not None
+            and _folio_key(kept) == _folio_key(entry)
+            and len(words) >= _REPEAT_MIN_WORDS
+            and len(kept_words) >= _REPEAT_MIN_WORDS
+            and len(words & kept_words) / len(words | kept_words)
+            >= _REPEAT_MIN_SIMILARITY
+        ):
+            keep, drop = _clearer_reading(kept, entry)
+            if drop.kind_locked:
+                keep, drop = drop, keep
+            if not drop.kind_locked:
+                drop.excluded = True
+                drop.repeat_of = keep.name
+                drop.warnings.append(
+                    f"This photograph repeats {keep.name}, so it is left out "
+                    f"and {keep.name} — the clearer reading — is kept. If it "
+                    "is not a repeat, set its kind to “Ordinary page” to put "
+                    "it back."
+                )
+                repeats.append((drop, keep))
+                if keep is entry:
+                    kept_words = words
+                kept = keep
+                continue
+        kept, kept_words = entry, words
+    if not repeats:
+        return
+    named = ", ".join(
+        f"{drop.name} repeats {keep.name}"
+        for drop, keep in repeats[:_REPEATS_NAMED]
+    )
+    if len(repeats) > _REPEATS_NAMED:
+        named += f", and {len(repeats) - _REPEATS_NAMED} more"
+    count = len(repeats)
+    noun = "sheet was" if count == 1 else "sheets were"
+    notices.append(
+        f"{count} {noun} photographed twice: {named} — the clearer reading "
+        "of each is kept and the repeat left out; restore a sheet in the "
+        "studio (set its kind to “Ordinary page”) if it was not a repeat."
+    )
+
+
+#: A repeat that is not the sheet's neighbour needs more to go on: the
+#: words must agree more closely, since only chance stands between it and
+#: a page of the same case that merely discusses the same things.
+_DISTANT_REPEAT_MIN_SIMILARITY = 0.9
+#: How many fewer unreadable places a later photograph needs before it is
+#: kept in place of the earlier one. Keeping the later sheet moves the page
+#: to where the repeat sits, out of the book's order, so one word is not
+#: worth it: Part I's sheet 434 reads one place its earlier shot (402)
+#: could not, and keeping it would put page 426 after page 436.
+_DISTANT_REPEAT_CLEARER_BY = 2
+
+
+def _folios_agree(first: BookPageEntry, second: BookPageEntry) -> bool:
+    """Same printed folio, or one of the two could not be read at all."""
+    one, other = _folio_key(first), _folio_key(second)
+    return one is None or other is None or one == other
+
+
+def _printed_span(run: Sequence[BookPageEntry]) -> str:
+    """The printed pages a run of consecutive sheets covers, from its folios."""
+    numbered = [
+        (offset, entry)
+        for offset, entry in enumerate(run)
+        if entry.printed_number is not None and entry.printed_numeral == "arabic"
+    ]
+    if not numbered:
+        return ""
+    first_offset, first = numbered[0]
+    last_offset, last = numbered[-1]
+    low = first.printed_number - first_offset
+    high = last.printed_number + (len(run) - 1 - last_offset)
+    if low < 1 or high < low:
+        return ""
+    return f"printed page {low}" if low == high else f"printed pages {low}–{high}"
+
+
+def _leave_out_distant_repeats(
+    entries: Sequence[BookPageEntry], notices: list[str]
+) -> None:
+    """Leave out a sheet that repeats one photographed earlier, not just before.
+
+    Part I of the sourcebook (cloud book a1159938, EL-131): sheets 413–444
+    are a second photograph of sheets 381–412 (printed pages 405–436),
+    word for word, while printed pages 373–404 were never photographed at
+    all — the photographer shot one stretch twice and skipped the one
+    before it. The neighbour rule cannot see it, and the book printed
+    thirty-two pages twice, Thompson v. Attorney-General among them.
+
+    A sheet repeats an earlier kept one when their folios agree (the same
+    folio, or one of them unreadable) and their word sets agree to at
+    least ``_DISTANT_REPEAT_MIN_SIMILARITY`` over at least
+    ``_REPEAT_MIN_WORDS`` words each. On the two real books nothing but
+    those thirty-two pairs comes within 0.7. The earlier photograph is
+    kept unless the later one has fewer places the reader could not make
+    out; a sheet whose kind the reviewer set by hand is never left out.
+    Consecutive repeats are named as one range.
+    """
+    candidates = [
+        entry for entry in entries if entry.has_reading and not entry.excluded
+    ]
+    words = {id(entry): _sheet_words(entry) for entry in candidates}
+    kept: list[BookPageEntry] = []
+    repeats: list[tuple[BookPageEntry, BookPageEntry]] = []
+    for entry in candidates:
+        own = words[id(entry)]
+        match: BookPageEntry | None = None
+        if len(own) >= _REPEAT_MIN_WORDS:
+            for earlier in kept:
+                theirs = words[id(earlier)]
+                if len(theirs) < _REPEAT_MIN_WORDS or not _folios_agree(
+                    earlier, entry
+                ):
+                    continue
+                if (
+                    len(own & theirs) / len(own | theirs)
+                    >= _DISTANT_REPEAT_MIN_SIMILARITY
+                ):
+                    match = earlier
+                    break
+        if match is None:
+            kept.append(entry)
+            continue
+        keep, drop = match, entry
+        if (
+            entry.unreadable_spans
+            <= match.unreadable_spans - _DISTANT_REPEAT_CLEARER_BY
+        ):
+            keep, drop = entry, match
+        if drop.kind_locked:
+            keep, drop = drop, keep
+        if drop.kind_locked:
+            kept.append(entry)
+            continue
+        drop.excluded = True
+        drop.repeat_of = keep.name
+        drop.warnings.append(
+            f"This photograph repeats {keep.name}, taken earlier in the book, "
+            "so it is left out. If it is not a repeat, set its kind to "
+            "“Ordinary page” to put it back."
+        )
+        repeats.append((drop, keep))
+        if keep is entry:
+            kept[kept.index(match)] = entry
+        elif drop.unreadable_spans < keep.unreadable_spans:
+            keep.warnings.append(
+                f"A second photograph of this page, {drop.name}, was left out "
+                "as a repeat but reads more of it: compare the two if a word "
+                "here is shown as missing."
+            )
+    if not repeats:
+        return
+    # Consecutive repeats of consecutive sheets are one stretch shot twice.
+    order = {id(entry): index for index, entry in enumerate(candidates)}
+    runs: list[list[tuple[BookPageEntry, BookPageEntry]]] = []
+    for pair in sorted(repeats, key=lambda pair: order[id(pair[0])]):
+        if runs:
+            last_drop, last_keep = runs[-1][-1]
+            if (
+                order[id(pair[0])] == order[id(last_drop)] + 1
+                and order[id(pair[1])] == order[id(last_keep)] + 1
+            ):
+                runs[-1].append(pair)
+                continue
+        runs.append([pair])
+    parts: list[str] = []
+    for run in runs:
+        drops = [drop for drop, _ in run]
+        keeps = [keep for _, keep in run]
+        if len(run) == 1:
+            text = f"sheet {drops[0].position} repeats sheet {keeps[0].position}"
+        else:
+            text = (
+                f"sheets {drops[0].position}–{drops[-1].position} repeat "
+                f"sheets {keeps[0].position}–{keeps[-1].position}"
+            )
+        span = _printed_span(keeps)
+        parts.append(f"{text} ({span})" if span else text)
+    count = len(repeats)
+    noun = "sheet repeats" if count == 1 else "sheets repeat"
+    notices.append(
+        f"{count} {noun} a page photographed earlier in the book: "
+        f"{'; '.join(parts)}. The earlier photograph of each is kept and the "
+        "repeat left out; restore a sheet in the studio (set its kind to "
+        "“Ordinary page”) if it was not a repeat."
+    )
+
+
+#: A running head is a page's title when most of its letters are capitals,
+#: it has at least this many letters, it is not the book's own recurring
+#: head, and the case it names has not been the head in the last few
+#: sheets (EL-132).
+_TITLE_MIN_CAPITAL_SHARE = 0.6
+_TITLE_MIN_LETTERS = 4
+_RECURRING_HEAD_SHARE = 0.15
+_TITLE_LOOKBACK = 3
+
+
+def _head_key(text: str) -> str:
+    """A head's text compared loosely: the same case named twice matches.
+
+    "BOAMPONG v. ABOAGYE and Others" on a case's first page and
+    "Boampong v. Aboagye and Others" on the next are one name, as are
+    "DARKWA v. THE REPUBLIC" and "Darkwa v. Republic".
+    """
+    key = text.casefold()
+    key = re.sub(r"[^\w\s]", " ", key)
+    key = re.sub(r"\band\s+others?\b", " ", key)
+    key = re.sub(r"\bthe\b", " ", key)
+    return " ".join(key.split())
+
+
+def _mostly_capitals(text: str) -> bool:
+    letters = [char for char in text if char.isalpha()]
+    if len(letters) < _TITLE_MIN_LETTERS:
+        return False
+    capitals = sum(char.isupper() for char in letters)
+    return capitals / len(letters) >= _TITLE_MIN_CAPITAL_SHARE
+
+
+def recurring_heads(entries: Sequence[BookPageEntry]) -> set[str]:
+    """The heads the book prints on page after page, as ``_head_key``s.
+
+    A head is the book's own when it stands on more than
+    ``_RECURRING_HEAD_SHARE`` of the read sheets (and on two at least): the
+    sourcebook's "A Sourcebook of the Constitutional Law of Ghana" is on
+    every verso. Such a head is never a page's title and never a contents
+    entry.
+    """
+    read = [entry for entry in entries if entry.has_reading and not entry.excluded]
+    counts: dict[str, int] = {}
+    for entry in read:
+        for key in {_head_key(head.text) for head in entry.running_heads}:
+            if key:
+                counts[key] = counts.get(key, 0) + 1
+    return {
+        key
+        for key, count in counts.items()
+        if count >= 2 and count > _RECURRING_HEAD_SHARE * len(read)
+    }
+
+
+def _recover_case_titles(
+    entries: Sequence[BookPageEntry],
+    recurring: set[str],
+    notices: list[str],
+) -> None:
+    """Give a case back the title the reader filed as a running head.
+
+    Book owner's review of the sourcebook, Parts I and II (2026-10-07,
+    EL-132): on a case's first page the reader often filed the capitalised
+    title — "OSMAN v. TEDAM", "DARKWA v. THE REPUBLIC", "BOAMPONG v.
+    ABOAGYE and Others" — as the page's running head, because the next
+    sheets print the same name, in Title Case, as their real running head.
+    A running head is page furniture, so the title left the body text and
+    never reached the contents; the contents named the court or the date
+    line under it instead ("Darkwa v Republic captured as Court of
+    Appeal").
+
+    A running head is the page's title when it is set mostly in capitals,
+    is not the book's recurring head (``recurring_heads``), and the case
+    it names has not been the head on any of the ``_TITLE_LOOKBACK``
+    sheets before — the first page of a case, not a continuation page.
+    Two guards keep an ordinary book's capitalised recto heads where they
+    are: the head must not repeat the title of the chapter it sits in (a
+    novel heads the pages after a chapter opening with that chapter's
+    title), and it must name a case ("v", "ex parte", "in re") or be
+    carried on as the head of one of the next sheets. It becomes the
+    page's first heading, kept in the body and the contents, and is no
+    longer printed as the page's running head.
+    """
+    included = [
+        entry for entry in entries if entry.has_reading and not entry.excluded
+    ]
+    recovered: list[BookPageEntry] = []
+    chapter_key = ""
+    for index, entry in enumerate(included):
+        earlier = {
+            _head_key(head.text)
+            for previous in included[max(0, index - _TITLE_LOOKBACK) : index]
+            for head in previous.running_heads
+        }
+        later = {
+            _head_key(head.text)
+            for following in included[index + 1 : index + 1 + _TITLE_LOOKBACK]
+            for head in following.running_heads
+        }
+        for head in entry.running_heads:
+            key = _head_key(head.text)
+            if not key or key in recurring or key in earlier:
+                continue
+            if key == chapter_key or not _mostly_capitals(head.text):
+                continue
+            if not (_CASE_NAME.search(head.text) or key in later):
+                continue
+            if any(
+                item.kind == CHAPTER and _head_key(item.text) == key
+                for item in entry.items
+            ):
+                break
+            text, _ = mark_unreadable(head.text)
+            entry.items.insert(
+                0,
+                replace(
+                    head,
+                    kind=CHAPTER,
+                    role="title",
+                    text=text,
+                    emphasis=_mark_unreadable_spans(head.emphasis),
+                ),
+            )
+            if entry.versus_at is not None:
+                entry.versus_at += 1
+            # The page now opens on a heading: it starts something new
+            # rather than carrying on the sentence of the sheet before.
+            entry.flow_head = None
+            others = [other for other in entry.running_heads if other is not head]
+            entry.running_header = others[0] if others else None
+            recovered.append(entry)
+            break
+        titles = [item for item in entry.items if item.kind == CHAPTER]
+        if titles:
+            chapter_key = _head_key(titles[-1].text)
+    if recovered:
+        count = len(recovered)
+        noun = "title" if count == 1 else "titles"
+        notices.append(
+            f"{count} case {noun} had been read as the page's running head "
+            f"({_describe_pages(recovered)}). Each is set as the title at "
+            "the top of its page and listed in the contents."
+        )
+
+
+#: A page of notes set at the end of a part or of the book (EL-136).
+_ENDNOTES_HEADING = re.compile(r"^(?:end\s*notes?|notes)$", re.IGNORECASE)
+_ENDNOTES_MIN_NOTES = 5
+
+
+def _endnote_label(label: str | None) -> str:
+    """A note's number as plain text: the reader may keep "⁴¹" or "⁷⁵ᵃ"."""
+    return unicodedata.normalize("NFKC", label or "").strip()
+
+
+def _set_endnotes_as_text(entry: BookPageEntry, document: LayoutDocument) -> None:
+    """Make a page of end notes read as what it is: notes, as body text.
+
+    Book owner's review of Part I of the sourcebook (2026-10-07, EL-136):
+    the book closes with END NOTES pages — notes 1–40 under that heading on
+    one sheet, 41–86 with superscript numbers and no heading on the next,
+    and an earlier END NOTES page mid-book. The reader filed every note as
+    a ``footnote`` block, which the finished page sets in the footnote
+    band at the foot of the page; a page that is nothing *but* notes
+    overflowed that band, and the PDF lost the second sheet's notes
+    altogether ("86 end notes but only 40 came").
+
+    A sheet is an endnotes page when it is headed END NOTES / NOTES /
+    ENDNOTES and carries notes, or carries at least ``_ENDNOTES_MIN_NOTES``
+    notes and no body paragraph. Its notes then become the page's
+    paragraphs, in reading order, each as its number and its words, with
+    the box and the italics the reader gave it — so the page is set where
+    the photograph has each note — and the sheet has no footnotes left.
+    """
+    notes = page_footnote_blocks(document)
+    if not notes:
+        return
+    headed = any(
+        item.kind in (CHAPTER, SECTION)
+        and _ENDNOTES_HEADING.match(" ".join(item.text.split()))
+        for item in entry.items
+    )
+    unheaded = len(notes) >= _ENDNOTES_MIN_NOTES and not any(
+        item.kind == PARAGRAPH for item in entry.items
+    )
+    if not (headed or unheaded):
+        return
+    flow, _ = page_flow(document)
+    placed: list[tuple[int, int, PageItem]] = [
+        (part.block.order if part.block is not None else index, index, item)
+        for index, (part, item) in enumerate(zip(flow, entry.items))
+    ]
+    for offset, block in enumerate(notes):
+        label = _endnote_label(block.label)
+        text = f"{label} {block.text.strip()}".strip()
+        note = _item_from_block(PARAGRAPH, text, block)
+        placed.append(
+            (block.order, len(flow) + offset, replace(note, label=label or None))
+        )
+    placed.sort(key=lambda part: (part[0], part[1]))
+    entry.items = [item for _, _, item in placed]
+    entry.footnotes = []
+    entry.footnote_emphasis = []
+    entry.is_endnotes_page = True
 
 
 # --------------------------------------------------------------------------
@@ -1234,7 +1795,25 @@ def _apply_continuity(
     unpunctuated_breaks: list[BookPageEntry] = []
     suspected_gaps: list[str] = []
 
-    for previous, following in zip(included, included[1:]):
+    def agrees(index: int, step: int) -> bool:
+        """Whether the nearest numbered sheet on one side bears out a folio.
+
+        ``step`` is -1 to look before ``included[index]`` and +1 to look
+        after it. A folio its own neighbours confirm (371 before 372, 406
+        after 405) was not misread, whatever the text at the break says.
+        """
+        number = included[index].printed_number
+        probe = index + step
+        while 0 <= probe < len(included) and abs(probe - index) <= 3:
+            other = included[probe].printed_number
+            if other is not None:
+                return other == number + (probe - index)
+            probe += step
+        return False
+
+    for position, (previous, following) in enumerate(
+        zip(included, included[1:])
+    ):
         # A blank leaf legitimately interrupts the prose without a sheet
         # being missing, so it is never read as a broken sentence.
         if previous.is_blank or following.is_blank:
@@ -1249,9 +1828,17 @@ def _apply_continuity(
 
         if verdict.kind == JOIN_CONTINUES:
             following.order_confirmed_by_text = True
-            if numbered and n1 > n0 + 1:
+            if (
+                numbered
+                and n1 > n0 + 1
+                and not (agrees(position, -1) and agrees(position + 1, 1))
+            ):
                 # The numbers say sheets are missing; the sentence says
-                # nothing is missing at all. A misread folio explains both.
+                # nothing is missing at all. A misread folio explains both
+                # — unless each folio is borne out by the sheets on its own
+                # side, as at Part I's 372 → 405 (EL-131): then the pages
+                # between were simply not photographed, and a sentence that
+                # happens to read on across the gap proves nothing.
                 misread_numbers.append(
                     f"{previous.name} is numbered {n0} and {following.name} "
                     f"is numbered {n1}, which would leave {n1 - n0 - 1} "
@@ -1315,6 +1902,83 @@ def _apply_continuity(
         )
 
 
+def _body_lead_in(
+    included: Sequence[BookPageEntry], anchors: Sequence[tuple[int, int]]
+) -> set[int]:
+    """The unnumbered sheets just before the first arabic folio that open the body.
+
+    A chapter's — or a case's — first page often prints no folio, and the
+    body's very first page is one. Book owner's review of the sourcebook
+    (2026-10-07, EL-131): Part II's first case, STATE v. OTCHERE, opens on
+    an unnumbered sheet before printed 740, and Part I's first two cases
+    open on unnumbered sheets before printed 3. Because the front matter
+    is numbered in roman, those sheets were counted on from it — "xi",
+    "xiii", "xiv" — though the book's own index of cases gives them as
+    pages 739, 1 and 2.
+
+    Walking back from the first arabic folio, an unnumbered sheet belongs
+    to the body when it opens a chapter or a case (a title heading), or a
+    sentence runs from it onto the sheet after; and the arabic number it
+    would take is at least 1. The walk stops at the first sheet that does
+    not qualify — a numbered one, a blank, a title, copyright, contents or
+    index page — so the front matter is never pulled into the body.
+    """
+    if not anchors:
+        return set()
+    first_index, first_number = anchors[0]
+    lead: set[int] = set()
+    for index in range(first_index - 1, -1, -1):
+        entry = included[index]
+        if (
+            entry.printed_number is not None
+            or entry.is_cover
+            or entry.is_title_page
+            or entry.is_copyright_page
+            or entry.is_toc_page
+            or entry.is_blank
+            or entry.is_index_page
+            or first_number - (first_index - index) < 1
+        ):
+            break
+        opens = any(item.kind == CHAPTER for item in entry.items)
+        runs_on = included[index + 1].join_before == JOIN_CONTINUES
+        if not (opens or runs_on):
+            break
+        lead.add(index)
+    return lead
+
+
+def _folios_in_order(
+    sequence: Sequence[tuple[int, int]],
+) -> list[tuple[int, int]]:
+    """The (sheet, folio) anchors left once the out-of-order ones are set aside.
+
+    The longest run of folios that rises with the sheets, so a single
+    misread folio is the one set aside, not the hundreds around it.
+    """
+    if not sequence:
+        return []
+    best: list[int] = [1] * len(sequence)
+    back: list[int] = [-1] * len(sequence)
+    for later in range(len(sequence)):
+        for earlier in range(max(0, later - 50), later):
+            if (
+                sequence[earlier][1] < sequence[later][1]
+                and best[earlier] + 1 > best[later]
+            ):
+                best[later] = best[earlier] + 1
+                back[later] = earlier
+    # Of equally long runs, the one ending on the lower folio: a folio
+    # read too high ("xix" for xi) is the likelier misreading than every
+    # folio after it.
+    index = max(range(len(sequence)), key=lambda at: (best[at], -sequence[at][1]))
+    chain: list[tuple[int, int]] = []
+    while index != -1:
+        chain.append(sequence[index])
+        index = back[index]
+    return chain[::-1]
+
+
 def _apply_numbering(
     entries: Sequence[BookPageEntry],
     overrides: dict[str, str],
@@ -1374,19 +2038,52 @@ def _apply_numbering(
                 f"{first_pair[1].name}). Arrange the pages automatically or "
                 "move the affected pages before downloading."
             )
-            continue
-        for (i0, n0), (i1, n1) in zip(sequence, sequence[1:]):
+            # A lone misread folio ("1" between 168 and 170) is what
+            # usually breaks the order. It used to silence every gap in
+            # the book with it, so Part I's 32 unphotographed pages went
+            # unreported (EL-131). The gaps are still judged, between the
+            # folios that do run in order.
+            sequence = _folios_in_order(sequence)
+        for at, ((i0, n0), (i1, n1)) in enumerate(zip(sequence, sequence[1:])):
             photos_between = i1 - i0 - 1
             numbers_between = n1 - n0 - 1
             shown0, shown1 = display_of(n0, numeral), display_of(n1, numeral)
+            # Said plainly only when both folios are borne out by the folio
+            # on their other side (371 before 372, 406 after 405): then the
+            # pages between were not photographed, not misread.
+            borne_out = (
+                at > 0
+                and sequence[at - 1][1] == n0 - (i0 - sequence[at - 1][0])
+                and at + 2 < len(sequence)
+                and sequence[at + 2][1] == n1 + (sequence[at + 2][0] - i1)
+            )
             if numbers_between > photos_between:
                 missing = numbers_between - photos_between
-                notices.append(
-                    f"The original book runs from printed page {shown0} to "
-                    f"{shown1}, but only {photos_between} photograph(s) sit "
-                    f"between them — {missing} page(s) may be missing "
-                    "from your photographs."
+                first, last = display_of(n0 + 1, numeral), display_of(n1 - 1, numeral)
+                pages = (
+                    f"printed page {first}" if first == last
+                    else f"printed pages {first}–{last}"
                 )
+                if photos_between == 0 and borne_out:
+                    notices.append(
+                        f"The original book runs from printed page {shown0} "
+                        f"to {shown1} with no photograph between them: "
+                        f"{pages} {'was' if first == last else 'were'} not "
+                        "photographed. Photograph "
+                        f"{'it' if first == last else 'them'} and add "
+                        f"{'it' if first == last else 'them'} in place."
+                    )
+                else:
+                    which = (
+                        pages if missing == numbers_between
+                        else f"{missing} of {pages}"
+                    )
+                    notices.append(
+                        f"The original book runs from printed page {shown0} to "
+                        f"{shown1}, but only {photos_between} photograph(s) sit "
+                        f"between them — {which} may be missing from your "
+                        "photographs, unless a page number was misread."
+                    )
             elif numbers_between < photos_between:
                 notices.append(
                     f"Between printed pages {shown0} and {shown1} there are "
@@ -1411,8 +2108,13 @@ def _apply_numbering(
         return estimate_from(anchors, index)
 
     # Where the body's own numbering starts; sheets before it that carry no
-    # folio belong to the front matter's roman sequence when one exists.
+    # folio belong to the front matter's roman sequence when one exists —
+    # except the body's own first pages, which often print no folio
+    # (``_body_lead_in``).
     body_start = anchors[0][0] if anchors else len(included)
+    lead_in = _body_lead_in(included, anchors)
+    if lead_in:
+        body_start = min(lead_in)
 
     front_matter_count = 0
     for index, entry in enumerate(included):
@@ -1522,42 +2224,340 @@ def _apply_numbering(
 # Assembly
 
 
-def _build_toc(entries: Sequence[BookPageEntry]) -> list[TocEntry]:
-    toc: list[TocEntry] = []
-    for entry in entries:
+#: Lines a law report sets under a case's title, which the reader often
+#: files as headings, and which are never contents entries (EL-134).
+_MONTHS = (
+    "january|february|march|april|may|june|july|august|september|sept|"
+    "october|november|december"
+)
+#: A date line: a month and a year in a short line ("5th July, 1963",
+#: "Accra, 6th June, 1940.", "DELIVERED THE 18TH JULY, 1922").
+_DATE_MONTH = re.compile(rf"\b(?:{_MONTHS})\b", re.IGNORECASE)
+_DATE_YEAR = re.compile(r"\b1[5-9]\d\d\b|\b20\d\d\b")
+_DATE_MAX_WORDS = 10
+_COURT_LINE = re.compile(
+    r"^\(?\s*(?:in\s+)?(?:the\s+)?(?:[\w'’.&-]+\s+){0,3}?"
+    r"(?:court|tribunal|privy\s+council|judicial\s+committee)\b",
+    re.IGNORECASE,
+)
+#: The bench: "Before …", "Cor. …", a line ending in a judge's title
+#: ("ARCHER J.", "… JJ.S.C.)"), one carrying "C.J." or "J.A." anywhere,
+#: or a short line naming "Mr. Justice …".
+_BENCH_LINE = re.compile(
+    r"^\(?\s*(?:before|cor(?:am)?\.)(?:\s|$)"
+    r"|\b(?:j|jj|c\.?\s?j|j\.?\s?a|jj\.?\s?a|j\.?\s?s\.?\s?c|jj\.?\s?s\.?\s?c)"
+    r"\.?\s*\)?\.?\s*$"
+    r"|\bc\.\s?jj?\.|\bjj?\.\s?a\.|\bjj?\.\s?s\.\s?c\b"
+    r"|^\(?\s*(?:mr\.?\s+)?justice\s+\S+\.?\)?$"
+    r"|^\(?\s*mr\.?\s+justice\b",
+    re.IGNORECASE,
+)
+_REPORT_WORD_LINE = re.compile(
+    r"^(?:(?:judgment|ruling)\b.*|(?:page|notes|end\s*notes?|endnotes)[.:]?)$",
+    re.IGNORECASE,
+)
+#: The "v" between two parties — or "ex parte", "in re" — marks a case's
+#: name. A line carrying one is a title, whatever else it holds: "REPUBLIC
+#: v. KPAVE DISTRICT COURT GRADE II" names a court and is still a case.
+_CASE_NAME = re.compile(
+    r"\S\s+vs?\.?\s+\S|\bex\s+parte\b|^\s*(?:in\s+)?re\b"
+    r"|\bin\s+the\s+matter\s+of\b"
+    r"|:\s*(?:plaintiffs?|defendants?|appellants?|respondents?)\b",
+    re.IGNORECASE,
+)
+#: The "v" a law report sets on its own line between the two parties.
+_VERSUS_ITEM = re.compile(r"^vs?\.?$", re.IGNORECASE)
+#: How many words a fragment may have and still be the tail of the title
+#: before it ("GOVERNMENT and Others", "ODURO") rather than a new heading.
+_TITLE_TAIL_MAX_WORDS = 4
+#: In a book of cases, a level-two entry survives only as a part or a
+#: division of the book, never as a line from inside a report.
+#: "Section 22 provides:" introduces a quotation, and is not a division.
+_PART_HEADING = re.compile(
+    r"^(?:part|book|division|chapter|section)\b(?:\s+\S+){0,7}$(?<![:;,])",
+    re.IGNORECASE,
+)
+
+
+def _contents_text(text: str) -> str:
+    """A heading as one line: a word broken at a line end is put back.
+
+    "OFOSU-\nAMAAH" is one name; so is "ATTORNEY- GENERAL", the same
+    break after the reader collapsed it. The hyphen is kept, since a real
+    one ("Ofosu-Amaah") and a printer's one cannot be told apart.
+    """
+    joined = re.sub(r"(\w)-\s+(\w)", r"\1-\2", " ".join(text.split()))
+    return joined
+
+
+#: A title the reader split over two headings: the first half ends on a
+#: word that cannot end it, or the second starts on one that cannot start
+#: one — "REPUBLIC v. DIRECTOR OF PRISONS and Others; EX PARTE" / "ODURO",
+#: "MEKKAOUI v. MINISTER OF INTERNAL AFFAIRS" / "and Another".
+_TITLE_RUNS_ON = re.compile(
+    r"(?:[;,:-]|\b(?:ex\s+parte|and|of|the|vs?\.?))\s*$", re.IGNORECASE
+)
+_TITLE_CARRIES_ON = re.compile(r"^(?:ex\s+parte|and|of|&)\b", re.IGNORECASE)
+
+
+def _title_continues(previous: str, following: str) -> bool:
+    first = next((char for char in following if char.isalpha()), "")
+    return bool(
+        _TITLE_RUNS_ON.search(previous)
+        or _TITLE_CARRIES_ON.match(following)
+        or (first and first.islower())
+    )
+
+
+def _not_a_contents_entry(title: str, book_heads: set[str]) -> bool:
+    """Whether a heading is apparatus rather than something to list."""
+    letters = sum(char.isalpha() for char in title)
+    if letters < 2:
+        return True  # an index letter, a stray numeral
+    if _head_key(title) in book_heads:
+        return True  # the book's own running head, read as a heading
+    if _TOC_HEADING_PATTERN.match(title):
+        return True
+    if _REPORT_WORD_LINE.match(title):
+        return True
+    if _CASE_NAME.search(title):
+        return False
+    return bool(
+        (
+            _DATE_MONTH.search(title)
+            and _DATE_YEAR.search(title)
+            and len(title.split()) <= _DATE_MAX_WORDS
+        )
+        or _COURT_LINE.match(title)
+        or _BENCH_LINE.search(title)
+    )
+
+
+def _parties_joined(items: Sequence[PageItem]) -> tuple[list[PageItem], dict[str, str]]:
+    """A case name set as party, "v", party is one heading, as printed.
+
+    Older law reports set "THOMAS HARRISON ODONKOR: Appellant", then "v"
+    on its own line, then "KONOR EMMANUEL MATE KOLE and others:
+    Respondents." The reader gives each line its own block. Returns the
+    items with each such run made one chapter heading, and for each joined
+    heading the first line's text — the heading the page actually prints,
+    which is what a contents link points at.
+    """
+    joined: list[PageItem] = []
+    anchors: dict[str, str] = {}
+    index = 0
+    while index < len(items):
+        item = items[index]
         if (
-            entry.excluded
-            or entry.is_title_page
+            item.kind == CHAPTER
+            and index + 2 < len(items)
+            and _VERSUS_ITEM.match(items[index + 1].text.strip())
+            and items[index + 2].kind == CHAPTER
+        ):
+            text = " ".join(
+                (item.text, items[index + 1].text.strip(), items[index + 2].text)
+            )
+            anchors[" ".join(text.split())] = " ".join(item.text.split())
+            joined.append(replace(item, text=text))
+            index += 3
+            continue
+        joined.append(item)
+        index += 1
+    return joined, anchors
+
+
+def _build_toc(
+    entries: Sequence[BookPageEntry], recurring: set[str] | None = None
+) -> list[TocEntry]:
+    """The generated contents: what a reader looks things up by.
+
+    Book owner's review of the sourcebook (2026-10-07, EL-134): the old
+    contents listed every heading the reader found — 283 entries for Part
+    II, among them the title page's lines, "Page", the dates, the courts
+    and the benches under each case, "JUDGMENT", the book's own running
+    head, "END NOTES", "Index of Subjects" and the index's sub-entries.
+    The owner wanted "a list of the cases".
+
+    Every book loses the apparatus (``_not_a_contents_entry``), the pages
+    of end notes, the sub-entries of an index, and a title repeated on
+    the very next entry. A book of cases — at least half of its titles
+    name a case — goes further: it lists the case titles, in book order,
+    from the body's first page on (the first sheet numbered in arabic),
+    each with the folio printed on its page, keeps a level-two heading
+    only as a part or division of the book, and leaves its indexes out
+    altogether. Any other book keeps its chapters and section headings as
+    before, and its index by its heading.
+    """
+    recurring = recurring or set()
+    included = [entry for entry in entries if not entry.excluded]
+    body_start = next(
+        (
+            index
+            for index, entry in enumerate(included)
+            if entry.display_number.isdigit()
+        ),
+        len(included),
+    )
+    # A recurring head is the *book's* head where it ran before the heading
+    # that repeats it: "A Sourcebook of the Constitutional Law of Ghana"
+    # read as a title on page 972. A novel whose recto heads repeat the
+    # chapter title has the title first and the heads after; that title
+    # stays.
+    first_head: dict[str, int] = {}
+    for index, entry in enumerate(included):
+        for head in entry.running_heads:
+            first_head.setdefault(_head_key(head.text), index)
+    found: list[tuple[int, TocEntry]] = []
+    for index, entry in enumerate(included):
+        if (
+            entry.is_title_page
             or entry.is_copyright_page
             or entry.is_toc_page
             or entry.is_cover
             or entry.is_blank
+            or entry.is_endnotes_page
         ):
             continue
         # The contents list the number a reader will find printed on the
         # page, so it carries the same plain folio the page prints
         # (``printed_label``), never the review's "424?".
-        for title, heading in chapter_headings(entry.items):
-            toc.append(
-                TocEntry(
-                    title=title,
-                    display_number=entry.printed_label,
-                    page_id=entry.page_id,
-                    level=1,
-                    heading=heading if heading != title else None,
+        items, anchors = _parties_joined(entry.items)
+        for title, heading in chapter_headings(items):
+            heading = anchors.get(heading, heading)
+            text = _contents_text(title)
+            found.append(
+                (
+                    index,
+                    TocEntry(
+                        title=text,
+                        display_number=entry.printed_label,
+                        page_id=entry.page_id,
+                        level=1,
+                        heading=heading if heading != text else None,
+                    ),
                 )
             )
         for item in entry.items:
-            if item.kind == SECTION:
-                toc.append(
-                    TocEntry(
-                        title=" ".join(item.text.split()),
-                        display_number=entry.printed_label,
-                        page_id=entry.page_id,
-                        level=2,
+            if item.kind == SECTION and not entry.is_index_page:
+                found.append(
+                    (
+                        index,
+                        TocEntry(
+                            title=_contents_text(item.text),
+                            display_number=entry.printed_label,
+                            page_id=entry.page_id,
+                            level=2,
+                            heading=" ".join(item.text.split()),
+                        ),
                     )
                 )
+    for _, toc_entry in found:
+        if toc_entry.heading == toc_entry.title:
+            toc_entry.heading = None
+    kept = [
+        (index, toc_entry)
+        for index, toc_entry in found
+        if not _not_a_contents_entry(
+            toc_entry.title,
+            {
+                key
+                for key in recurring
+                if first_head.get(key, len(included)) < index
+            },
+        )
+    ]
+    titles = [toc_entry.title for _, toc_entry in kept if toc_entry.level == 1]
+    case_book = bool(titles) and (
+        sum(bool(_CASE_NAME.search(title)) for title in titles)
+        >= max(3, len(titles) / 2)
+    )
+    toc: list[TocEntry] = []
+    for index, toc_entry in kept:
+        if case_book and (
+            index < body_start
+            or included[index].is_index_page
+            or _NOT_TOC_HEADING_PATTERN.match(toc_entry.title)
+            or (toc_entry.level > 1 and not _PART_HEADING.match(toc_entry.title))
+        ):
+            continue
+        if (
+            toc
+            and toc[-1].level == toc_entry.level == 1
+            and toc[-1].page_id == toc_entry.page_id
+            and (
+                _title_continues(toc[-1].title, toc_entry.title)
+                or (
+                    _CASE_NAME.search(toc[-1].title)
+                    and not _CASE_NAME.search(toc_entry.title)
+                    and len(toc_entry.title.split()) <= _TITLE_TAIL_MAX_WORDS
+                )
+            )
+        ):
+            # One title the reader set as two headings: one entry, which
+            # still points at the first heading on the page.
+            previous = toc[-1]
+            if previous.heading is None:
+                previous.heading = previous.title
+            previous.title = f"{previous.title} {toc_entry.title}"
+            continue
+        if (
+            toc
+            and toc[-1].level == toc_entry.level
+            and _head_key(toc[-1].title) == _head_key(toc_entry.title)
+        ):
+            continue
+        toc.append(toc_entry)
     return toc
+
+
+_ALPHABETICAL_CASES = re.compile(
+    r"^alphabetical\s+index\s+of\s+cases\b", re.IGNORECASE
+)
+_CHRONOLOGICAL_INDEX = re.compile(r"\bchronological\s+index\b", re.IGNORECASE)
+CHRONOLOGICAL_INDEX_TITLE = "Chronological Index of Cases Reported"
+
+
+def _index_headings(entry: BookPageEntry) -> list[str]:
+    texts = [
+        item.text for item in entry.items if item.kind in (CHAPTER, SECTION)
+    ]
+    texts.extend(head.text for head in entry.running_heads)
+    lines = _page_lines(entry.items)
+    if lines:
+        texts.append(lines[0])
+    return [" ".join(text.split()) for text in texts]
+
+
+def _chronological_index_place(
+    entries: Sequence[BookPageEntry],
+) -> str | None:
+    """Where a generated chronological index of cases belongs, if anywhere.
+
+    Book owner's review of Part I of the sourcebook (2026-10-07, EL-135):
+    "the chronological index of cases, which must come before the table of
+    contents, is missing". The hard copy's pages v–vi were never
+    photographed: the photographs run from the copyright page straight to
+    the Alphabetical Index of Cases Reported. A chronological index is the
+    list of cases in page order with their printed numbers — exactly what
+    the generated contents of a book of cases is. So when the book has a
+    photographed alphabetical index of cases, no photographed chronological
+    index and no photographed contents page, the generated list takes the
+    missing index's name and place: immediately before the first
+    alphabetical index page. Returns that page's id.
+    """
+    included = [entry for entry in entries if not entry.excluded]
+    if any(entry.is_toc_page for entry in included):
+        return None
+    first_alphabetical: BookPageEntry | None = None
+    for entry in included:
+        headings = _index_headings(entry)
+        if any(_CHRONOLOGICAL_INDEX.search(text) for text in headings):
+            return None
+        if first_alphabetical is None and any(
+            _ALPHABETICAL_CASES.match(text) for text in headings
+        ):
+            first_alphabetical = entry
+    return first_alphabetical.page_id if first_alphabetical else None
 
 
 #: How many pages a notice names one by one before it says "and N more",
@@ -1647,6 +2647,7 @@ def build_book_draft(
             entry.running_header, entry.folio_position = _page_furniture(
                 document
             )
+            entry.running_heads = _running_heads(document)
             if (
                 document.provider == "human_review"
                 and document.model == LEGACY_PLAIN_TEXT_MODEL
@@ -1670,6 +2671,9 @@ def build_book_draft(
                     entry.footnotes,
                     entry.footnote_emphasis,
                 ) = _items_from_document(document)
+                # A page of end notes keeps its notes as its text, where
+                # the photograph has them, not in a footnote band (EL-136).
+                _set_endnotes_as_text(entry, document)
                 versus = versus_line(document)
                 if versus is not None:
                     # Remembered, not acted on: whether this "v" is a
@@ -1734,6 +2738,17 @@ def build_book_draft(
             )
         entries.append(entry)
 
+    notices: list[str] = []
+    # A sheet photographed twice is left out before anything is recognised
+    # or numbered, so the repeat cannot pair the folios or print a page
+    # twice (EL-131). Then the case titles the reader filed as running
+    # heads go back to the top of their pages (EL-132), which needs the
+    # whole book: a head is only a title where it is not the book's own
+    # and the case is new.
+    _leave_out_repeated_photographs(entries, notices)
+    _leave_out_distant_repeats(entries, notices)
+    recurring = recurring_heads(entries)
+    _recover_case_titles(entries, recurring, notices)
     _detect_covers(entries)
     _detect_title_page(entries)
     _detect_copyright_pages(entries)
@@ -1749,7 +2764,6 @@ def build_book_draft(
         ):
             entry.is_blank = True
 
-    notices: list[str] = []
     # A roman folio the neighbouring sheets contradict — above all the "v"
     # of a case name read as page five — is given up before anything is
     # numbered or compared.
@@ -1768,7 +2782,7 @@ def build_book_draft(
     )
     author = str(settings.get("author", "")).strip() or detected_author
 
-    toc = _build_toc(entries)
+    toc = _build_toc(entries, recurring)
     draft = BookDraft(
         title=title,
         author=author,
@@ -1777,6 +2791,25 @@ def build_book_draft(
         notices=notices,
         regenerate_toc=bool(settings.get("regenerate_toc", True)),
     )
+    chronological_before = _chronological_index_place(entries)
+    if chronological_before is not None and draft.regenerate_toc and toc:
+        draft.toc_title = CHRONOLOGICAL_INDEX_TITLE
+        draft.toc_before_page_id = chronological_before
+        draft.notices.append(
+            "No chronological index of cases was photographed, so one is made "
+            f"from the case titles, {len(toc)} entries in page order with "
+            "their printed page numbers, and placed before the Alphabetical "
+            "Index of Cases Reported."
+        )
+    endnote_pages = [
+        entry for entry in draft.included_entries if entry.is_endnotes_page
+    ]
+    if endnote_pages:
+        draft.notices.append(
+            f"{len(endnote_pages)} page(s) of end notes were recognised "
+            f"({_describe_pages(endnote_pages)}). Their notes are set as the "
+            "page's text, in place, rather than at the foot of the page."
+        )
 
     cover_sides = [
         entry.cover_side
@@ -1935,16 +2968,44 @@ def build_render_plan(draft: BookDraft) -> list[RenderPage]:
             continue
         plan.append(RenderPage(RENDER_PAGE, entry))
 
-    if rebuilt_toc and not has_original_toc:
+    before = next(
+        (
+            index
+            for index, page in enumerate(plan)
+            if draft.toc_before_page_id is not None
+            and page.entry is not None
+            and page.entry.page_id == draft.toc_before_page_id
+        ),
+        None,
+    )
+    if rebuilt_toc and not has_original_toc and before is not None:
+        # The generated list stands in for an index the photographs
+        # missed, so it goes where that index was: right before the
+        # alphabetical index of cases (EL-135).
+        plan.insert(before, RenderPage(RENDER_GENERATED_TOC))
+    elif rebuilt_toc and not has_original_toc:
         # The book itself has no contents page: put the generated one
-        # where a printer would — right after the title page.
+        # where a printer would — after the title leaf, that is after the
+        # title page *and* the copyright page printed on its verso, and so
+        # before any index or other front matter that follows. It used to
+        # go straight after the title page, which on the sourcebook's Part
+        # II split the title from its own copyright verso and threw every
+        # later recto onto a verso (owner's review, 2026-10-07).
         insert_at = 0
         for index, page in enumerate(plan):
-            if page.kind in (RENDER_COVER, RENDER_GENERATED_TITLE) or (
-                page.entry is not None and page.entry.is_title_page
-            ):
+            opening = page.kind in (
+                RENDER_COVER,
+                RENDER_GENERATED_TITLE,
+                RENDER_GENERATED_COPYRIGHT,
+            ) or (
+                page.entry is not None
+                and page.entry.is_cover
+                or page.entry is not None
+                and (page.entry.is_title_page or page.entry.is_copyright_page)
+            )
+            if opening:
                 insert_at = index + 1
-            elif index >= insert_at and insert_at:
+            elif insert_at:
                 break
         plan.insert(insert_at, RenderPage(RENDER_GENERATED_TOC))
 
@@ -1955,6 +3016,7 @@ def build_render_plan(draft: BookDraft) -> list[RenderPage]:
 
 __all__ = [
     "BOOK_BATCH_KIND",
+    "CHRONOLOGICAL_INDEX_TITLE",
     "UNTITLED_BOOK",
     "BookDraft",
     "BookPageEntry",

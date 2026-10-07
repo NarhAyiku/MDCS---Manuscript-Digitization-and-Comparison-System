@@ -484,5 +484,255 @@ class FootnoteEmphasisTests(unittest.TestCase):
         self.assertFalse(any(run.bold for run in note.runs))
 
 
+#: Part I of the sourcebook, sheet 739 (folio 731, the first page of the
+#: Index of Subjects), as the reader carried it under prompt v6: the main
+#: heading in the label, one printed line per "\n", the indent as leading
+#: spaces, the dots and numbers inside the text (EL-137).
+SUBJECTS_739 = (
+    (
+        "Act of Parliament",
+        "  Invalidity of\n"
+        "      Consequential invalidity of minister’s order\n"
+        "            thereunder ........................................425",
+        (0.108, 0.14, 0.742, 0.102),
+    ),
+    (
+        "Arbitration",
+        "  Judgment refusing to set award aside\n"
+        "      Estoppel per rem judicatam ..............................151\n"
+        "  Jurisdiction of arbitrator .................................151",
+        (0.105, 0.229, 0.744, 0.099),
+    ),
+    (
+        "Arrest and false imprisonment",
+        "  Definition of arrest ...................................114,647\n"
+        "  Nature of false imprisonment ...........................114,647\n"
+        "  Malice\n"
+        "      False complaint .........................................647\n"
+        "      Inability to inform suspect of the ground of his arrest .................647",
+        (0.103, 0.339, 0.747, 0.131),
+    ),
+)
+
+#: Part II, sheet 9: the Chronological Index of Cases Reported.
+CHRONOLOGICAL_LINE = (
+    "Republic v. Special Tribunal; Ex parte Forson"
+    "........................................1628"
+)
+
+
+def subjects_item(label: str, text: str, box, **changes) -> PageItem:
+    """A sheet-739 block as the draft carries it: the flow joins the label
+    to the text with one space and strips the result."""
+    return PageItem(
+        SPECIAL,
+        f"{label} {text}".strip(),
+        block_kind="special_passage",
+        role="list",
+        box=box,
+        label=label,
+        **changes,
+    )
+
+
+class IndexLineTests(unittest.TestCase):
+    """An index's printed lines are read back off the reading: levels,
+    headings, entries and page numbers (EL-137)."""
+
+    def test_the_label_is_a_heading_of_its_own_over_three_levels(self) -> None:
+        label, text, box = SUBJECTS_739[0]
+        lines = page_facsimile.index_lines(subjects_item(label, text, box))
+        self.assertEqual(
+            [(line.level, line.text, line.pages, line.heading) for line in lines],
+            [
+                (0, "Act of Parliament", None, True),
+                (1, "Invalidity of", None, True),
+                (2, "Consequential invalidity of minister’s order", None, True),
+                (3, "thereunder", "425", False),
+            ],
+        )
+
+    def test_sub_entries_keep_their_levels_and_numbers(self) -> None:
+        label, text, box = SUBJECTS_739[2]
+        lines = page_facsimile.index_lines(subjects_item(label, text, box))
+        self.assertEqual(
+            [(line.level, line.text, line.pages) for line in lines],
+            [
+                (0, "Arrest and false imprisonment", None),
+                (1, "Definition of arrest", "114,647"),
+                (1, "Nature of false imprisonment", "114,647"),
+                (1, "Malice", None),
+                (2, "False complaint", "647"),
+                (2, "Inability to inform suspect of the ground of his arrest", "647"),
+            ],
+        )
+        malice = lines[3]
+        self.assertTrue(malice.heading)
+        self.assertFalse(malice.bold, "a sub-heading is plain, as photographed")
+
+    def test_the_main_heading_is_bold_only_when_the_reading_says_or_predates_v7(self) -> None:
+        label, text, box = SUBJECTS_739[1]
+        old = page_facsimile.index_lines(subjects_item(label, text, box))
+        self.assertTrue(old[0].bold, "prompt v6: bold, as the book sets it")
+        plain = page_facsimile.index_lines(
+            subjects_item(label, text, box, alignment="left")
+        )
+        self.assertFalse(plain[0].bold, "v7 said nothing bold: plain")
+        bold = page_facsimile.index_lines(
+            subjects_item(
+                label, text, box, alignment="left",
+                emphasis=[EmphasisSpan(text="Arbitration", style="bold")],
+            )
+        )
+        self.assertTrue(bold[0].bold)
+        self.assertFalse(any(line.bold for line in bold[1:]))
+
+    def test_a_chronological_index_line(self) -> None:
+        item = PageItem(
+            SPECIAL,
+            CHRONOLOGICAL_LINE + "\nTuffuor v. Attorney-General.............1657",
+            block_kind="special_passage",
+            role="list",
+        )
+        lines = page_facsimile.index_lines(item)
+        self.assertEqual(
+            [(line.level, line.text, line.pages) for line in lines],
+            [
+                (0, "Republic v. Special Tribunal; Ex parte Forson", "1628"),
+                (0, "Tuffuor v. Attorney-General", "1657"),
+            ],
+        )
+
+    def test_an_abbreviations_full_stop_stays_with_the_entry(self) -> None:
+        match = page_facsimile.INDEX_LEADER_LINE.match(
+            "Ware v. Ofori-Atta & Ors. .................................................425"
+        )
+        self.assertEqual(match["text"], "Ware v. Ofori-Atta & Ors.")
+        self.assertEqual(match["pages"], "425")
+
+    def test_collapsed_leaders_are_read_when_most_lines_end_in_numbers(self) -> None:
+        item = PageItem(
+            SPECIAL,
+            "N Nana Essell Tawiah III v Kwesi Ewudzi. 168\n"
+            "Ndasuah and others v Adazie and others 442\n"
+            "Nyako v Minister of Local Government 262",
+            block_kind="special_passage",
+            role="list",
+            label="N",
+        )
+        lines = page_facsimile.index_lines(item)
+        self.assertEqual([line.pages for line in lines], [None, "168", "442", "262"])
+
+    def test_a_lettered_list_and_a_list_of_years_are_untouched(self) -> None:
+        for text in (
+            "(a) the first ground\n(b) the second ground",
+            "Independence Constitution 1957\nRepublican Constitution 1960\n"
+            "Second Republic Constitution 1969",
+            # Part I sheet 307: a cross is a signature, not a folio.
+            "(mkd) Kwabena Ofe Krontihene  ..  ..  Their\n"
+            "(mkd) Adjua Tenewah Ohemaa  ..  ..  X",
+        ):
+            item = PageItem(SPECIAL, text, block_kind="special_passage", role="list")
+            self.assertIsNone(page_facsimile.index_lines(item), text)
+        quotation_item = quotation(text="See p. 12 ........ 14")
+        self.assertIsNone(page_facsimile.index_lines(quotation_item))
+
+    def test_a_one_line_paragraph_with_a_leader_is_an_index_line(self) -> None:
+        item = PageItem(
+            PARAGRAPH,
+            "Meaning of expression “under colour of his office” ......312",
+            style="first-line-indent:yes",
+        )
+        (line,) = page_facsimile.index_lines(item)
+        self.assertEqual((line.level, line.pages), (1, "312"))
+        heading = PageItem(PARAGRAPH, "Treason")
+        self.assertIsNone(page_facsimile.index_lines(heading))
+        (line,) = page_facsimile.index_lines(heading, page_is_index=True)
+        self.assertEqual((line.level, line.text, line.pages), (0, "Treason", None))
+
+
+def index_page() -> BookDraft:
+    """Sheet 739 as one photographed page of a book."""
+    title = PageItem(
+        SECTION, "Index of Subjects", block_kind="page_header", role="title",
+        box=(0.402, 0.109, 0.171, 0.021),
+    )
+    items = [title] + [subjects_item(*block) for block in SUBJECTS_739]
+    entry = BookPageEntry(
+        page_id="p739",
+        name="0738-upload",
+        position=1,
+        printed_number=731,
+        display_number="731",
+        number_source=NUMBER_PRINTED,
+        section=BODY,
+        items=items,
+        has_reading=True,
+    )
+    return BookDraft(title="Sourcebook", author="", entries=[entry])
+
+
+class PlannedIndexTests(unittest.TestCase):
+    """The planner counts each index line as one line and runs the block
+    across the full measure; the PDF sets the numbers flush right behind a
+    dot leader, the main heading on its own line, each level further in."""
+
+    def test_each_index_line_is_one_planned_line(self) -> None:
+        measurer, _ = complete_book_export._reportlab_measurer(set())
+        _, layouts = page_facsimile.plan_book(index_page(), measurer)
+        (layout,) = layouts.values()
+        indexes = [block for block in layout.blocks if block.index]
+        self.assertEqual(len(indexes), 3)
+        for block in indexes:
+            self.assertEqual(block.lines, len(block.index))
+            self.assertEqual(block.height, round(block.lines * block.leading, 2))
+            self.assertEqual((block.x, block.width), (0.0, layout.metrics.measure))
+        self.assertTrue(layout.fits)
+
+    def test_the_pdf_sets_numbers_flush_right_behind_a_leader(self) -> None:
+        import pymupdf
+
+        draft = index_page()
+        measurer, _ = complete_book_export._reportlab_measurer(set())
+        metrics, _ = page_facsimile.plan_book(draft, measurer)
+        pdf = pymupdf.open(
+            stream=complete_book_export.complete_book_pdf_bytes(draft),
+            filetype="pdf",
+        )
+        self.addCleanup(pdf.close)
+        page = next(page for page in pdf if "Act of Parliament" in page.get_text())
+        spans = [
+            span
+            for block in page.get_text("dict")["blocks"]
+            for line in block.get("lines", [])
+            for span in line["spans"]
+            if span["text"].strip()
+        ]
+
+        def span(text: str) -> dict:
+            return next(item for item in spans if item["text"].strip() == text)
+
+        right = metrics.left + metrics.measure
+        for number in ("425", "151", "114,647", "647"):
+            self.assertAlmostEqual(span(number)["bbox"][2], right, delta=1.0, msg=number)
+        self.assertTrue(
+            any(
+                set(item["text"].replace(" ", "")) == {"."}
+                and len(item["text"].replace(" ", "")) > 10
+                for item in spans
+            ),
+            "a dot leader",
+        )
+        heading, first = span("Act of Parliament"), span("Invalidity of")
+        self.assertIn("Bold", heading["font"])
+        self.assertNotIn("Bold", first["font"])
+        self.assertGreater(first["bbox"][1], heading["bbox"][3] - 1, "its own line")
+        deeper = span("Consequential invalidity of minister’s order")
+        self.assertGreater(first["bbox"][0], heading["bbox"][0] + 10)
+        self.assertGreater(deeper["bbox"][0], first["bbox"][0] + 10)
+        # The number sits on its entry's line.
+        self.assertAlmostEqual(span("425")["bbox"][3], span("thereunder")["bbox"][3], delta=1.0)
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

@@ -4155,3 +4155,45 @@ close-up-check failure.
   rewrite to the span fragments too.
 - **Prevention / next check:** a fixture that sets the attribute on every
   block kind, not only body paragraphs.
+
+## EL-131 to EL-138 — The book owner's review of Volume Two, Parts I and II (2026-10-07)
+
+- **Date:** 2026-10-07
+- **Status:** Resolved in code (branch `feature/owner-review-fixes`)
+- **Area:** Complete-book assembly, typesetting, Word edition
+- **Observation:** The owner reviewed the old 1,434-page export and listed
+  repeated and missing front matter, missing cases in the contents, a cut-short
+  chronological index, 40 of 86 end notes, a garbled subject index, and asked
+  for Word. Diagnosed on both real books (a1159938, 2782009f) with today's code.
+- **Learning:**
+  - **EL-131** A sheet photographed twice is a page printed twice. Part II's
+    first 22 sheets were 11 pairs; Part I re-shot printed pages 405–436 later in
+    the book (sheets 413–444) and never shot 373–404. Detect repeats by folio
+    plus near-identical words, adjacent or not; keep the clearer reading,
+    leave the other out reversibly, and say plainly which pages were never
+    photographed. Unnumbered sheets that open the body take the arabic count.
+  - **EL-132** A capitalised running head on a case's first page is that
+    case's title (OSMAN v. TEDAM, DARKWA v. THE REPUBLIC); decided across the
+    book, guarded so a novel's recto heads stay heads.
+  - **EL-133** An index's unheaded pages look exactly like a contents page;
+    index-ness carries from page to page, and only a page headed Contents is
+    ever replaced.
+  - **EL-134** A contents built from every heading is the reader's notes: a
+    case book's contents is its case titles (283 entries became 86).
+  - **EL-135** When the chronological index was never photographed and the
+    alphabetical one was, the generated case list takes its name and place.
+  - **EL-136** A page of nothing but notes cannot be set in a footnote band;
+    end-note pages' notes are body text (all 83 the reading holds now print).
+  - **EL-137** An index's structure lives in the label, the leading spaces and
+    the leader before the numbers; set index lines with levels and a right
+    dot-leader (a real tab stop in Word).
+  - **EL-138** Metric-twin fonts give the same line breaks, not the same
+    pages: Word ran Part I to 845 pages against 767 because it will not let a
+    last line past the bottom margin and gives unstyled paragraphs 10pt-after,
+    1.15 spacing; a two-digit footnote marker also lost its second digit. Set
+    the Word margin to the plan's allowance and every paragraph's spacing
+    explicitly; restart footnote numbers on each page.
+- **Prevention / next check:** Word's own page count of the rebuilt files has
+  not been re-measured after the fixes (automating Word kept stopping on
+  dialogs); the XML is pinned by `tests/test_word_page_fidelity.py`. Check one
+  volume's page count by opening it in Word before sending it to the owner.

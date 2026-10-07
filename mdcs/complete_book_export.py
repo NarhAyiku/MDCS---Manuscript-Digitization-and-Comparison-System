@@ -89,6 +89,7 @@ from mdcs.page_facsimile import (
     PageLayout,
     PlacedBlock,
     flowed_text,
+    index_line_reserve,
     plan_book,
 )
 
@@ -161,6 +162,34 @@ _SERIF_FONT_CANDIDATES = (
 _BOOK_LANGUAGE = "en-GB"
 
 _BLANK_NOTE = "This page is blank in the original book."
+
+#: The contents page in Word, set as the PDF's ``TocLine`` sets it: 10.5pt
+#: type on a 15pt line with 3pt between entries, and the gap the PDF leaves
+#: under the title. Inherited spacing made Word's contents four pages longer
+#: than the PDF's (EL-138).
+_TOC_SIZE = 10.5
+_TOC_LEADING = 15.0
+_TOC_ENTRY_GAP = 3.0
+_TOC_GAP_AFTER_TITLE = 18.0
+
+
+def _word_footer_distance(metrics) -> float:
+    """Where Word's footer (the folio) sits above the page's bottom edge.
+
+    Word lets body text run down to whichever is higher: the bottom margin,
+    or the top of the footer. The page plan lets a page's last line run up
+    to half a line past the book's margin, and Word's line box for that line
+    reaches about a sixth of a line further than the PDF's ink — so the
+    footer's top sits two thirds of a line below the book's margin, and the
+    folio, on its single-spaced line, lands where the PDF prints it to
+    within a point or two. Measured on Part I in Word itself: 845 pages
+    against the PDF's 767 before, no page run on after (EL-138).
+    """
+    folio_line = 1.15 * 0.95 * metrics.body_size
+    return max(
+        0.25 * metrics.bottom,
+        metrics.bottom - (2.0 / 3.0) * metrics.leading - folio_line,
+    )
 
 #: Page furniture modes, deciding what the header and footer carry.
 _MODE_DISPLAY = "display"  # covers, title pages, edition notice: nothing
@@ -313,7 +342,13 @@ def _split_footnote_marker(footnote: str) -> tuple[str, str]:
         return "", ""
     marker = ""
     for character in text:
-        if character in _FOOTNOTE_MARKS or (character.isdigit() and not marker):
+        # A number is the whole number: "13 (1938) 4 W.A.C.A." is note 13,
+        # not note 1 reading "3 (1938)…", which is what 62 of Part I's 112
+        # Word footnotes said until 2026-10-07 (EL-138).
+        if character in _FOOTNOTE_MARKS or (
+            character.isdigit()
+            and (not marker or (marker.isascii() and marker.isdigit()))
+        ):
             marker += character
             continue
         break
@@ -597,11 +632,11 @@ def complete_book_docx_bytes(
         enable_hyphenation,
         enable_ligatures,
         normalise_raised_characters,
+        restart_footnotes_each_page,
         safe_anchor,
         set_kerning,
         set_language,
         set_leading,
-        update_fields_on_open,
     )
 
     ink = RGBColor(*INK_RGB)
@@ -632,22 +667,36 @@ def complete_book_docx_bytes(
     first_section.page_width = Emu(int(metrics.page_width * 12700))
     first_section.page_height = Emu(int(metrics.page_height * 12700))
     first_section.header_distance = Inches(0.35)
-    first_section.footer_distance = Inches(0.3)
+    first_section.footer_distance = Pt(_word_footer_distance(metrics))
     text_width = Pt(metrics.measure)
 
-    def set_margins(section, *, bleed: bool) -> None:
+    def set_margins(section, *, bleed: bool, flowing: bool = False) -> None:
         """The book's margins — or none, for a page that is one photograph.
 
         Set on every section rather than once, because a new section clones
         the one before it: a zero-margin cover would otherwise hand its
         margins to the title page behind it.
+
+        ``flowing`` is for the generated contents, which runs over as many
+        pages as it needs: the PDF's frame stops at the book's own margin,
+        so Word's must too, or Word fits an entry more on every page.
         """
         if bleed:
             section.top_margin = section.bottom_margin = Pt(0)
             section.left_margin = section.right_margin = Pt(0)
             return
         section.top_margin = Pt(metrics.body_top)
-        section.bottom_margin = Pt(metrics.bottom)
+        # One line lower than the PDF's margin. The page plan accepts a page
+        # whose last line runs up to half a line past the margin, and the
+        # PDF draws it there; Word treats the margin as a wall and carried
+        # that one line onto a page of its own — 71 extra pages in Part I
+        # (EL-138). The folio's footer, not this margin, now bounds the text.
+        section.bottom_margin = Pt(
+            metrics.bottom
+            if flowing
+            else max(0.0, metrics.bottom - metrics.leading)
+        )
+        section.footer_distance = Pt(_word_footer_distance(metrics))
         section.left_margin = Pt(metrics.left)
         section.right_margin = Pt(metrics.page_width - metrics.right)
 
@@ -655,6 +704,13 @@ def complete_book_docx_bytes(
     normal.font.name = serif_name
     normal.font.size = Pt(metrics.body_size)
     normal.font.color.rgb = ink
+    # The default template gives every paragraph 10pt after and 1.15 line
+    # spacing. Every paragraph written without a style of its own — the
+    # contents entries, centred lines, the blank-page note — inherited it,
+    # and the contents alone ran four pages longer than the PDF's (EL-138).
+    normal.paragraph_format.space_before = Pt(0)
+    normal.paragraph_format.space_after = Pt(0)
+    normal.paragraph_format.line_spacing = 1.0
 
     body_style = document.styles.add_style(
         "MDCS Book Body", WD_STYLE_TYPE.PARAGRAPH
@@ -680,11 +736,26 @@ def complete_book_docx_bytes(
     # Untagged, a book of Ghanaian material is proofed against Word's default
     # and underlined as misspelled almost throughout.
     set_language(document, _BOOK_LANGUAGE)
-    update_fields_on_open(document)
+    # No "update fields on open": the book carries no field (its contents
+    # is typed out against the printed folios), and the flag made Word ask
+    # "This document contains fields that may refer to other files" every
+    # time the file was opened — a question the book's author should never
+    # be put (EL-138).
 
     # Real Word footnotes, kept in a part of their own, so they renumber and
     # follow their reference instead of sitting as small text at a page foot.
     notes = Footnotes(document)
+    # The notes are set as the page plan sets them (``page_facsimile``:
+    # 0.85 of the body's size and leading), on an exact line. Left to the
+    # template they inherited 1.15 spacing and a full page of notes ran on
+    # to the next (EL-138).
+    for style in document.styles:
+        if style.style_id == "FootnoteText":
+            style.font.name = serif_name
+            style.font.size = Pt(round(metrics.body_size * 0.85, 2))
+            style.paragraph_format.space_before = Pt(0)
+            style.paragraph_format.space_after = Pt(0)
+            style.paragraph_format.line_spacing = Pt(round(metrics.leading * 0.85, 2))
 
     alignments = {
         "left": WD_ALIGN_PARAGRAPH.LEFT,
@@ -761,6 +832,20 @@ def complete_book_docx_bytes(
 
     def furnish(section, spec: _Furniture) -> None:
         set_vertical(section, spec.vertical)
+        # The running header stands where the photograph shows it, as in
+        # the PDF — but never so low that its line reaches the text block,
+        # which would make Word push the page's first line down.
+        # A folio alone in the top strip sits on the PDF's baseline for it,
+        # a line and a half above the text.
+        header_top = (
+            metrics.body_top - 1.5 * metrics.leading - 0.9 * metrics.body_size
+        )
+        if spec.mode == _MODE_NORMAL and spec.header is not None:
+            header_top = min(
+                spec.header.top,
+                metrics.body_top - 1.2 * spec.header.size,
+            )
+        section.header_distance = Pt(max(0.0, header_top))
         head: dict[str, object] = {"left": None, "center": None, "right": None}
         foot: dict[str, object] = {"left": None, "center": None, "right": None}
         if spec.mode == _MODE_NORMAL:
@@ -889,26 +974,51 @@ def complete_book_docx_bytes(
             centered_line(line, size=8.5, color=muted)
 
     def render_generated_toc() -> None:
-        styled_heading("Contents", 1, center=True)
-        document.add_paragraph()
+        # "Contents", or the chronological index of cases it stands in for
+        # when the photographs missed that index (EL-135).
+        styled_heading(draft.toc_title, 1, center=True)
+        document.add_paragraph().paragraph_format.space_after = Pt(
+            _TOC_GAP_AFTER_TITLE
+        )
         for entry in draft.toc:
             paragraph = document.add_paragraph()
-            paragraph.paragraph_format.tab_stops.add_tab_stop(
+            # Set as the PDF sets a contents line (``TocLine``): 10.5pt type
+            # on 15pt, and 3pt between entries, so both editions give the
+            # contents the same number of pages (EL-138). An entry is never
+            # split over two pages: the PDF's line cannot be, and a title
+            # broken across a page turn is hard to read.
+            fmt = paragraph.paragraph_format
+            fmt.keep_together = True
+            fmt.space_before = Pt(0)
+            fmt.space_after = Pt(_TOC_ENTRY_GAP)
+            fmt.line_spacing = Pt(_TOC_LEADING)
+            fmt.tab_stops.add_tab_stop(
                 text_width, WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS
             )
             if entry.level > 1:
                 paragraph.paragraph_format.left_indent = Inches(0.3)
+            # The title wraps short of the number's column, as the PDF's
+            # does (its width less the number and 0.4in); the tab stop past
+            # the right indent still carries the leader and the number.
+            # Wrapping across the full measure gave long case names fewer
+            # lines than the PDF's, and the contents a page fewer.
+            number = entry.display_number or "—"
+            fmt.right_indent = Pt(
+                measurer(number, _TOC_SIZE, False, False) + 0.4 * 72
+            )
             anchor = anchors.get(entry.target)
             if anchor:
                 title_part = add_internal_link(paragraph, entry.title, anchor)
             else:
                 title_part = paragraph.add_run(entry.title)
             title_part.font.name = serif_name
+            title_part.font.size = Pt(_TOC_SIZE)
             if entry.level == 1:
                 title_part.font.bold = True
-            paragraph.add_run("\t")
-            number_part = paragraph.add_run(entry.display_number or "—")
+            paragraph.add_run("\t").font.size = Pt(_TOC_SIZE)
+            number_part = paragraph.add_run(number)
             number_part.font.name = serif_name
+            number_part.font.size = Pt(_TOC_SIZE)
             number_part.font.color.rgb = muted
 
     def render_blank_note() -> None:
@@ -953,10 +1063,61 @@ def complete_book_docx_bytes(
             )
         return paragraph
 
+    def add_index_block(block: PlacedBlock, *, space_before: float) -> list:
+        """An index block as Word paragraphs, one per printed line.
+
+        Each is indented by its level and carries one right-aligned tab
+        stop with a dot leader at the text block's right edge; a line with
+        numbers is written "entry<TAB>numbers". So Word draws the leader
+        and keeps the numbers flush right however the owner edits the
+        entry — which is how a typesetter builds an index in Word, and why
+        the reader's own dots are not copied into the text (EL-137). The
+        right indent keeps a wrapped entry clear of the numbers' column
+        and hangs it under its own indent; the tab stop beyond the right
+        indent still takes the numbers, as in Word's own contents styles.
+        """
+        paragraphs = []
+        for number, line in enumerate(block.index or []):
+            paragraph = document.add_paragraph(style=body_style)
+            fmt = paragraph.paragraph_format
+            fmt.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            fmt.left_indent = Pt(line.level * block.index_step)
+            fmt.right_indent = Pt(
+                index_line_reserve(line.pages, block.size, measurer)
+            )
+            fmt.first_line_indent = Pt(0)
+            fmt.space_before = Pt(max(0.0, space_before) if number == 0 else 0.0)
+            fmt.space_after = Pt(0)
+            fmt.line_spacing = Pt(block.leading)
+            fmt.keep_with_next = line.heading
+            fmt.keep_together = False
+            fmt.widow_control = False
+            fmt.tab_stops.add_tab_stop(
+                Pt(metrics.measure), WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS
+            )
+            for run in line.runs:
+                styled_run(
+                    paragraph,
+                    run.text,
+                    size=block.size,
+                    bold=run.bold or line.bold,
+                    italic=run.italic,
+                )
+            if line.pages:
+                styled_run(paragraph, "\t" + line.pages, size=block.size)
+            paragraphs.append(paragraph)
+        return paragraphs
+
     def render_facsimile(entry: BookPageEntry, layout: PageLayout) -> list:
         body_paragraphs: list = []
         cursor = metrics.body_top
         for block in layout.blocks:
+            if block.index:
+                body_paragraphs.extend(
+                    add_index_block(block, space_before=block.top - cursor)
+                )
+                cursor = block.bottom
+                continue
             paragraph = add_block(block, space_before=block.top - cursor)
             cursor = block.bottom
             if block.item.kind not in (CHAPTER, SECTION):
@@ -1042,18 +1203,28 @@ def complete_book_docx_bytes(
             # Planted where the original called it when the marker can be
             # found; otherwise attached to the last paragraph of this page,
             # which is the page Word will foot the note on either way.
+            #
+            # Either way the note prints the original's own marker, not
+            # Word's running count (EL-138).
             placed = False
             for paragraph in body_paragraphs:
-                if notes.add_at_marker(paragraph, marker, note_text, note_runs):
+                if notes.add_at_marker(
+                    paragraph, marker, note_text, note_runs, keep_marker=True
+                ):
                     placed = True
                     break
             if not placed:
-                target = (
-                    body_paragraphs[-1]
-                    if body_paragraphs
-                    else document.add_paragraph()
+                if not body_paragraphs:
+                    # A page with notes and no text of its own: one quiet
+                    # paragraph carries all their references. A paragraph
+                    # per note pushed a page of notes onto a second page.
+                    holder = document.add_paragraph()
+                    holder.paragraph_format.space_after = Pt(0)
+                    holder.paragraph_format.line_spacing = Pt(metrics.leading)
+                    body_paragraphs.append(holder)
+                notes.add(
+                    body_paragraphs[-1], note_text, note_runs, mark=marker or None
                 )
-                notes.add(target, note_text, note_runs)
 
         if include_images:
             photo = _resolve_image(image_path_for, entry.page_id)
@@ -1101,8 +1272,13 @@ def complete_book_docx_bytes(
             photo = _resolve_image(image_path_for, page.entry.page_id)
             if photo is not None:
                 cover_photo = _cover_image(photo, cover)
-        set_margins(section, bleed=cover_photo is not None)
+        set_margins(
+            section,
+            bleed=cover_photo is not None,
+            flowing=page.kind == RENDER_GENERATED_TOC,
+        )
         furnish(section, spec)
+        restart_footnotes_each_page(section)
         if page.kind == RENDER_COVER and page.entry is not None:
             if cover_photo is not None:
                 add_cover_photo(cover_photo)
@@ -1468,6 +1644,102 @@ def complete_book_pdf_bytes(
         )
         return Paragraph(markup(block), style)
 
+    class IndexBlock(Flowable):
+        """An index block, set line by line the way the book prints it.
+
+        Each line is indented by its level; its entry wraps, hanging under
+        its own indent, in the column left of its numbers; a dot leader runs
+        from the end of the entry's last line to the numbers, which stand
+        flush with the text block's right edge (EL-137). A Paragraph cannot
+        set a right-aligned number behind a leader, and the reader's own
+        dots and spaces — collapsed by the Paragraph — were why the numbers
+        of the real Index of Subjects sat ragged after the entries (owner's
+        review 2026-10-07). The leader's dots are set right-aligned against
+        the numbers, so they line up from one line to the next as printed
+        dots do. The entries wrap at the same width the planner counted
+        (``index_line_count``), so the plan's line count is what is drawn.
+        """
+
+        def __init__(self, block: PlacedBlock):
+            Flowable.__init__(self)
+            self.block = block
+            self.parts: list[tuple] = []
+
+        def wrap(self, available_width, available_height):
+            block = self.block
+            self.width = block.width
+            self.parts = []
+            total = 0.0
+            for line in block.index or []:
+                indent = line.level * block.index_step
+                reserve = index_line_reserve(line.pages, block.size, measurer)
+                column = max(block.width - indent - reserve, 0.25 * block.width)
+                paragraph = None
+                count = 1
+                last_width = 0.0
+                if line.text:
+                    style_counter["n"] += 1
+                    paragraph = Paragraph(
+                        runs_markup(line.runs, bold=line.bold),
+                        ParagraphStyle(
+                            f"Index{style_counter['n']}",
+                            fontName=body_font,
+                            fontSize=block.size,
+                            leading=block.leading,
+                            alignment=TA_LEFT,
+                            textColor=ink,
+                            spaceBefore=0,
+                            spaceAfter=0,
+                            splitLongWords=1,
+                        ),
+                    )
+                    _, height = paragraph.wrap(column, page_height)
+                    count = max(1, int(round(height / block.leading)))
+                    widths = paragraph.getActualLineWidths0()
+                    last_width = widths[-1] if widths else 0.0
+                self.parts.append((line, indent, paragraph, count, last_width))
+                total += count * block.leading
+            self.height = total
+            return (block.width, total)
+
+        def draw(self):
+            canvas = self.canv
+            block = self.block
+            size = block.size
+            dot = pdfmetrics.stringWidth(".", body_font, size)
+            pitch = dot + 0.15 * size
+            top = self.height
+            for line, indent, paragraph, count, last_width in self.parts:
+                height = count * block.leading
+                if paragraph is not None:
+                    paragraph.drawOn(canvas, indent, top - height)
+                # reportlab's first baseline sits one font size below the
+                # paragraph's top, each further one a leading lower.
+                baseline = top - size - (count - 1) * block.leading
+                if line.pages:
+                    canvas.saveState()
+                    canvas.setFillColor(ink)
+                    canvas.setFont(body_font, size)
+                    canvas.drawRightString(block.width, baseline, line.pages)
+                    numbers = pdfmetrics.stringWidth(line.pages, body_font, size)
+                    end = block.width - numbers - 0.3 * size
+                    start = indent + last_width + (0.3 * size if line.text else 0.0)
+                    dots = int((end - start) // pitch) if end > start else 0
+                    if dots > 0:
+                        text = canvas.beginText(end - dots * pitch + (pitch - dot), baseline)
+                        text.setFont(body_font, size)
+                        text.setCharSpace(pitch - dot)
+                        text.textOut("." * dots)
+                        canvas.drawText(text)
+                    canvas.restoreState()
+                top -= height
+
+    def block_flowable(block: PlacedBlock):
+        """The flowable that sets one placed block."""
+        if block.index:
+            return IndexBlock(block)
+        return paragraph_for(block)
+
     # ---- page furniture -------------------------------------------------
     # The story tells the page painter what the current page carries; a
     # page that overflows keeps its furniture on the continuation, which
@@ -1610,7 +1882,7 @@ def complete_book_pdf_bytes(
             # exactly the difference rather than overprinting.
             shift = 0.0
             for block in self.layout.blocks:
-                paragraph = paragraph_for(block)
+                paragraph = block_flowable(block)
                 _, height = paragraph.wrapOn(canvas, block.width, page_height)
                 top = block.top + shift
                 y = top_of_frame - (top - metrics.body_top) - height
@@ -1640,7 +1912,7 @@ def complete_book_pdf_bytes(
             gap = block.top - cursor
             if gap > 0.5:
                 flowables.append(Spacer(1, gap))
-            flowables.append(paragraph_for(block))
+            flowables.append(block_flowable(block))
             cursor = block.bottom
         if layout.footnotes:
             flowables.append(Spacer(1, 0.12 * inch))
@@ -1925,9 +2197,9 @@ def complete_book_pdf_bytes(
                     continue
                 story.append(Paragraph(escaped(line), notice_style))
         elif page.kind == RENDER_GENERATED_TOC:
-            story.append(Anchor("contents", "Contents"))
+            story.append(Anchor("contents", draft.toc_title))
             story.append(Spacer(1, 0.5 * inch))
-            story.append(Paragraph("Contents", heading1_style))
+            story.append(Paragraph(escaped(draft.toc_title), heading1_style))
             story.append(Spacer(1, 0.25 * inch))
             # Each entry links to its page, so the contents navigate.
             for entry in draft.toc:
