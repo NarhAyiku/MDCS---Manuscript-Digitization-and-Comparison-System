@@ -42,6 +42,7 @@ from mdcs.core import (
 from mdcs.layout import layout_to_plain_text
 from mdcs.reference_reading import _render_pdf_pages, is_pdf
 from mdcs.vlm import VLMError, process_manuscript_vlm
+from mdcs.natural_order import natural_sorted
 
 ProgressCallback = Callable[[str], None]
 
@@ -130,9 +131,10 @@ def list_book_uploads(store: ProjectStore) -> list[Path]:
     uploads_dir = store.reference_uploads_dir
     if not uploads_dir.is_dir():
         return []
-    return sorted(
+    # By what the numbers in the names mean: `page100` after `page5`.
+    return natural_sorted(
         (path for path in uploads_dir.iterdir() if path.is_file()),
-        key=lambda path: path.name.lower(),
+        key=lambda path: path.name,
     )
 
 

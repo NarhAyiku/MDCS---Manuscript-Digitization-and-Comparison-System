@@ -42,6 +42,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
+from mdcs.natural_order import natural_sorted
+
 #: PDF pages are rendered at about 300 DPI, matching the scanned-reference
 #: reader. Below roughly 200 DPI small print starts to cost accuracy; above
 #: 300 the extra pixels are discarded by the reading pipeline anyway.
@@ -382,9 +384,15 @@ def _container_members(
         ) from exc
 
     with archive:
+        # Numeric order, not textual: a zip of `1.jpg`…`100.jpg` sorts as
+        # 1, 10, 100, 11, 2 as text, and Word's own `image1`…`image10` does
+        # the same past nine. The page order of the finished book is
+        # decided right here.
         entries = [
             info
-            for info in sorted(archive.infolist(), key=lambda item: item.filename)
+            for info in natural_sorted(
+                archive.infolist(), key=lambda item: item.filename
+            )
             if not info.is_dir() and info.file_size > 0
         ]
         if len(entries) > MAX_CONTAINER_MEMBERS:

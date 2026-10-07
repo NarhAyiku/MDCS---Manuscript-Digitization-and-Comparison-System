@@ -71,6 +71,7 @@ from mdcs.reading import (
     read_pages,
 )
 from mdcs.reference_reading import scanned_document_page_count
+from mdcs.natural_order import natural_sorted
 from mdcs.scattered import (
     CONFIDENT,
     DUPLICATE,
@@ -1117,7 +1118,9 @@ def _render_scattered_book_panel(store: ProjectStore) -> None:
     )
     if not uploads:
         return
-    ordered = sorted(uploads, key=lambda upload: upload.name.lower())
+    # The caption promises filename order, so it has to be the order a
+    # person means by it: `5` before `100`, not after it.
+    ordered = natural_sorted(uploads, key=lambda upload: upload.name)
     items = [
         (upload, _classify_book_upload(upload.name, upload.getvalue()))
         for upload in ordered

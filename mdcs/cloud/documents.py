@@ -41,6 +41,7 @@ from mdcs.intake import (
     member_holds_pages,
     page_frames,
 )
+from mdcs.natural_order import natural_sorted
 
 #: Enough bytes to recognise a format from its header. Deliberately tiny:
 #: identification must not become a reason to read a file.
@@ -85,9 +86,15 @@ def _zip_members(path: Path) -> list[str]:
         ) from exc
 
     with archive:
+        # Numeric order, not textual: a zip of `1.jpg`…`100.jpg` sorts as
+        # 1, 10, 100, 11, 2 as text, and Word's own `image1`…`image10` does
+        # the same past nine. The page order of the finished book is
+        # decided right here.
         entries = [
             info
-            for info in sorted(archive.infolist(), key=lambda item: item.filename)
+            for info in natural_sorted(
+                archive.infolist(), key=lambda item: item.filename
+            )
             if not info.is_dir() and info.file_size > 0
         ]
         if len(entries) > MAX_CONTAINER_MEMBERS:
