@@ -4197,3 +4197,29 @@ close-up-check failure.
   not been re-measured after the fixes (automating Word kept stopping on
   dialogs); the XML is pinned by `tests/test_word_page_fidelity.py`. Check one
   volume's page count by opening it in Word before sending it to the owner.
+
+## EL-139 to EL-142 — Leaving less for a person after the reader (2026-10-07)
+
+- **Date:** 2026-10-07
+- **Status:** Resolved in code (branch `feature/fewer-human-fixes`); EL-139/140 need a Modal deploy
+- **Area:** Cloud reader, complete-book assembly, cloud page
+- **Learning:**
+  - **EL-139** Check what a second-look function can return before writing a
+    "use it if better" rule: `verify_document_crops_vlm` only annotates and
+    never rewrites text, so "fewer unreadable markers" can never be true and
+    the call is pure spend. Shipped switched off (`SECOND_LOOK_UNCLEAR`); turn
+    on only with a second look that may replace a span — a choice about
+    writing a model's guess into an author's book.
+  - **EL-140** Detect skipped notes from the page's own numbering (a rising
+    run with an inner gap of 2+, NFKC labels) and re-read that page once at
+    3000 px, keeping the fuller reading only when it has no more unreadable
+    places. A second look never fails a page; its usage is in the result.
+    Unverified on the real end-notes page (the service may downscale).
+  - **EL-141** A folio that breaks the run and is one keystroke from the
+    number its agreeing neighbours give is a misreading, not a gap (Part II
+    152 → 1152; four in Part I). Correct it before gap judging, only when the
+    neighbours agree with each other.
+  - **EL-142** Pages added to a finished book arrive last, so the book records
+    which files came later (`sources[].added`) and assembly places them by
+    printed folio; original sheets never move, and an unnumbered added page
+    stays last with a note.

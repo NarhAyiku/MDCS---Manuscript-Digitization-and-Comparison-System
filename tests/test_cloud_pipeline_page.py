@@ -374,6 +374,30 @@ class AddingToABookTests(DownloadTests):
             heading.value for heading in app.markdown
         ))
 
+    def test_pressing_add_more_opens_the_panel_for_adding(self) -> None:
+        """EL-142: the action opens the upload panel in its continuing
+        mode — new places after the last page, placed by page number."""
+        book_id = self.a_read_book()
+        app = self.open_at(book_id)
+        next(
+            button
+            for button in app.button
+            if button.label == "Add more pages to this book"
+        ).click().run()
+        self.assertEqual(list(app.exception), [])
+        self.assertTrue(app.session_state[f"cloud_adding_to_{book_id}"])
+        self.assertIn(
+            "### Add more pages to this book",
+            [heading.value for heading in app.markdown],
+        )
+        self.assertIn(
+            "onwards", " ".join(caption.value for caption in app.caption)
+        )
+        self.assertNotIn(
+            "Add more pages to this book",
+            [button.label for button in app.button],
+        )
+
     def test_the_new_files_are_offered_slots_past_the_existing_pages(
         self,
     ) -> None:

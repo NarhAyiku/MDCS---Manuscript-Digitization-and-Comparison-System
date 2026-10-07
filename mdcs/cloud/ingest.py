@@ -579,6 +579,39 @@ def discover_uploads(
     return found
 
 
+def _added_source_keys(
+    book_id: str,
+    book: dict[str, Any],
+    found: Sequence[objects.StoredObject],
+    planned: dict[str, int],
+) -> set[str]:
+    """The files added to a book after its pages were first planned (EL-142).
+
+    A file is *added* when the book already had pages and the file's slot
+    lies past the original selection — past the largest count any upload
+    visit announced and past every file already planned. A file that
+    arrived late from the first selection, or one that finishes an
+    interrupted upload, sits inside the original slots and is not added:
+    it already has its place by slot. What was marked added before stays
+    marked. Assembly puts an added page by its printed page number.
+    """
+    from mdcs.cloud.store_adapter import added_source_keys
+
+    keys = added_source_keys(book)
+    if not planned:
+        return keys
+    boundary = max(
+        (objects.slot_of(key) for key in planned), default=-1
+    ) + 1
+    expected = upload_activity(book_id).expected
+    if expected:
+        boundary = max(boundary, int(expected))
+    for item in found:
+        if item.key not in planned and objects.slot_of(item.key) >= boundary:
+            keys.add(item.key)
+    return keys
+
+
 def inspect_uploads(
     book_id: str, *, workdir: Path | str | None = None
 ) -> InspectionResult:
@@ -603,14 +636,6 @@ def inspect_uploads(
                 "Nothing arrived in storage for this book. The upload may "
                 "have been interrupted; try adding the files again."
             )
-        db.set_book_sources(
-            book_id,
-            [
-                {"key": item.key, "size": item.size, "uploaded_at": item.last_modified}
-                for item in found
-            ],
-        )
-
         # Everything this book has already been planned from, so a second
         # run adds what arrived late instead of re-planning what is already
         # being read. This is what stops an object that landed after the
@@ -618,6 +643,20 @@ def inspect_uploads(
         # 82 stored photographs became a 45-page book (EL-097).
         planned = db.planned_source_keys(book_id)
         already = len(planned)
+
+        added = _added_source_keys(book_id, book, found, planned)
+        db.set_book_sources(
+            book_id,
+            [
+                {
+                    "key": item.key,
+                    "size": item.size,
+                    "uploaded_at": item.last_modified,
+                    **({"added": True} if item.key in added else {}),
+                }
+                for item in found
+            ],
+        )
 
         stubs: list[db.PageStub] = []
         skipped: list[str] = []

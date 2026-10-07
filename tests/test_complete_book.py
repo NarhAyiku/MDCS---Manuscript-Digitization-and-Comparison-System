@@ -4,6 +4,7 @@ import io
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import patch
 from pathlib import Path
 
 from mdcs.complete_book import (
@@ -15,6 +16,7 @@ from mdcs.complete_book import (
     KIND_COPYRIGHT,
     KIND_FRONT_COVER,
     KIND_PAGE,
+    NUMBER_CORRECTED,
     NUMBER_ESTIMATED,
     NUMBER_NONE,
     NUMBER_OVERRIDE,
@@ -2116,6 +2118,146 @@ class DistantRepeatTests(OwnerReviewMixin):
         self.assertEqual(
             [entry.printed_label for entry in draft.included_entries],
             ["371", "372", "405", "406", "407", "408", "409", "437", "438"],
+        )
+
+
+class _FolioStretchMixin(OwnerReviewMixin):
+    def _run(self, *pages: tuple[str, int | None]) -> list[dict]:
+        made = []
+        for name, folio in pages:
+            blocks = [
+                _header("r", 0, _RECURRING_HEAD, "running_header"),
+                _paragraph(
+                    "p", 1, f"{_page_words(len(made) * 7 + 3)} Then the court"
+                ),
+            ]
+            if folio is not None:
+                blocks.append(_page_number("n", 2, folio))
+            made.append(self._sheet(name, blocks))
+        return made
+
+    def _draft_with_added(self, added_names: set[str]):
+        pages = []
+        for page in self.store.pages():
+            page = dict(page)
+            page["added_later"] = page["original_name"] in added_names
+            pages.append(page)
+        with patch.object(self.store, "pages", return_value=pages):
+            return build_book_draft(self.store)
+
+
+class MisreadFolioTests(_FolioStretchMixin):
+    """EL-141: Part II's sheet 0432-upload was read "152" between 1151 and 1153."""
+
+    def test_a_dropped_digit_is_set_to_what_the_neighbours_give(self) -> None:
+        self._run(("a", 1150), ("b", 1151), ("0432-upload", 152), ("c", 1153), ("d", 1154))
+        draft = build_book_draft(self.store)
+        entry = next(e for e in draft.entries if e.name == "0432-upload")
+        self.assertEqual(entry.display_number, "1152")
+        self.assertEqual(entry.number_source, NUMBER_CORRECTED)
+        self.assertEqual(entry.folio_corrected_from, "152")
+        self.assertIn(
+            "The page number was read as 152; its neighbours 1151 and 1153 "
+            "make it 1152.",
+            entry.warnings,
+        )
+        self.assertTrue(
+            any("0432-upload (152 → 1152)" in note for note in draft.notices),
+            draft.notices,
+        )
+        self.assertFalse(
+            [note for note in draft.notices if "would leave" in note]
+        )
+        self.assertFalse([note for note in draft.notices if "1000" in note])
+
+    def test_near_misses_of_every_kind(self) -> None:
+        from mdcs.complete_book import _near_miss
+
+        self.assertTrue(_near_miss("152", "1152"))  # dropped
+        self.assertTrue(_near_miss("11522", "1152"))  # added
+        self.assertTrue(_near_miss("1162", "1152"))  # changed
+        self.assertTrue(_near_miss("1125", "1152"))  # swapped
+        self.assertFalse(_near_miss("405", "373"))
+        self.assertFalse(_near_miss("1215", "1152"))
+        self.assertFalse(_near_miss("1152", "1152"))
+
+    def test_nothing_is_corrected_when_the_neighbours_disagree(self) -> None:
+        self._run(("a", 1150), ("b", 1151), ("x", 152), ("c", 1160), ("d", 1161))
+        draft = build_book_draft(self.store)
+        entry = next(e for e in draft.entries if e.name == "x")
+        self.assertEqual(entry.folio_corrected_from, "")
+        self.assertNotEqual(entry.number_source, NUMBER_CORRECTED)
+
+    def test_a_real_gap_between_confirmed_folios_is_left_alone(self) -> None:
+        self._run(("a", 371), ("b", 372), ("c", 405), ("d", 406))
+        draft = build_book_draft(self.store)
+        self.assertFalse(any(e.folio_corrected_from for e in draft.entries))
+        self.assertTrue(
+            any(
+                "printed pages 373–404 were not photographed" in note
+                for note in draft.notices
+            ),
+            draft.notices,
+        )
+
+
+class AddedPhotographTests(_FolioStretchMixin):
+    """EL-142: Part I's pages 373–404, photographed later and added."""
+
+    def test_added_pages_go_between_the_pages_that_bracket_them(self) -> None:
+        self._run(
+            ("s371", 371), ("s372", 372), ("s405", 405), ("s406", 406),
+            ("n373", 373), ("n374", 374), ("n375", 375),
+        )
+        draft = self._draft_with_added({"n373", "n374", "n375"})
+        self.assertEqual(
+            [entry.printed_label for entry in draft.included_entries],
+            ["371", "372", "373", "374", "375", "405", "406"],
+        )
+        self.assertTrue(
+            any("3 page(s) added" in note for note in draft.notices),
+            draft.notices,
+        )
+        # Still a gap, but a smaller one.
+        self.assertTrue(
+            any("376–404" in note for note in draft.notices), draft.notices
+        )
+        self.assertFalse(any("373–404" in note for note in draft.notices))
+
+    def test_a_filled_gap_is_no_longer_reported(self) -> None:
+        self._run(
+            ("s371", 371), ("s372", 372), ("s375", 375), ("s376", 376),
+            ("n373", 373), ("n374", 374),
+        )
+        draft = self._draft_with_added({"n373", "n374"})
+        self.assertEqual(
+            [entry.printed_label for entry in draft.included_entries],
+            ["371", "372", "373", "374", "375", "376"],
+        )
+        self.assertFalse(
+            [note for note in draft.notices if "photograph" in note and "373" in note],
+        )
+
+    def test_an_added_page_with_no_number_stays_last_with_a_note(self) -> None:
+        self._run(
+            ("s371", 371), ("s372", 372), ("s405", 405),
+            ("n373", 373), ("loose", None),
+        )
+        draft = self._draft_with_added({"n373", "loose"})
+        names = [entry.name for entry in draft.included_entries]
+        self.assertEqual(names, ["s371", "s372", "n373", "s405", "loose"])
+        loose = draft.included_entries[-1]
+        self.assertTrue(
+            any("left at the end of the book" in w for w in loose.warnings),
+            loose.warnings,
+        )
+
+    def test_a_book_with_nothing_added_keeps_its_order(self) -> None:
+        self._run(("s371", 371), ("s372", 372), ("s405", 405), ("n373", 373))
+        draft = build_book_draft(self.store)
+        self.assertEqual(
+            [entry.name for entry in draft.included_entries],
+            ["s371", "s372", "s405", "n373"],
         )
 
 

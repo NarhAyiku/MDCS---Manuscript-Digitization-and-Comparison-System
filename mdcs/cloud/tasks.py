@@ -37,7 +37,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import tempfile
+import unicodedata
 import uuid
 import threading
 import time
@@ -53,6 +55,7 @@ from mdcs.vlm import (
     VLMError,
     VLMImageError,
     process_manuscript_vlm,
+    verify_document_crops_vlm,
 )
 
 #: The same retry shape as the local reader (``mdcs.reading``): a transient
@@ -67,6 +70,33 @@ RETRY_DELAY_SECONDS = 8.0
 #: adding anything the model can see. See EL-046.
 AI_MAX_LONG_EDGE = 2000
 AI_TIMEOUT_SECONDS = 300.0
+
+#: Second look at unreadable places (EL-139). A page whose reading still
+#: holds ``⟦unclear⟧`` gets one close-up crop check with the same model and
+#: effort as the first reading. About 3% of pages carry unreadable places on
+#: the two real books (21 of 747, 26 of 1104), so the extra spend is cents
+#: per book. Set False to switch it off.
+#:
+#: OFF (2026-10-07, EL-139): ``verify_document_crops_vlm`` only attaches
+#: review-only suggestions and never rewrites a block's text, so a checked
+#: document can never have fewer markers than the first and the call would
+#: be pure spend. Turn this on only together with a second look that may
+#: replace an unreadable span's text.
+SECOND_LOOK_UNCLEAR = False
+
+#: Second look at skipped note numbers (EL-140). A page whose numbered notes
+#: skip numbers inside their own rising run (Part I's end-notes read 41-67,
+#: 72-86: 68-71 dropped) is read once more at a larger size. Only such pages
+#: pay for it — a handful per book, again cents. Set False to switch it off.
+NOTES_REREAD = True
+NOTES_REREAD_LONG_EDGE = 3000
+#: A run must be this long, and a skip this many missing numbers, before the
+#: page is read again; a single missing number is too often the author's own.
+NOTES_RUN_MIN_LABELS = 5
+NOTES_GAP_MIN_MISSING = 2
+
+UNCLEAR_MARKER = "⟦unclear⟧"
+_NOTE_LABEL = re.compile(r"\(?(\d{1,4})[a-z]?[.)]?")
 
 
 @dataclass(frozen=True)
@@ -169,7 +199,13 @@ def page_jobs_for_book(book_id: str) -> list[dict[str, Any]]:
     ]
 
 
-def _read_with_retries(image_path: Path, page_id: str, language: str) -> Any:
+def _read_with_retries(
+    image_path: Path,
+    page_id: str,
+    language: str,
+    *,
+    max_long_edge: int = AI_MAX_LONG_EDGE,
+) -> Any:
     """Call the vision service, retrying only what retrying can fix."""
     last_error: VLMError | None = None
     for attempt in range(1, AI_ATTEMPTS_PER_PAGE + 1):
@@ -178,7 +214,7 @@ def _read_with_retries(image_path: Path, page_id: str, language: str) -> Any:
                 image_path,
                 page_id=page_id,
                 high_accuracy=True,
-                max_long_edge=AI_MAX_LONG_EDGE,
+                max_long_edge=max_long_edge,
                 timeout_seconds=AI_TIMEOUT_SECONDS,
                 # Whole pages are read in one piece; the close-up crop
                 # verification pass is deliberately off here as it is in
@@ -195,6 +231,145 @@ def _read_with_retries(image_path: Path, page_id: str, language: str) -> Any:
                 raise
             time.sleep(RETRY_DELAY_SECONDS * attempt)
     raise last_error  # pragma: no cover - the loop always raises or returns
+
+
+def unclear_markers(document: Any) -> int:
+    """How many ``⟦unclear⟧`` markers the reading's block text holds."""
+    return sum(
+        (block.text or "").count(UNCLEAR_MARKER) for block in document.blocks
+    )
+
+
+def _word_count(document: Any) -> int:
+    return len(layout_to_plain_text(document).split())
+
+
+def note_numbers(document: Any) -> list[int]:
+    """The numeric labels of the reading's notes, in reading order.
+
+    Superscript digits are folded with NFKC, so ``⁶⁸`` counts as 68; a
+    variant such as ``75a`` counts as 75.
+    """
+    numbers: list[int] = []
+    for block in sorted(document.blocks, key=lambda item: item.order):
+        if block.kind != "footnote" or not block.label:
+            continue
+        label = unicodedata.normalize("NFKC", block.label).strip()
+        match = _NOTE_LABEL.fullmatch(label)
+        if match:
+            numbers.append(int(match.group(1)))
+    return numbers
+
+
+def notes_skip_numbers(document: Any) -> bool:
+    """True when the notes skip numbers inside their own rising run (EL-140).
+
+    The run must be at least :data:`NOTES_RUN_MIN_LABELS` long and never go
+    backwards (a repeat, as with ``75``/``75a``, is allowed); a step that
+    leaves out :data:`NOTES_GAP_MIN_MISSING` or more numbers is a skip.
+    """
+    numbers = note_numbers(document)
+    if len(numbers) < NOTES_RUN_MIN_LABELS:
+        return False
+    steps = [after - before for before, after in zip(numbers, numbers[1:])]
+    if any(step < 0 for step in steps):
+        return False
+    return any(step - 1 >= NOTES_GAP_MIN_MISSING for step in steps)
+
+
+def _with_warning(document: Any, warning: str) -> Any:
+    return document.model_copy(
+        update={"warnings": [*document.warnings, warning]}
+    )
+
+
+def _second_looks(
+    image_path: Path, page_id: str, language: str, outcome: Any
+) -> tuple[Any, list[dict[str, Any]]]:
+    """Look again where the first reading left work for a person.
+
+    Each look runs only on a page that needs it and never fails the page: a
+    look that errors, or that reads no better, leaves the first reading in
+    place. Every look taken is returned with its usage, so its cost shows.
+    """
+    document = outcome.document
+    looks: list[dict[str, Any]] = []
+
+    if NOTES_REREAD and notes_skip_numbers(document):
+        look: dict[str, Any] = {
+            "kind": "notes_reread",
+            "max_long_edge": NOTES_REREAD_LONG_EDGE,
+            "used": False,
+            "usage": {},
+            "error": None,
+        }
+        try:
+            again = _read_with_retries(
+                image_path,
+                page_id,
+                language,
+                max_long_edge=NOTES_REREAD_LONG_EDGE,
+            )
+        except VLMError as exc:
+            look["error"] = (str(exc) or exc.__class__.__name__)[:300]
+            document = _with_warning(
+                document,
+                "The larger second reading for skipped note numbers failed; "
+                "the first reading was kept.",
+            )
+        else:
+            look["usage"] = dict(getattr(again, "usage", None) or {})
+            fuller = len(note_numbers(again.document)) > len(
+                note_numbers(document)
+            )
+            no_less_clear = unclear_markers(again.document) <= unclear_markers(
+                document
+            )
+            if fuller and no_less_clear:
+                look["used"] = True
+                outcome = again
+                document = again.document
+        looks.append(look)
+
+    if SECOND_LOOK_UNCLEAR and unclear_markers(document):
+        look = {
+            "kind": "unclear_crop_check",
+            "used": False,
+            "usage": {},
+            "error": None,
+        }
+        # Called exactly as process_manuscript_vlm's own verify_crops branch
+        # calls it, with the model and effort the first reading used. The
+        # cloud reader never rotates a page, so rotation is the default 0.
+        options: dict[str, Any] = {
+            "model": getattr(outcome, "model_requested", None)
+            or document.model,
+            "timeout_seconds": AI_TIMEOUT_SECONDS,
+        }
+        for name in ("reasoning_effort", "image_detail"):
+            value = getattr(outcome, name, None)
+            if value:
+                options[name] = value
+        try:
+            checked = verify_document_crops_vlm(image_path, document, **options)
+        except VLMError as exc:
+            look["error"] = (str(exc) or exc.__class__.__name__)[:300]
+            document = _with_warning(
+                document,
+                "The close-up second look at unreadable places failed; "
+                "the first reading was kept.",
+            )
+        else:
+            look["usage"] = dict(getattr(checked, "usage", None) or {})
+            fewer = unclear_markers(checked.document) < unclear_markers(
+                document
+            )
+            if fewer and _word_count(checked.document) >= _word_count(document):
+                look["used"] = True
+                document = checked.document
+        looks.append(look)
+
+    return document, looks
 
 
 def process_page(job: Mapping[str, Any]) -> dict[str, Any]:
@@ -259,7 +434,9 @@ def process_page(job: Mapping[str, Any]) -> dict[str, Any]:
                 batch_fatal=bool(getattr(exc, "batch_fatal", False)),
             )
 
-        document = outcome.document
+        document, second_looks = _second_looks(
+            rendered, page_id, parsed.language, outcome
+        )
         text = layout_to_plain_text(document)
         db.write_page_result(
             book_id=parsed.book_id,
@@ -282,6 +459,8 @@ def process_page(job: Mapping[str, Any]) -> dict[str, Any]:
             word_count=len(text.split()),
             provider=document.provider,
             model=document.model,
+            usage=dict(getattr(outcome, "usage", None) or {}),
+            second_looks=second_looks,
         )
     finally:
         if rendered is not None:
@@ -299,8 +478,14 @@ def _summary(
     provider: str | None = None,
     model: str | None = None,
     batch_fatal: bool = False,
+    usage: Mapping[str, Any] | None = None,
+    second_looks: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     return {
+        # The first reading's usage, and each second look with its own, so
+        # the extra spend of EL-139/EL-140 stays visible per page.
+        "usage": dict(usage or {}),
+        "second_looks": [dict(look) for look in second_looks],
         "book_id": job.book_id,
         "page_number": job.page_number,
         "ok": ok,
@@ -372,8 +557,11 @@ __all__ = [
     "AI_ATTEMPTS_PER_PAGE",
     "AI_MAX_LONG_EDGE",
     "AI_TIMEOUT_SECONDS",
+    "NOTES_REREAD",
+    "NOTES_REREAD_LONG_EDGE",
     "PageJob",
     "RETRY_DELAY_SECONDS",
+    "SECOND_LOOK_UNCLEAR",
     "finish_book",
     "forget_cached_sources",
     "local_source",

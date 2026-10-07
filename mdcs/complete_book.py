@@ -183,6 +183,10 @@ NUMBER_ESTIMATED = "estimated"
 NUMBER_ROMAN = "roman"
 NUMBER_OVERRIDE = "override"
 NUMBER_NONE = "none"
+#: A printed folio the neighbouring sheets show was misread by one digit
+#: ("152" between 1151 and 1153) and which is set to the number they give
+#: (EL-141). The sheet's warning names what was read.
+NUMBER_CORRECTED = "corrected"
 
 FRONT_MATTER = "front_matter"
 TOC_PAGE = "toc"
@@ -364,6 +368,13 @@ class BookPageEntry:
     #: Set when the sheet is a page of notes set at the end of a part or
     #: of the book (EL-136): its notes are its body text, in place.
     is_endnotes_page: bool = False
+    #: The folio as the reader read it, when the neighbouring sheets showed
+    #: it was misread by one digit and it was set to their number (EL-141).
+    folio_corrected_from: str = ""
+    #: Set on a sheet uploaded after the book was first read — added to a
+    #: finished book through "Add more pages to this book". Such a sheet is
+    #: placed by its printed page number (EL-142).
+    added_later: bool = False
 
     @property
     def chapter_title(self) -> str | None:
@@ -1767,6 +1778,167 @@ def _restore_versus_line(entry: BookPageEntry) -> None:
     )
 
 
+def _place_added_sheets(
+    entries: list[BookPageEntry], notices: list[str]
+) -> None:
+    """Put each sheet added to a finished book where its page number says.
+
+    Book owner's review of Part I of the sourcebook (2026-10-07, EL-142):
+    printed pages 373–404 were never photographed. Photographs added to the
+    finished book later land after its last page, because uploads are
+    numbered in the order they arrive. Here each added sheet whose printed
+    page number falls between two of the book's numbered sheets — 373
+    between 372 and 405 — is moved to sit between them, so the gap is
+    filled in place. The original sheets keep their order. An added sheet
+    with no readable page number stays at the end with a note; one whose
+    number fits nowhere stays where it is with a note.
+    """
+    added = [entry for entry in entries if entry.added_later]
+    if not added:
+        return
+    book = [entry for entry in entries if not entry.added_later]
+    placed: list[tuple[BookPageEntry, str]] = []
+    left: list[BookPageEntry] = []
+    for entry in added:
+        number = entry.printed_number
+        if number is None:
+            left.append(entry)
+            if not entry.excluded:
+                entry.warnings.append(
+                    "This page was added after the book was first read, and "
+                    "no printed page number could be read on it, so it has "
+                    "been left at the end of the book. Move it to its place "
+                    "before downloading, or photograph it again with its "
+                    "page number in view and add it once more."
+                )
+            continue
+        same = [
+            (index, other.printed_number)
+            for index, other in enumerate(book)
+            if other.printed_number is not None
+            and other.printed_numeral == entry.printed_numeral
+            and not other.excluded
+            and not other.is_cover
+        ]
+        slot = None
+        for (i0, n0), (_i1, n1) in zip(same, same[1:]):
+            if n0 < number < n1:
+                slot = i0 + 1
+                break
+        if slot is None:
+            left.append(entry)
+            if same and number <= same[-1][1] and not entry.excluded:
+                entry.warnings.append(
+                    "This page was added after the book was first read. Its "
+                    f"printed page number, {entry.printed_text or number}, "
+                    "is already in the book or does not fall in a gap, so "
+                    "it has been left at the end. Check it is not a second "
+                    "photograph of a page the book already has."
+                )
+            continue
+        book.insert(slot, entry)
+        placed.append((entry, str(entry.printed_text or number)))
+    entries[:] = book + left
+    if placed:
+        numbers = ", ".join(shown for _entry, shown in placed[:12])
+        more = f" and {len(placed) - 12} more" if len(placed) > 12 else ""
+        notices.append(
+            f"{len(placed)} page(s) added after the book was first read "
+            "were put in their places by their printed page numbers "
+            f"(pages {numbers}{more})."
+        )
+    unnumbered = [entry for entry in left if entry.printed_number is None]
+    if unnumbered:
+        notices.append(
+            f"{len(unnumbered)} added page(s) carry no readable page number "
+            f"and were left at the end of the book ({_describe_pages(unnumbered)}). "
+            "Each carries a note."
+        )
+
+
+def _near_miss(read: str, expected: str) -> bool:
+    """Whether ``read`` is ``expected`` with one digit dropped, added,
+    changed, or two adjacent digits swapped (EL-141)."""
+    if read == expected or not (read.isdigit() and expected.isdigit()):
+        return False
+    if len(read) == len(expected):
+        differ = [at for at, (a, b) in enumerate(zip(read, expected)) if a != b]
+        if len(differ) == 1:
+            return True
+        return (
+            len(differ) == 2
+            and differ[1] == differ[0] + 1
+            and read[differ[0]] == expected[differ[1]]
+            and read[differ[1]] == expected[differ[0]]
+        )
+    shorter, longer = sorted((read, expected), key=len)
+    if len(longer) - len(shorter) != 1:
+        return False
+    return any(
+        longer[:at] + longer[at + 1 :] == shorter for at in range(len(longer))
+    )
+
+
+def _correct_misread_folios(
+    entries: Sequence[BookPageEntry], notices: list[str]
+) -> None:
+    """Set a folio misread by one digit to the number its neighbours give.
+
+    Book owner's review of Part II of the sourcebook (2026-10-07, EL-141):
+    sheet 0432-upload was read as page "152" between 1151 and 1153. Left
+    alone, it broke the run, and the book reported that a thousand pages
+    were missing or a number misread. A folio is corrected only when the
+    nearest numbered sheet on each side agree with each other — they fix
+    the expected number exactly — and the folio read is that number with
+    one digit dropped, added or changed, or two adjacent digits swapped.
+    A folio that differs any other way is left as read, so a real gap
+    between two confirmed folios is still reported as one.
+    """
+    numbered = [
+        (index, entry)
+        for index, entry in enumerate(
+            entry
+            for entry in entries
+            if not entry.excluded
+            and not entry.is_cover
+            and not entry.is_title_page
+            and not entry.is_copyright_page
+        )
+        if entry.printed_number is not None and entry.printed_numeral == "arabic"
+    ]
+    corrected: list[str] = []
+    for at in range(1, len(numbered) - 1):
+        i0, before = numbered[at - 1]
+        index, entry = numbered[at]
+        i1, after = numbered[at + 1]
+        if index - i0 > 3 or i1 - index > 3:
+            continue
+        n0, n1 = before.printed_number, after.printed_number
+        if n1 - n0 != i1 - i0:
+            # The neighbours disagree with each other: nothing is certain.
+            continue
+        expected = n0 + (index - i0)
+        read = str(entry.printed_number)
+        if not _near_miss(read, str(expected)):
+            continue
+        shown = entry.printed_text or read
+        entry.folio_corrected_from = shown
+        entry.printed_number = expected
+        entry.printed_text = str(expected)
+        entry.warnings.append(
+            f"The page number was read as {shown}; its neighbours {n0} and "
+            f"{n1} make it {expected}."
+        )
+        corrected.append(f"{entry.name} ({shown} → {expected})")
+    if corrected:
+        notices.append(
+            f"{len(corrected)} page number(s) were misread by one digit and "
+            "have been set to the number the pages on either side give: "
+            + ", ".join(corrected)
+            + "."
+        )
+
+
 def _apply_continuity(
     entries: Sequence[BookPageEntry],
     notices: list[str],
@@ -2071,7 +2243,9 @@ def _apply_numbering(
                         f"{pages} {'was' if first == last else 'were'} not "
                         "photographed. Photograph "
                         f"{'it' if first == last else 'them'} and add "
-                        f"{'it' if first == last else 'them'} in place."
+                        f"{'it' if first == last else 'them'} with “Add more "
+                        "pages to this book”: each goes in its place by "
+                        "its page number."
                     )
                 else:
                     which = (
@@ -2145,7 +2319,11 @@ def _apply_numbering(
             entry.display_number = display_of(
                 entry.printed_number, entry.printed_numeral
             )
-            entry.number_source = NUMBER_PRINTED
+            entry.number_source = (
+                NUMBER_CORRECTED
+                if entry.folio_corrected_from
+                else NUMBER_PRINTED
+            )
             if entry.printed_numeral == "roman":
                 front_matter_count += 1
                 if entry.section == BODY:
@@ -2639,6 +2817,7 @@ def build_book_draft(
             has_reading=bool(status["has_reading"]),
             accurate_reading=status["provider"] in ACCURATE_AI_PROVIDERS,
             excluded=page["id"] in excluded,
+            added_later=bool(page.get("added_later")),
         )
         if status["has_reading"]:
             document = store.effective_layout(page["id"])
@@ -2739,6 +2918,10 @@ def build_book_draft(
         entries.append(entry)
 
     notices: list[str] = []
+    # Photographs added to a finished book go where their page numbers say
+    # before anything compares neighbours (EL-142): a repeat is then beside
+    # the page it repeats, and a filled gap is no longer a gap.
+    _place_added_sheets(entries, notices)
     # A sheet photographed twice is left out before anything is recognised
     # or numbered, so the repeat cannot pair the folios or print a page
     # twice (EL-131). Then the case titles the reader filed as running
@@ -2768,6 +2951,9 @@ def build_book_draft(
     # of a case name read as page five — is given up before anything is
     # numbered or compared.
     _review_roman_folios(entries)
+    # An arabic folio misread by one digit, which its neighbours fix
+    # exactly, is set right before it can be taken for a gap (EL-141).
+    _correct_misread_folios(entries, notices)
     # Order first, numbers second. A sentence running across a page break is
     # independent evidence about which sheet follows which, and on a
     # photographed book it survives a folio that the camera cut off.
@@ -3034,6 +3220,7 @@ __all__ = [
     "NUMBER_ROMAN",
     "NUMBER_OVERRIDE",
     "NUMBER_NONE",
+    "NUMBER_CORRECTED",
     "KIND_AUTO",
     "KIND_FRONT_COVER",
     "KIND_BACK_COVER",
