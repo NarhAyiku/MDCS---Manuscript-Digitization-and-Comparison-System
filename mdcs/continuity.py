@@ -172,8 +172,13 @@ def _page_parts(
             continue
         if _is_running_header(block.kind, block.role):
             continue
-        text = block_display_text(block).strip()
-        if not text:
+        # Only the end is trimmed. A reader keeps an index's levels as
+        # leading spaces ("  Invalidity of\n      Consequential …"), and an
+        # index continuation block whose first line is already indented
+        # lost that level to a full strip, so the typesetter set it one
+        # level too shallow (EL-137). Emptiness is still judged stripped.
+        text = block_display_text(block).rstrip()
+        if not text.strip():
             continue
         if block.kind == "footnote":
             footnotes.append(block)

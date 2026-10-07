@@ -289,9 +289,33 @@ class DownloadTests(ConfiguredTests):
         # evidence that the export ran on this book's rows.
         self.assertEqual(
             [download.label for download in downloads],
-            ["Download as Word (.docx)", "Download as PDF"],
+            ["Download for editing (Word)", "Download to read or print (PDF)"],
         )
         self.assertTrue(all(download.proto.url for download in downloads))
+
+    def test_the_word_file_is_offered_first_as_the_one_to_edit(self) -> None:
+        """The book's author revises the next edition in Word; a PDF cannot
+        be edited without retyping it (owner review, 2026-10-07). So Word is
+        the first button and the primary one, the PDF the second and plain,
+        and a line says which is which."""
+        book_id = self.a_read_book()
+        app = AppTest.from_function(page_script, default_timeout=60)
+        app.session_state["cloud_open_book_id"] = book_id
+        app.run()
+        next(
+            button
+            for button in app.button
+            if button.label == "Prepare the book-ready files"
+        ).click().run()
+        self.assertEqual(list(app.exception), [])
+        word, pdf = app.get("download_button")
+        self.assertEqual(word.label, "Download for editing (Word)")
+        self.assertEqual(word.proto.type, "primary")
+        self.assertEqual(pdf.label, "Download to read or print (PDF)")
+        self.assertEqual(pdf.proto.type, "secondary")
+        captions = " ".join(caption.value for caption in app.caption)
+        self.assertIn("Revise the book in the Word file", captions)
+        self.assertIn("fixed copy for reading", captions)
 
     def test_a_book_that_cannot_be_assembled_says_so(self) -> None:
         # The check before download is the assembly itself, so a book that
@@ -710,7 +734,7 @@ class PartialExportTests(DownloadTests):
         self.assertEqual(list(app.exception), [])
         self.assertEqual(
             [download.label for download in app.get("download_button")],
-            ["Download as Word (.docx)"],
+            ["Download for editing (Word)"],
         )
         self.assertTrue(app.error)
         self.assertIn("PDF edition could not be built", app.error[0].value)

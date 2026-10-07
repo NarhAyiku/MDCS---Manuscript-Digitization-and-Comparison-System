@@ -223,6 +223,16 @@ class PlacedBlock:
     bold: bool = False  # block-wide, on top of the runs' own emphasis
     italic: bool = False
     lines: int = 1
+    #: Set when the block is an index (EL-137): each printed line with its
+    #: level and page numbers. The renderers then set these lines — indent,
+    #: entry, dot leader, numbers flush right — instead of ``runs``, and
+    #: ``lines`` counts what they take, so the page plan stays honest.
+    index: list[IndexLine] | None = None
+
+    @property
+    def index_step(self) -> float:
+        """One index level's indent, in points."""
+        return round(INDEX_LEVEL_EM * self.size, 2)
 
     @property
     def bottom(self) -> float:
@@ -315,6 +325,317 @@ def flowed_item(item: PageItem) -> PageItem:
     """``item`` with its prose line endings made soft, or itself."""
     text = flowed_text(item)
     return item if text is item.text else replace(item, text=text)
+
+
+# --------------------------------------------------------------------------
+# Index lines (EL-137)
+#
+# An index page — the Index of Subjects, the Alphabetical and Chronological
+# Indexes of Cases, a photographed contents page — is not prose and not a
+# plain list. Each printed line is an entry at an indent level, a dot leader
+# and the page numbers set flush right; a main heading stands on a line of
+# its own above its sub-entries. The reader carries such a page as
+# ``special_passage`` role ``list`` blocks (sometimes as one-line body
+# paragraphs), one printed line per "\n", the indent as leading spaces and
+# the dots and numbers inside the text; the main heading goes in the
+# block's ``label``. Set as a list, all of that was lost on the real
+# sourcebook (owner's review 2026-10-07, Part I folio 731): the label was
+# glued to the first sub-entry ("Act of Parliament Invalidity of") because
+# the flow joins label and text with a space and strips the text, the
+# Paragraph renderer collapsed the leading spaces so the 2–3 levels went
+# flat, and the numbers sat after ragged runs of the reader's dots instead
+# of at the right margin. The lines below are what the editions set
+# instead: an indent per level, the entry, a leader to the margin, the
+# numbers flush right — and in Word a right tab stop with a dot leader, so
+# the owner can edit an entry and the numbers stay put.
+#
+# Recognition is keyed on the shape of the lines, never on a page's name:
+# continuation pages carry no "Index" heading at all.
+
+#: The page numbers an index line ends with: arabic or lower-case roman,
+#: lists of them ("114,647", "223, 230, 249", "414,420,458,&466") and
+#: ranges. Upper case is left out on purpose: a list of signatories on the
+#: real sourcebook (Part I sheet 307) ends "(mkd) … ..  ..  X", the mark of
+#: a man who signed with a cross, and that is no folio.
+_INDEX_PAGES = r"(?P<pages>[0-9ivxlc]+(?:[ \t]*[,&–-][ \t]*&?[ \t]*[0-9ivxlc]+)*)"
+
+#: An entry, a leader — three or more dots, an ellipsis character, or
+#: spaced dots after whitespace — and the numbers. A leader must start
+#: with whitespace or three dots together, so the full stop of "Ors." stays
+#: with the entry rather than being taken for the first dot of the leader.
+INDEX_LEADER_LINE = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<text>.*?)"
+    r"(?:[ \t]*(?:\.{3,}|…)|[ \t]+[.…·])[.…· \t]*"
+    + _INDEX_PAGES
+    + r"[ \t]*$"
+)
+
+#: The same line after the reader collapsed its leader to a space
+#: ("Kwow Mensah v Ambah Kitsi 111"). Only arabic numbers: a lone roman
+#: "i" or "c" at a line's end is a word far more often than a folio.
+_COLLAPSED_INDEX_LINE = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<text>.*?\S)[ \t]+"
+    r"(?P<pages>[0-9]{1,4}(?:[ \t]*,[ \t]*[0-9]{1,4})*)[ \t]*$"
+)
+
+#: How many lines must end in page numbers, and what share of the block,
+#: before a list whose leaders were collapsed is read as an index. Three
+#: lines in five keeps a short numbered schedule ("Act 1960 ... section 12")
+#: from being mistaken for one; a run of years is excluded outright.
+_COLLAPSED_MIN_LINES = 3
+_COLLAPSED_MIN_SHARE = 0.6
+
+#: One indent level, in ems of the block's type: what the photograph of
+#: folio 731 shows between "Act of Parliament", "Invalidity of" and
+#: "Consequential invalidity…".
+INDEX_LEVEL_EM = 1.5
+#: Room kept between an entry and its page numbers for at least a short
+#: leader, in ems.
+INDEX_LEADER_MIN_EM = 1.5
+#: A paragraph longer than this is prose even on an index page.
+_INDEX_HEADING_MAX_CHARACTERS = 120
+#: Leading spaces this close together are one level: a reader's count of
+#: an indent drifts by a space from one line to the next.
+_INDENT_CLUSTER = 1
+
+
+@dataclass(frozen=True)
+class IndexLine:
+    """One printed line of an index page.
+
+    ``pages`` is None for a line that carries no numbers: a heading (when
+    deeper lines follow) or the first half of a wrapped entry. ``runs`` are
+    the entry's own emphasis; ``bold`` applies on top of them.
+    """
+
+    level: int
+    text: str
+    pages: str | None = None
+    heading: bool = False
+    bold: bool = False
+    runs: tuple[TextRun, ...] = ()
+
+
+def _is_year_list(pages: Sequence[str]) -> bool:
+    numbers = [int(n) for value in pages for n in re.findall(r"[0-9]+", value)]
+    return bool(numbers) and all(1800 <= n <= 2099 for n in numbers)
+
+
+def _parsed_index_lines(
+    lines: Sequence[str], *, page_is_index: bool = False
+) -> list[tuple[int, str, str | None]] | None:
+    """``(leading spaces, entry, pages)`` per line when the lines are an
+    index, or None.
+
+    Leader lines decide it: one is enough, because nothing else in a book
+    ends in a run of dots and a number. Without any, the collapsed shape is
+    accepted only for a block most of whose lines end in numbers and none
+    of which opens like a numbered or lettered item. On a page that is an
+    index already (``page_is_index``) a short block needs only half its
+    lines numbered: Part I's sheet 6 carries the letter L's two cases,
+    leaders collapsed, between longer letters that qualify on their own.
+    """
+    strict = [INDEX_LEADER_LINE.match(line) for line in lines]
+    if any(match is not None for match in strict):
+        parsed: list[tuple[int, str, str | None]] = []
+        for line, match in zip(lines, strict):
+            if match is not None:
+                parsed.append(
+                    (
+                        len(match["indent"].expandtabs(4)),
+                        match["text"].strip(),
+                        " ".join(match["pages"].split()),
+                    )
+                )
+            else:
+                stripped = line.lstrip(" \t")
+                parsed.append(
+                    (len(line[: len(line) - len(stripped)].expandtabs(4)), stripped.strip(), None)
+                )
+        return parsed
+    nonblank = [line for line in lines if line.strip()]
+    if not nonblank or any(_KEEPS_ITS_LINE.match(line) for line in nonblank):
+        return None
+    loose = [_COLLAPSED_INDEX_LINE.match(line) for line in lines]
+    numbered = [match for match in loose if match is not None]
+    minimum, share = (1, 0.5) if page_is_index else (
+        _COLLAPSED_MIN_LINES,
+        _COLLAPSED_MIN_SHARE,
+    )
+    if (
+        len(numbered) < minimum
+        or len(numbered) < share * len(nonblank)
+        or _is_year_list([match["pages"] for match in numbered])
+    ):
+        return None
+    parsed = []
+    for line, match in zip(lines, loose):
+        if match is not None:
+            parsed.append(
+                (len(match["indent"].expandtabs(4)), match["text"].strip(), match["pages"])
+            )
+        else:
+            stripped = line.lstrip(" \t")
+            parsed.append((len(line[: len(line) - len(stripped)].expandtabs(4)), stripped.strip(), None))
+    return parsed
+
+
+def _indent_levels(indents: Sequence[int]) -> dict[int, int]:
+    """Each distinct count of leading spaces → its level, 0 for the least.
+
+    Counts within ``_INDENT_CLUSTER`` of the one before are the same level.
+    """
+    levels: dict[int, int] = {}
+    level = -1
+    previous: int | None = None
+    for indent in sorted(set(indents)):
+        if previous is None or indent - previous > _INDENT_CLUSTER:
+            level += 1
+        levels[indent] = level
+        previous = indent
+    return levels
+
+
+def _label_and_body(item: PageItem) -> tuple[str | None, str]:
+    """The block's label and its own text, taken apart again.
+
+    The flow joins a passage's label to its text with one space
+    (``block_display_text``), which is how "Act of Parliament" came to sit
+    on the line of "Invalidity of". The label is the index's main heading,
+    so it is lifted back onto a line of its own, and the space the join
+    added is dropped so the first line keeps its own indent.
+    """
+    label = (item.label or "").strip()
+    text = item.text
+    if label and text.startswith(label) and (
+        len(text) == len(label) or text[len(label)] in " \t\n"
+    ):
+        rest = text[len(label):]
+        if rest.startswith(" "):
+            rest = rest[1:]
+        return label, rest
+    return None, text
+
+
+def _label_bold(item: PageItem, label: str) -> bool:
+    """Whether an index's main heading is set bold.
+
+    The reading decides when it says: a span over the label's words. A
+    reading made before prompt v7 says nothing about emphasis — it is told
+    by its missing alignment, the same test the headings use — and there
+    the label is bold, because that is how the book sets an index's main
+    heading (photograph of Part I folio 731: "Act of Parliament",
+    "Arbitration", … bold over plain sub-entries). Kept to the label: a
+    sub-heading such as "Malice" is plain in the same photograph.
+    """
+    if item.emphasis:
+        position = 0
+        for run in emphasised_runs(item.text, item.emphasis):
+            if position >= len(label):
+                break
+            if run.bold and run.text.strip():
+                return True
+            position += len(run.text)
+        return False
+    return item.alignment is None
+
+
+def index_lines(
+    item: PageItem, *, page_is_index: bool = False
+) -> list[IndexLine] | None:
+    """The block set as index lines, or None when it is not an index.
+
+    A set-off passage (any but a prose quotation) whose lines carry leaders
+    is one; so is a single-line body paragraph that does — the reader
+    sometimes boxes each line of an index page as its own paragraph (Part
+    I's sheet 740), and then the first-line indent it reports is the line's
+    level. On such a page (``page_is_index``, decided by the page's other
+    blocks) a one-line paragraph without numbers is an index line too — a
+    heading such as "Treason" or "Habeas Corpus" — so it takes its level
+    from the same indent rather than from where its box happened to start.
+    """
+    if item.kind == SPECIAL and (item.role or "") not in _PROSE_PASSAGES:
+        label, body = _label_and_body(item)
+        lines = body.split("\n")
+        parsed = _parsed_index_lines(lines, page_is_index=page_is_index)
+        if parsed is None:
+            return None
+        nonblank = [entry for entry in parsed if entry[1] or entry[2]]
+        levels = _indent_levels([indent for indent, _, _ in nonblank])
+        offset = 1 if label else 0
+        result: list[IndexLine] = []
+        if label:
+            result.append(
+                IndexLine(
+                    level=0,
+                    text=label,
+                    heading=True,
+                    bold=_label_bold(item, label),
+                    runs=tuple(emphasised_runs(label, item.emphasis)),
+                )
+            )
+        for index, (indent, text, pages) in enumerate(nonblank):
+            level = levels[indent] + offset
+            following = nonblank[index + 1] if index + 1 < len(nonblank) else None
+            heading = (
+                pages is None
+                and following is not None
+                and levels[following[0]] + offset > level
+            )
+            result.append(
+                IndexLine(
+                    level=level,
+                    text=text,
+                    pages=pages,
+                    heading=heading,
+                    runs=tuple(emphasised_runs(text, item.emphasis)),
+                )
+            )
+        return result
+    if item.kind == PARAGRAPH and "\n" not in item.text.strip():
+        match = INDEX_LEADER_LINE.match(item.text.strip())
+        if match is None:
+            if not page_is_index or len(item.text) > _INDEX_HEADING_MAX_CHARACTERS:
+                return None
+            text = item.text.strip()
+            return [
+                IndexLine(
+                    level=1 if item.first_line_indent else 0,
+                    text=text,
+                    runs=tuple(emphasised_runs(text, item.emphasis)),
+                )
+            ]
+        text = match["text"].strip()
+        return [
+            IndexLine(
+                level=1 if item.first_line_indent else 0,
+                text=text,
+                pages=" ".join(match["pages"].split()),
+                runs=tuple(emphasised_runs(text, item.emphasis)),
+            )
+        ]
+    return None
+
+
+def index_line_reserve(pages: str | None, size: float, measure: Measurer) -> float:
+    """The width an index line keeps clear at its right for its numbers
+    and a short leader; nothing for a line without numbers."""
+    if not pages:
+        return 0.0
+    return measure(pages, size, False, False) + INDEX_LEADER_MIN_EM * size
+
+
+def index_line_count(
+    line: IndexLine, size: float, width: float, measure: Measurer
+) -> int:
+    """The lines one index entry takes: it wraps, hanging under its own
+    indent, in the column left of its numbers."""
+    available = width - line.level * INDEX_LEVEL_EM * size - index_line_reserve(
+        line.pages, size, measure
+    )
+    if not line.text:
+        return 1
+    return count_lines(line.text, size, max(available, 0.25 * width), measure, bold=line.bold)
 
 
 def count_lines(
@@ -832,6 +1153,11 @@ def _layout_pass(
     gap_factor, leading_factor, size_factor = squeeze
     layout = PageLayout(metrics=metrics, squeeze=squeeze)
     items = [flowed_item(item) for item in entry.items]
+    # A page is an index when any of its blocks is one on its own; its
+    # shorter blocks are then read in that light (EL-137).
+    page_is_index = any(
+        index_lines(item) is not None for item in items if _kind_of(item) != KIND_HEADING
+    )
     paragraphs = _body_paragraphs(entry)
     boxed = [item for item in items if item.box is not None]
     page_width_units = (
@@ -892,7 +1218,16 @@ def _layout_pass(
         )
         align = _inferred_alignment(item, kind, page_left_units, page_width_units)
         x, width = 0.0, metrics.measure
-        if align in ("left", "justify") and item.box is not None:
+        index = (
+            index_lines(item, page_is_index=page_is_index)
+            if kind != KIND_HEADING
+            else None
+        )
+        if index is not None:
+            # An index runs the full measure: its numbers stand at the text
+            # block's right edge, wherever the reader's box ended (EL-137).
+            align = "left"
+        elif align in ("left", "justify") and item.box is not None:
             x = _clamp((item.box[0] - page_left_units) * scale, 0.0, 0.6 * metrics.measure)
             if x < FLUSH_TOLERANCE * metrics.measure:
                 x = 0.0
@@ -902,14 +1237,21 @@ def _layout_pass(
             width = max(width, 0.25 * metrics.measure)
         first_indent = (
             round(1.5 * size, 2)
-            if kind == KIND_PARAGRAPH and item.first_line_indent and align != "center"
+            if kind == KIND_PARAGRAPH
+            and item.first_line_indent
+            and align != "center"
+            and index is None
             else 0.0
         )
-        lines = count_lines(
-            item.text, size, width, measure, bold=bold, italic=italic, first_indent=first_indent
-        )
+        if index is not None:
+            lines = sum(index_line_count(line, size, width, measure) for line in index)
+        else:
+            lines = count_lines(
+                item.text, size, width, measure, bold=bold, italic=italic, first_indent=first_indent
+            )
         if (
-            kind != KIND_HEADING
+            index is None
+            and kind != KIND_HEADING
             and item.box is not None
             and width < metrics.measure - x
             and lines > _printed_lines(item, vscale, leading)
@@ -951,6 +1293,7 @@ def _layout_pass(
             bold=bold,
             italic=italic,
             lines=lines,
+            index=index,
         )
         layout.blocks.append(block)
         cursor = block.bottom
@@ -1085,12 +1428,17 @@ __all__ = [
     "KIND_HEADING",
     "KIND_PARAGRAPH",
     "KIND_SPECIAL",
+    "INDEX_LEVEL_EM",
+    "IndexLine",
     "Measurer",
     "PageLayout",
     "PlacedBlock",
     "count_lines",
     "derive_metrics",
     "fit_size",
+    "index_line_count",
+    "index_line_reserve",
+    "index_lines",
     "layout_page",
     "plan_book",
     "width_fit_size",

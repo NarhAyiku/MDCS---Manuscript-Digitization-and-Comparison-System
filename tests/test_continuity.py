@@ -92,6 +92,43 @@ class FootnoteBlockTests(unittest.TestCase):
         self.assertEqual([item.text for item in flow], ["Body text."])
 
 
+    def test_an_index_blocks_first_indent_is_kept(self) -> None:
+        """EL-137: Part I's Index of Subjects carries its levels as leading
+        spaces; a continuation block opening at level one must keep them,
+        while the trailing end and an all-space block are still trimmed."""
+        document = _document(
+            "p1",
+            [
+                LayoutBlock(
+                    id="s",
+                    kind="special_passage",
+                    order=0,
+                    role="list",
+                    text="      Consequential invalidity of minister’s order\n"
+                    "            thereunder ............ 425  \n",
+                ),
+                _paragraph("blank", 1, "   \n  "),
+                LayoutBlock(
+                    id="l",
+                    kind="special_passage",
+                    order=2,
+                    role="list",
+                    label="Arbitration",
+                    text="  Judgment refusing to set award aside",
+                ),
+            ],
+        )
+        flow, _ = page_flow(document)
+        self.assertEqual(
+            [item.text for item in flow],
+            [
+                "      Consequential invalidity of minister’s order\n"
+                "            thereunder ............ 425",
+                "Arbitration   Judgment refusing to set award aside",
+            ],
+        )
+
+
 class ContinuationHeuristicTests(unittest.TestCase):
     def test_hyphen_break_is_a_continuation(self) -> None:
         self.assertTrue(

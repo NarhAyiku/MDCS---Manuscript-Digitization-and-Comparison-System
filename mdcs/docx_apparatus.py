@@ -141,6 +141,8 @@ class Footnotes:
         marker: str,
         text: str,
         runs: Sequence[Any] | None = None,
+        *,
+        keep_marker: bool = False,
     ) -> bool:
         """Replace ``marker`` inside ``paragraph`` with a real note reference.
 
@@ -157,6 +159,13 @@ class Footnotes:
         ``mdcs.layout.emphasised_runs`` returns — set the note's own italic
         and bold; see ``_file``.
 
+        With ``keep_marker`` the reference and the note print the original's
+        own marker — "13", not Word's running count — as a Word custom mark
+        (``customMarkFollows``). A book reproduced page for page has to say
+        what the page said: Word's count printed 37–51 on an END NOTES page
+        whose original reads 1–15, and the sourcebook continues its numbers
+        from one page to the next where a case runs on (EL-138).
+
         Returns ``False`` when the marker is not in this paragraph, leaving it
         untouched so the caller can fall back to attaching at the end.
         """
@@ -168,8 +177,9 @@ class Footnotes:
                 continue
             before, _, after = run.text.partition(marker)
             run.text = before
-            note_id = self._file(text, runs)
-            reference = self._reference_element(note_id)
+            mark = marker if keep_marker else None
+            note_id = self._file(text, runs, mark=mark)
+            reference = self._reference_element(note_id, mark=mark)
             run._r.addnext(reference)
             if after:
                 tail = paragraph.add_run(after)
@@ -178,15 +188,30 @@ class Footnotes:
         return False
 
     def add(
-        self, paragraph: Any, text: str, runs: Sequence[Any] | None = None
+        self,
+        paragraph: Any,
+        text: str,
+        runs: Sequence[Any] | None = None,
+        *,
+        mark: str | None = None,
     ) -> int:
-        """Attach a footnote to the end of ``paragraph``. Returns its id."""
+        """Attach a footnote to the end of ``paragraph``. Returns its id.
 
-        note_id = self._file(text, runs)
-        paragraph._p.append(self._reference_element(note_id))
+        ``mark``, when given, is printed instead of Word's number, as in
+        ``add_at_marker(keep_marker=True)``.
+        """
+
+        note_id = self._file(text, runs, mark=mark)
+        paragraph._p.append(self._reference_element(note_id, mark=mark))
         return note_id
 
-    def _file(self, text: str, runs: Sequence[Any] | None = None) -> int:
+    def _file(
+        self,
+        text: str,
+        runs: Sequence[Any] | None = None,
+        *,
+        mark: str | None = None,
+    ) -> int:
         """Put the note itself in the footnotes part. Returns its id.
 
         With ``runs``, the note is written one Word run per text run, each
@@ -208,13 +233,16 @@ class Footnotes:
         properties.append(_element("pStyle", val="FootnoteText"))
         body.append(properties)
 
-        # The mark that opens the note itself, which Word replaces with the
-        # note's number.
+        # The mark that opens the note itself: Word's number, or the
+        # original's own marker typed out when it is kept.
         mark_run = OxmlElement("w:r")
         mark_properties = OxmlElement("w:rPr")
         mark_properties.append(_element("rStyle", val="FootnoteReference"))
         mark_run.append(mark_properties)
-        mark_run.append(OxmlElement("w:footnoteRef"))
+        if mark:
+            mark_run.append(_text_node(_plain_mark(mark)))
+        else:
+            mark_run.append(OxmlElement("w:footnoteRef"))
         body.append(mark_run)
 
         pieces: list[tuple[str, bool, bool]]
@@ -246,15 +274,64 @@ class Footnotes:
         self._part.element.append(note)
         return note_id
 
-    def _reference_element(self, note_id: int):
-        """The superscript mark in the body that calls note ``note_id``."""
+    def _reference_element(self, note_id: int, *, mark: str | None = None):
+        """The superscript mark in the body that calls note ``note_id``.
+
+        With ``mark`` it is a custom mark: the reference says so, and the
+        mark's text follows it in the same run, which is how Word writes one.
+        """
 
         run = OxmlElement("w:r")
         properties = OxmlElement("w:rPr")
         properties.append(_element("rStyle", val="FootnoteReference"))
         run.append(properties)
-        run.append(_element("footnoteReference", id=str(note_id)))
+        reference = _element("footnoteReference", id=str(note_id))
+        if mark:
+            reference.set(qn("w:customMarkFollows"), "1")
+        run.append(reference)
+        if mark:
+            run.append(_text_node(_plain_mark(mark)))
         return run
+
+
+def _text_node(text: str):
+    node = OxmlElement("w:t")
+    node.set(qn("xml:space"), "preserve")
+    node.text = text
+    return node
+
+
+def _plain_mark(mark: str) -> str:
+    """A marker as plain characters; the reference style raises it.
+
+    "⁴¹" read as superscript glyphs is set as "41" in a superscript style,
+    so it does not depend on the face carrying raised digits.
+    """
+    return "".join(_RAISED.get(character, character) for character in mark)
+
+
+def restart_footnotes_each_page(section: Any) -> None:
+    """Number this section's automatic footnotes from 1 on every page.
+
+    A note whose printed marker was read keeps that marker (custom mark);
+    this is the numbering for any note whose marker was not, so it starts
+    where a printed page's notes start rather than continuing a count
+    across the whole book (EL-138).
+    """
+
+    sect_pr = section._sectPr
+    for existing in sect_pr.findall(qn("w:footnotePr")):
+        sect_pr.remove(existing)
+    properties = OxmlElement("w:footnotePr")
+    properties.append(_element("numRestart", val="eachPage"))
+    # The schema puts footnotePr straight after the header and footer
+    # references and before everything else in a section's properties.
+    references = (qn("w:headerReference"), qn("w:footerReference"))
+    for child in sect_pr:
+        if child.tag not in references:
+            child.addprevious(properties)
+            return
+    sect_pr.append(properties)
 
 
 class _FootnotesPart(Part):

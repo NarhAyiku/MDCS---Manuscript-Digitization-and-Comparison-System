@@ -279,6 +279,32 @@ class SignOffTests(GateCase):
             self.assertFalse(download.proto.disabled, download.label)
             self.assertIn("Saved as", download.proto.help)
 
+    def test_word_comes_first_and_both_editions_wait_for_the_tick(
+        self,
+    ) -> None:
+        # Making Word the primary edition must not lift it out of the gate:
+        # the editable file is the one most likely to be passed on as the
+        # book, so it is held back exactly as the PDF is (EL-123).
+        book_id = self.a_book(unclear_on=(1,))
+        app = self.prepare(self.open(book_id))
+        self.assertEqual(
+            [download.label for download in self.downloads(app)],
+            [
+                cloud_pipeline.WORD_DOWNLOAD_LABEL,
+                cloud_pipeline.PDF_DOWNLOAD_LABEL,
+            ],
+        )
+        self.assertTrue(all(d.proto.disabled for d in self.downloads(app)))
+        self.sign_off(app, book_id)
+        self.assertEqual(
+            [download.label for download in self.downloads(app)],
+            [
+                cloud_pipeline.WORD_DOWNLOAD_LABEL,
+                cloud_pipeline.PDF_DOWNLOAD_LABEL,
+            ],
+        )
+        self.assertFalse(any(d.proto.disabled for d in self.downloads(app)))
+
     def test_the_prepared_files_survive_the_tick(self) -> None:
         # Ticking renames; it must not throw the built files away and make
         # the person build them again.
