@@ -1,0 +1,8 @@
+# The public MDCS site is open to crawlers. The application behind it is
+# not: every workspace URL is behind a sign-in, so indexing one would only
+# ever produce a search result that leads to a login form.
+User-agent: *
+Allow: /
+Disallow: /404.html
+
+Sitemap: https://mdcs.onrender.com/sitemap.xml

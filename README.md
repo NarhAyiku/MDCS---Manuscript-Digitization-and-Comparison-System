@@ -115,7 +115,7 @@ supplies them.
 | `ANTHROPIC_API_KEY` | The same, through Claude. |
 | `GEMINI_API_KEY` | The same, through Gemini (`GOOGLE_API_KEY` also works). |
 | `MDCS_VLM_PROVIDER` | Which service reads a page: `openai` (default), `claude`, or `gemini`. Unset picks the first one with a key. |
-| `MDCS_VLM_FALLBACK_PROVIDERS` | Which services a failed page is retried on, in order (`claude,gemini`). Unset means every other configured service; `none` switches failover off. |
+| `MDCS_VLM_FALLBACK_PROVIDERS` | Which services a failed page is retried on, in order (`gemini`, or `claude,gemini` once Claude is funded). Unset means every other configured service; `none` switches failover off. |
 | `MDCS_VLM_MODEL`, `MDCS_CLAUDE_VLM_MODEL`, `MDCS_GEMINI_VLM_MODEL`, `MDCS_HIGH_ACCURACY_VLM_MODEL` | Model overrides; unset uses the built-in defaults. |
 | `MDCS_MODEL_RATES` | Price per million tokens used to estimate what a reading run will cost, as `model:input/output` pairs (`gpt-5.6-terra:2/12,gpt-5.6-sol:5/30`). Unset uses the rates recorded in `mdcs/cost.py`. A model with no rate shows no price rather than a guess. |
 | `SUPABASE_URL`, `SUPABASE_ANON_KEY` | Supabase project for sign-in. Blank locally means no sign-in. |
