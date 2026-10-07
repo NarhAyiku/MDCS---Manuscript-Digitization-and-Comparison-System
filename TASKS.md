@@ -1,0 +1,128 @@
+# TASKS
+
+Engineering backlog. Created 2026-10-01 from the onboarding audit. Only
+actionable items; the long-range backlog stays in `docs/BUILD_STATUS.md`
+("Backlog"). Statuses: BACKLOG · READY · IN PROGRESS · BLOCKED · IN REVIEW ·
+DONE. Nothing here is approved for work until the owner says so.
+
+---
+
+### T-001 — Confirm what is actually live on Render
+- **Priority:** P0 · **Status:** DONE 2026-10-01 — `b5ccc0f` live (Render deploy 2026-09-30 10:12 UTC); Google still not enabled in Supabase
+- **Description:** the push of `b5ccc0f` was never watched (token expired
+  2026-09-18). Confirm the deployed commit, and confirm that health is 200.
+- **Files:** none (operational)
+- **Acceptance:** the Render dashboard or CLI shows `b5ccc0f` live, and
+  `/_stcore/health` returns 200.
+- **Testing:** read-only HTTP checks.
+
+### T-002 — Finish Google sign-in / password-reset configuration
+- **Priority:** P0 · **Status:** BLOCKED (owner: Google Cloud + Supabase)
+- **Description:** carry out BUILD_STATUS step 21 (a)–(d), then set
+  `MDCS_PUBLIC_URL` and `MDCS_OAUTH_PROVIDERS` on the live service.
+- **Depends on:** T-001
+- **Acceptance:** one live Google sign-in and one live password reset succeed.
+- **Testing:** a manual browser run, recorded in BUILD_STATUS.
+
+### T-003 — Decide on and land the uncommitted feature work
+- **Priority:** P1 · **Status:** BLOCKED (owner decision D-OPEN-2)
+- **Description:** split the about 50 uncommitted paths into focused commits
+  by feature (see PROJECT_STATE). Exclude the root screenshots.
+- **Acceptance:** each commit passes the suite on its own tree, and nothing
+  unrelated is staged.
+- **Testing:** the canonical suite for each commit tree.
+
+### T-004 — Stop showing stack traces to users in production
+- **Priority:** P1 · **Status:** READY (needs plan approval)
+- **Description:** `.streamlit/config.toml` sets
+  `showErrorDetails = "stacktrace"` and the Dockerfile does not override it.
+  Likely fix: pass `--client.showErrorDetails=none` (or `type`) in the
+  Dockerfile `CMD`, keeping local runs unchanged.
+- **Files:** `Dockerfile` (and a test or check if practical)
+- **Acceptance:** the production container hides tracebacks, and local
+  behaviour is unchanged.
+- **Testing:** suite, plus `brand_app_shell --check`; container run if Docker
+  is available.
+
+### T-005 — Make the sign-in copy match reality, or isolate accounts
+- **Priority:** P1 · **Status:** BLOCKED (owner decision D-OPEN-3)
+- **Description:** `mdcs/auth.py:925` says pages are "private to your
+  account", but the Manuscript Workspace store is shared (EL-066).
+- **Acceptance:** either the copy is accurate, or each account sees only its
+  own data, with tests.
+
+### T-006 — Server-side owner check when opening a cloud book
+- **Priority:** P2 · **Status:** READY (needs plan approval)
+- **Description:** `mdcs/pages/cloud_pipeline.py:709` opens
+  `db.get_book(open_book_id)` with no owner comparison. Deletion
+  (`:162`) does check. The id comes from session state, so the risk is low, but
+  this is defence in depth.
+- **Acceptance:** a book owned by another account is refused on open, with a
+  regression test.
+
+### T-007 — Stall recovery: two clocks in series
+- **Priority:** P2 · **Status:** BACKLOG
+- **Description:** the EL-118/EL-121 follow-ups (30-minute book clock plus
+  45-minute row clock; `claim_stalled_book` re-stamps). Not implemented.
+- **Files:** `mdcs/cloud/ingest.py`, `mdcs/cloud/db.py`
+- **Acceptance:** per the EL entries; regression tests with fakes.
+
+### T-008 — Record the primary failure reason when falling back to Gemini
+- **Priority:** P2 · **Status:** BACKLOG
+- **Description:** EL-112 (fallback entry): `fallback_reason` is not stored.
+  The owner should also set `MDCS_VLM_FALLBACK_PROVIDERS=gemini` in Modal
+  `mdcs-secrets`.
+- **Files:** `mdcs/vlm.py`, `mdcs/cloud/tasks.py`
+
+### T-009 — Minimal CI
+- **Priority:** P2 · **Status:** superseded by T-015 (owner approved CI 2026-10-01)
+- **Description:** a GitHub Actions job running
+  `pip install -r requirements.txt pymupdf` and then
+  `python -m pytest tests -q`, plus pyflakes.
+
+### T-010 — Human ground-truth evaluation set (10–20 pages)
+- **Priority:** P1 (product) · **Status:** BLOCKED (needs human transcriptions)
+- **Description:** BUILD_STATUS "Next milestone". The harness exists
+  (`mdcs/evaluation.py`, `scripts/mdcs_eval.py`) and has zero transcriptions.
+
+### T-011 — Ignore root screenshots
+- **Priority:** P3 · **Status:** DONE 2026-10-01 (uncommitted)
+- **Description:** three untracked `Screenshot *.png` files at the root were
+  not gitignored and may show manuscript or console content.
+  `/Screenshot *.png` added to `.gitignore`; `git check-ignore` confirms.
+  The files themselves are left on disk.
+
+### T-012 — Interim truthful sign-in copy (owner 3b, part 1)
+- **Priority:** P1 · **Status:** READY (proposal pending)
+- **Description:** replace "private to your account" at `mdcs/auth.py:925`
+  with wording that is true today. Proposal to follow; see T-005 for the
+  real fix.
+
+### T-013 — Architecture proposal: per-account separation (owner 3b, part 2)
+- **Priority:** P1 · **Status:** READY (proposal only, no implementation)
+
+### T-014 — Secret scan of the full git history (owner 3e)
+- **Priority:** P1 · **Status:** READY
+- **Description:** read-only scan (e.g. gitleaks). Report file, commit and
+  secret type only. Never print values.
+
+### T-015 — CI: pytest + pyflakes on pull requests (owner 4, approved)
+- **Priority:** P2 · **Status:** READY (proposal pending)
+- **Depends on:** ADR-010 (feature branches, PRs to `main`).
+
+### T-016 — UAT fixes 1–7 on `fix/uat-sourcebook-findings` (owner: "all", 2026-10-01)
+- **Priority:** P0 · **Status:** IN REVIEW — done in code, 1,211 tests green, uncommitted; EL-123–127, BUILD_STATUS step 22
+- **Description:** font coverage (1), index ≠ contents + versus folio (2+4), publication gate (3), quotation reflow + one-line rule (5), upload trap + give-up (6). Fix 7 (re-read under prompt v7 for italics) needs the owner's spend go.
+- **Depends on:** T-003 (the uncommitted base must be committed first for clean branches).
+
+### T-017 — Plain folios in sequence; cover from the photograph (colour + greyscale)
+- **Priority:** P1 · **Status:** IN REVIEW — done in code 2026-10-01 (EL-128), 1,220 tests green. Open: the real cover is photographed last on a1159938 (owner decision); cloud page needs the colour/B&W radio (one line in cloud_pipeline.py).
+
+### T-018 — Fill the page like the photograph (derived foot, leading, lines per page)
+- **Priority:** P1 · **Status:** IN REVIEW — done in code 2026-10-01 (EL-129); real book: body 10.5 pt, 39 lines/page, fill median 0.936 (was 0.902), all ten sample pages within ±2 lines of the photograph; 1,225 tests green. Follow-ups: store photo dimensions at inspection; drop MIN_BOTTOM once folios sit at the head.
+
+### T-019 — Prompt-v7 proof-set re-read (20 pages, ~$1) then whole book (~$30) for emphasis
+- **Priority:** P1 · **Status:** BLOCKED (owner go on spend; v7 prompt must be deployed to Modal first)
+
+### T-020 — Remaining publisher-grade items from the layout proposal
+- **Priority:** P2 · **Status:** BACKLOG — running-head vs title reclassification; heading classes; furniture mirroring (verso/recto, outer-edge folio); footnote rule from the photo; named Word styles; visual regression harness (line counts, box IoU, fill ratio, 20-page human-approved proof set). See scratchpad proposal `publisher_layout_proposal.md` — to be copied into docs/FACSIMILE_RESEARCH.md.

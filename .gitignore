@@ -53,5 +53,10 @@ dist/
 /image for logo.png
 /gold_color_palette*.png
 
+# macOS screenshots dropped at the root while comparing a PDF with its
+# photograph. They can show manuscript pages or console output; they are
+# evidence for a session, not part of the repository.
+/Screenshot *.png
+
 # The session log holds a lock while it is written; the lock is local.
 docs/.session_log.lock

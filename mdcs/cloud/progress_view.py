@@ -172,6 +172,110 @@ def status_line(book: Mapping[str, Any], progress: db.BookProgress) -> str:
     return _STATUS_WORDS.get(status, "Working") + "."
 
 
+#: How long a book may sit with nothing changing before the panel stops
+#: saying "working" and starts saying what is wrong. Four minutes is chosen
+#: against the pace the pipeline actually runs at: a page takes on the order
+#: of fifteen seconds, so four minutes of complete stillness is not a slow
+#: book, it is a stopped one. It is deliberately far shorter than
+#: ``ingest.READING_STALL_SECONDS``, because the point is to tell a person
+#: what is happening *while* they wait for the retry, not after it.
+STALL_NOTICE_SECONDS = 240.0
+
+#: Where each book's "nothing has changed since" mark is kept, per viewer.
+_WATCH_KEY = "_cloud_book_watch"
+
+#: Statuses where stillness means something is wrong. `awaiting_upload` is
+#: left out on purpose: a book waiting for a browser already has
+#: :func:`upload_line`, which knows the count the database does not.
+_SHOULD_BE_MOVING = frozenset({"inspecting", "ready", "reading"})
+
+
+def _still_for(
+    book_id: str,
+    book: Mapping[str, Any],
+    progress: db.BookProgress,
+    *,
+    now: float | None = None,
+) -> float:
+    """How long this book has gone without anything changing, in seconds.
+
+    Measured from what the panel has already fetched, so it costs no query:
+    a poll that adds nothing new to the counts is itself the evidence that
+    nothing happened. For a book that is not yet reading, the record's own
+    ``updated_at`` is the better clock and is taken as a floor — it knows
+    about the stillness that began before this tab was opened, which a
+    freshly loaded panel otherwise cannot see.
+
+    ``reading`` is excluded from that floor deliberately: a book's record is
+    written once when the reading starts and not again until it ends, so its
+    age grows steadily through a perfectly healthy run (the same trap
+    :func:`ingest._reading_has_stalled` documents).
+    """
+    watched = st.session_state.get(_WATCH_KEY)
+    if not isinstance(watched, dict):
+        watched = {}
+        st.session_state[_WATCH_KEY] = watched
+
+    status = str(book.get("status") or "")
+    mark = (
+        status,
+        progress.total,
+        progress.done,
+        progress.running,
+        progress.failed,
+    )
+    moment = time.monotonic() if now is None else now
+    seen = watched.get(book_id)
+    if not isinstance(seen, tuple) or seen[0] != mark:
+        watched[book_id] = (mark, moment)
+        since = 0.0
+    else:
+        since = max(0.0, moment - float(seen[1]))
+
+    if status != "reading":
+        since = max(since, ingest._seconds_since(book.get("updated_at")))
+    return since
+
+
+def _minutes(seconds: float) -> str:
+    """Whole minutes. Never singular: the threshold is four of them."""
+    return f"{max(1, int(seconds // 60))} minutes"
+
+
+def stall_notice(
+    book: Mapping[str, Any], progress: db.BookProgress, still_for: float
+) -> str:
+    """What to tell someone whose book has stopped moving in front of them.
+
+    The complaint this answers is not that books sometimes stop — they do,
+    and the pipeline recovers them — but that a stopped book and a working
+    one looked identical. "Counting the pages…" was shown for sixteen hours
+    during EL-115 with nothing behind it, which is the state that makes a
+    person re-upload a book that is already safely stored.
+
+    So the sentence has to carry three things and no more: what is wrong,
+    that it is being dealt with, and that nothing they sent is at risk.
+    """
+    status = str(book.get("status") or "")
+    if status not in _SHOULD_BE_MOVING or still_for < STALL_NOTICE_SECONDS:
+        return ""
+    waited = _minutes(still_for)
+    if status == "reading" and progress.done:
+        return (
+            f"Nothing new has been read for {waited}. The "
+            f"{progress.done:,} page(s) already read are saved and safe. A "
+            "reading that stops partway is picked up again by itself, and "
+            "if the reading service refuses the work the reason will "
+            "appear on this line. Nothing needs sending again."
+        )
+    return (
+        f"Nothing has moved here for {waited}. Every file you sent is "
+        "stored and safe — none of it needs sending again. A book that "
+        "stops is picked up again by itself, and if the reading service "
+        "refuses the work the reason will appear on this line."
+    )
+
+
 def _page_caption(page: Mapping[str, Any]) -> str:
     number = int(page.get("page_number") or 0)
     if page.get("status") == "failed":
@@ -641,6 +745,12 @@ def render_book_dashboard(
         progress = db.book_progress(book_id)
         st.markdown(f"#### {book.get('title') or 'Untitled book'}")
         st.caption(status_line(book, progress))
+        # A book that has stopped and a book that is working looked exactly
+        # the same here, and the difference is the whole of what a person
+        # watching this page wants to know (EL-115, EL-118).
+        stalled = stall_notice(book, progress, _still_for(book_id, book, progress))
+        if stalled:
+            st.warning(stalled, icon="⏳")
         # While the files are still going up, the browser knows a count the
         # database does not have yet. Showing it is what makes an upload
         # that fell short visible while it can still be put right.

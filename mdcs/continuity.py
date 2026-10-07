@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Sequence
 from mdcs.layout import LayoutDocument, block_display_text
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from mdcs.layout import LayoutBlock
     from mdcs.core import ProjectStore
 
 #: Characters that plausibly end a finished paragraph.  A paragraph ending
@@ -42,6 +43,9 @@ class _FlowItem:
     kind: str  # LayoutBlock kind
     text: str
     role: str | None = None
+    #: The block itself, for the exports that set the page the way the
+    #: photograph shows it: its bounding box, alignment, emphasis, style.
+    block: "LayoutBlock | None" = None
 
     @property
     def chapter_start(self) -> bool:
@@ -144,16 +148,22 @@ def _is_running_header(item_kind: str, role: str | None) -> bool:
     return item_kind == "page_header" and (role or "") == "running_header"
 
 
-def page_flow(document: LayoutDocument) -> tuple[list[_FlowItem], list[str]]:
-    """Split a page into its reading flow and its footnotes.
+def _page_parts(
+    document: LayoutDocument,
+) -> tuple[list[_FlowItem], list["LayoutBlock"]]:
+    """The page's reading flow and its footnote *blocks*, one filter.
 
     Printed page numbers and repeated running headers are navigation for a
     physical page, not book text, so they are excluded from the flow.
     Reconstructed fragments the reviewer has not accepted are excluded, the
-    same rule the exporters use.
+    same rule the exporters use. The footnotes come back as the reader's
+    blocks rather than as text so that a caller which sets the finished
+    page can keep what the block carries beyond its words — its emphasis
+    spans above all. ``page_flow`` flattens them to text for the callers
+    that only read.
     """
     flow: list[_FlowItem] = []
-    footnotes: list[str] = []
+    footnotes: list["LayoutBlock"] = []
     ordered = sorted(document.blocks, key=lambda item: (item.order, item.id))
     for block in ordered:
         if block.reconstructed and not block.accepted:
@@ -166,12 +176,43 @@ def page_flow(document: LayoutDocument) -> tuple[list[_FlowItem], list[str]]:
         if not text:
             continue
         if block.kind == "footnote":
-            footnotes.append(text)
+            footnotes.append(block)
             continue
         flow.append(
-            _FlowItem(kind=block.kind, text=text, role=block.role)
+            _FlowItem(
+                kind=block.kind, text=text, role=block.role, block=block
+            )
         )
     return flow, footnotes
+
+
+def footnote_text(block: "LayoutBlock") -> str:
+    """A footnote as it is printed: its marker, then its words."""
+    return block_display_text(block).strip()
+
+
+def page_flow(document: LayoutDocument) -> tuple[list[_FlowItem], list[str]]:
+    """Split a page into its reading flow and its footnotes, as text.
+
+    The flow items keep their blocks; the footnotes are plain strings, which
+    is all the continuous-book and sequencing callers need. A caller that
+    sets the page — the soft copy's draft — uses ``page_footnote_blocks``
+    beside this so a footnote's italic and bold reach the finished page
+    too. Until it did, the book's body kept its emphasis and its notes lost
+    theirs, because this was the one place a footnote was reduced to its
+    words (emphasis proof on a synthetic page, 2026-10-01).
+    """
+    flow, notes = _page_parts(document)
+    return flow, [footnote_text(block) for block in notes]
+
+
+def page_footnote_blocks(document: LayoutDocument) -> list["LayoutBlock"]:
+    """The footnote blocks ``page_flow`` reports, in the same order.
+
+    Same filter, same order, same count as ``page_flow(document)[1]``, so
+    the two can be walked side by side.
+    """
+    return _page_parts(document)[1]
 
 
 #: Block kinds that carry running prose, and can therefore have a sentence
@@ -360,9 +401,56 @@ def classify_break_text(tail: str | None, head: str | None) -> PageBreak:
 
 _PAGE_NUMBER_PATTERN = re.compile(r"\d+")
 
+#: A whole token that is a well-formed roman numeral. Anchored to the token,
+#: so "mix" or "did" inside a caption can never read as a page number, and
+#: capped by value below: front matter runs to a few dozen pages, never to a
+#: thousand.
+_ROMAN_TOKEN = re.compile(
+    r"^(m{0,3})(cm|cd|d?c{0,3})(xc|xl|l?x{0,3})(ix|iv|v?i{0,3})$",
+    re.IGNORECASE,
+)
+_ROMAN_VALUES = {"m": 1000, "d": 500, "c": 100, "l": 50, "x": 10, "v": 5, "i": 1}
+_ROMAN_LIMIT = 400
+#: What a reader may wrap a folio in: "p. vii", "[vii]", "- vii -", "(vii)".
+_FOLIO_WRAPPING = re.compile(r"^(?:p(?:age)?\.?\s*)?[\[\(\-–—\s]*|[\]\)\-–—\s.]*$")
 
-def printed_page_number(document: LayoutDocument | None) -> int | None:
-    """The page number printed on the sheet, as read by the AI service."""
+
+def roman_to_int(token: str) -> int | None:
+    """The value of a roman numeral token, or None when it is not one."""
+    token = token.strip()
+    if not token or not _ROMAN_TOKEN.match(token):
+        return None
+    total = 0
+    previous = 0
+    for char in reversed(token.lower()):
+        value = _ROMAN_VALUES[char]
+        if value < previous:
+            total -= value
+        else:
+            total += value
+            previous = value
+    if total <= 0 or total > _ROMAN_LIMIT:
+        return None
+    return total
+
+
+@dataclass(frozen=True)
+class PrintedFolio:
+    """The page number a sheet prints: its value, its numeral, its text.
+
+    Front matter is numbered in roman numerals and the body in arabic ones,
+    and the two are separate sequences: xxiv is not "before" page 1 in
+    arithmetic, only in the book. Anything that compares folios must
+    compare within one numeral kind.
+    """
+
+    number: int
+    numeral: str  # "arabic" | "roman"
+    text: str  # as printed, wrapping stripped
+
+
+def printed_folio(document: LayoutDocument | None) -> PrintedFolio | None:
+    """The folio printed on the sheet, roman or arabic, as read."""
     if document is None:
         return None
     for block in sorted(
@@ -372,8 +460,130 @@ def printed_page_number(document: LayoutDocument | None) -> int | None:
             continue
         match = _PAGE_NUMBER_PATTERN.search(block.text)
         if match:
-            return int(match.group())
+            return PrintedFolio(int(match.group()), "arabic", match.group())
+        token = _FOLIO_WRAPPING.sub("", block.text.strip())
+        value = roman_to_int(token)
+        if value is not None:
+            return PrintedFolio(value, "roman", token.strip())
     return None
+
+
+def printed_page_number(document: LayoutDocument | None) -> int | None:
+    """The arabic page number printed on the sheet, as read by the reader.
+
+    Roman folios are deliberately not returned here: this value orders the
+    body of a book (``mdcs.sequencing``) and a front-matter xxiv must never
+    sort after body page 1. :func:`printed_folio` returns both kinds.
+    """
+    folio = printed_folio(document)
+    if folio is None or folio.numeral != "arabic":
+        return None
+    return folio.number
+
+
+#: The "versus" of a case name once ``_FOLIO_WRAPPING`` has taken off the
+#: dashes and full stop a law report may set it with ("v.", "-v-", "vs.").
+#: "v" is also a faultless roman five, which is the whole problem.
+_VERSUS_TOKENS = frozenset({"v", "vs"})
+#: Heading roles that can be a party's name. The running head is excluded:
+#: it repeats the case name at the top of every page and is never one half
+#: of a "X v Y" pair with the folio between them.
+_PARTY_HEADING_ROLES = frozenset({"title", "chapter", "section"})
+
+
+@dataclass(frozen=True)
+class VersusLine:
+    """A ``page_number`` block that is really the "v" between two parties.
+
+    UAT 2026-10-01 on the cloud book a1159938 (a Ghanaian law sourcebook,
+    747 pages): page 129 is headed "ALUWAH and Others / v / BARTLETT
+    (DISTRICT COMMISSIONER) and F. G. CROWTHER", the "v" centred on its own
+    line between the two party names, as every law report sets a case name.
+    The reader filed that line as the page's printed number — "v" is a
+    faultless roman five — so the finished book printed folio "v" on a
+    sheet sitting between 128 and 130 and the case name lost its "v".
+
+    ``block`` is the misfiled block and ``flow_index`` is where the line
+    belongs in :func:`page_flow`'s result: insert it *before* that index,
+    which is the second party's heading. The index is worked out from the
+    headings, not from ``block.order``, because ``mdcs.layout`` appends the
+    page-number block after every other block whatever its place on the
+    sheet.
+    """
+
+    block: "LayoutBlock"
+    flow_index: int
+    text: str
+
+
+def _party_heading(block: "LayoutBlock") -> bool:
+    """Whether a flow block reads as one party of a case name.
+
+    A heading that starts with a capital letter and is not itself the
+    "v". Nothing stronger is attempted here — "PREFACE" also passes — so
+    the caller must still weigh the folio against its neighbours
+    (``mdcs.complete_book`` does) before deciding the sheet has no number.
+    """
+    if block.kind != "page_header":
+        return False
+    if (block.role or "") not in _PARTY_HEADING_ROLES:
+        return False
+    text = block_display_text(block).strip()
+    if not text or text.lower() in _VERSUS_TOKENS:
+        return False
+    first = _first_alpha(text)
+    return bool(first) and first.isupper()
+
+
+def versus_line(document: LayoutDocument | None) -> VersusLine | None:
+    """The page-number block that is the "v" of a case name, if there is one.
+
+    The shape looked for is narrow on purpose: the block's whole text is a
+    versus token, and the page's reading flow holds two headings next to
+    each other (nothing but the misfiled block itself between them), each
+    starting with a capital. When the block's own ``order`` places it
+    between a pair of headings that pair is taken; otherwise the first
+    adjacent pair is, since the layout conversion gives the block no useful
+    order of its own.
+
+    This is a local judgement about the sheet. It is not by itself proof
+    that the sheet is unnumbered: a front-matter page genuinely numbered v
+    can carry two capitalised headings too. Deciding between the two needs
+    the neighbouring sheets' folios, which only the book assembly has.
+    """
+    if document is None:
+        return None
+    ordered = sorted(document.blocks, key=lambda item: (item.order, item.id))
+    candidate = None
+    for block in ordered:
+        if block.kind != "page_number":
+            continue
+        if block.reconstructed and not block.accepted:
+            continue
+        # The wrapping regex strips the dashes and full stop a reader may
+        # keep, so "-v-", "v." and "vs." all come out as "v" or "vs".
+        token = _FOLIO_WRAPPING.sub("", block.text.strip()).strip().lower()
+        if token in _VERSUS_TOKENS:
+            candidate = block
+            break
+    if candidate is None:
+        return None
+
+    flow, _ = page_flow(document)
+    pairs: list[int] = []  # flow index of the second heading of each pair
+    for index in range(1, len(flow)):
+        above, below = flow[index - 1].block, flow[index].block
+        if above is None or below is None:
+            continue
+        if _party_heading(above) and _party_heading(below):
+            pairs.append(index)
+    if not pairs:
+        return None
+    for index in pairs:
+        above, below = flow[index - 1].block, flow[index].block
+        if above.order < candidate.order < below.order:
+            return VersusLine(candidate, index, candidate.text.strip())
+    return VersusLine(candidate, pairs[0], candidate.text.strip())
 
 
 @dataclass

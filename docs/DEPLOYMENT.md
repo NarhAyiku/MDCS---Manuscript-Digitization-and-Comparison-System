@@ -421,3 +421,41 @@ opens the workspace to whoever finds the address.
 Sign-in gates the app; it does not encrypt the manuscript store. Anyone with
 access to the Render dashboard or the mounted disk can read the pages
 directly.
+
+## Release routine, verification and rollback
+
+Added 2026-10-01 from observed practice (see `docs/SESSION_LOG.md`). Deploys
+are external actions: perform them only when the owner asks.
+
+**How a release happens today**
+
+1. Commits land on `main`. A push to `main` auto-deploys the Render `mdcs`
+   web service. Records-only commits carry `[skip render]` in the message.
+2. Modal is separate: `MDCS_MODAL_APP=mdcs modal deploy mdcs/cloud/modal_app.py`,
+   run from an export of the *committed* tree, not the working tree. Deploy
+   Modal first, or together with Render, whenever a function signature or
+   worker behaviour changes.
+3. The static site `mdcs-site` publishes `site/` with no build step. It is
+   defined in `render.yaml` but not deployed as of 2026-10-01.
+
+**Post-deployment verification**
+
+- `curl -s -o /dev/null -w '%{http_code}' https://mdcs.onrender.com/_stcore/health` → 200
+- `https://mdcs.onrender.com/?app=ebook` → 200
+- Render dashboard/CLI shows the expected commit. The Render CLI token
+  expired on 2026-09-18 and needs `render login`.
+- After a Modal deploy: the app `mdcs` lists `inspect_book`, `read_book`,
+  `process_page` and `sweep`.
+- `scripts/mdcs_doctor.py --check-connections` from a machine holding the
+  production values.
+
+**Rollback**
+
+- TODO — NEEDS VERIFICATION, never exercised. Render: redeploy the previous
+  successful deploy from the dashboard ("Rollback"), or revert the commit on
+  `main` and push. Modal: `modal deploy` again from the previous commit's
+  exported tree.
+- Schema changes are additive only (`ensure_*` on first use), so an older
+  app version still runs against a newer schema.
+- The cloud pipeline can be switched off by unsetting its variables. The
+  app then hides it ("opt-in and reversible").

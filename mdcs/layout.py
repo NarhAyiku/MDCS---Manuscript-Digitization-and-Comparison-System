@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import unicodedata
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Annotated, Any, Iterable, Literal, Mapping
 
@@ -113,19 +114,48 @@ class UncertainSpan(StrictModel):
     bounding_box: BoundingBox | None
 
 
+EmphasisStyle = Literal["italic", "bold", "bold_italic"]
+Alignment = Literal["justify", "left", "center", "right", "unknown"]
+FolioPosition = Literal[
+    "top_left",
+    "top_center",
+    "top_right",
+    "bottom_left",
+    "bottom_center",
+    "bottom_right",
+    "unknown",
+]
+
+
+class EmphasisSpan(StrictModel):
+    """A fragment of a block printed in italic or bold.
+
+    The block's text stays plain; the span names the exact printed fragment
+    and how it is set. A span whose fragment cannot be found in the text is
+    ignored at render time, so an edit to the text can never lose a word to
+    a stale span, and no markup ever enters the text itself.
+    """
+
+    text: str
+    style: EmphasisStyle
+
+
 class HeaderBlock(StrictModel):
     text: str
     role: Literal["title", "chapter", "section", "running_header"]
     alignment: Literal["left", "center", "right", "unknown"]
     bounding_box: BoundingBox | None
     uncertainties: list[UncertainSpan]
+    emphasis: list[EmphasisSpan]
 
 
 class ParagraphBlock(StrictModel):
     text: str
     first_line_indent: Literal["yes", "no", "unknown"]
+    alignment: Alignment
     bounding_box: BoundingBox | None
     uncertainties: list[UncertainSpan]
+    emphasis: list[EmphasisSpan]
 
 
 class SpecialPassageBlock(StrictModel):
@@ -138,8 +168,10 @@ class SpecialPassageBlock(StrictModel):
     ]
     label: str | None
     lines: list[str]
+    alignment: Literal["left", "center", "right", "unknown"]
     bounding_box: BoundingBox | None
     uncertainties: list[UncertainSpan]
+    emphasis: list[EmphasisSpan]
 
 
 class FootnoteBlock(StrictModel):
@@ -147,6 +179,7 @@ class FootnoteBlock(StrictModel):
     text: str
     bounding_box: BoundingBox | None
     uncertainties: list[UncertainSpan]
+    emphasis: list[EmphasisSpan]
 
 
 class BlockReference(StrictModel):
@@ -185,6 +218,7 @@ class ManuscriptPageExtraction(StrictModel):
 
     schema_version: Literal["1"]
     page_number: str | None
+    page_number_position: FolioPosition
     detected_languages: list[str]
     page_header: list[HeaderBlock]
     body_paragraphs: list[ParagraphBlock]
@@ -239,7 +273,14 @@ class LayoutBlock(StrictModel):
     label: str | None = None
     role: str | None = None
     style: str | None = None
+    #: How the block is set on the printed page, as the reader saw it:
+    #: justify, left, center, right, or unknown. None on readings made
+    #: before the field existed.
+    alignment: str | None = None
     bounding_box: BoundingBox | None = None
+    #: Fragments of ``text`` printed in italic or bold. Empty on readings
+    #: made before the field existed, which render as plain text.
+    emphasis: list[EmphasisSpan] = Field(default_factory=list)
     needs_review: bool = False
     reconstructed: bool = False
     accepted: bool = True
@@ -385,21 +426,25 @@ def extraction_to_document(
         kind = SECTION_TO_KIND[reference.section]
         counters[kind] += 1
         identifier = f"{kind.replace('_', '-')}-{counters[kind]:04d}"
+        alignment: str | None = None
         if isinstance(item, HeaderBlock):
             text = item.text
             label = None
             role = item.role
             style = item.alignment
+            alignment = item.alignment
         elif isinstance(item, ParagraphBlock):
             text = item.text
             label = None
             role = None
             style = f"first-line-indent:{item.first_line_indent}"
+            alignment = item.alignment
         elif isinstance(item, SpecialPassageBlock):
             text = "\n".join(item.lines)
             label = item.label
             role = item.passage_type
             style = None
+            alignment = item.alignment
         else:
             text = item.text
             label = item.marker
@@ -414,7 +459,9 @@ def extraction_to_document(
                 label=label,
                 role=role,
                 style=style,
+                alignment=alignment,
                 bounding_box=item.bounding_box,
+                emphasis=list(item.emphasis),
                 needs_review=bool(item.uncertainties),
                 reconstructed=False,
                 accepted=True,
@@ -432,6 +479,7 @@ def extraction_to_document(
                 order=len(blocks),
                 text=extraction.page_number,
                 role="printed_page_number",
+                style=f"position:{extraction.page_number_position}",
                 reconstructed=False,
                 accepted=True,
             )
@@ -597,6 +645,59 @@ def block_display_text(block: LayoutBlock) -> str:
     if block.kind == "special_passage" and block.label:
         return f"{block.label} {block.text}".strip()
     return block.text
+
+
+@dataclass(frozen=True)
+class TextRun:
+    """A stretch of a block's text with one setting: plain, italic, bold."""
+
+    text: str
+    bold: bool = False
+    italic: bool = False
+
+
+def _span_pattern(fragment: str) -> "re.Pattern[str] | None":
+    words = fragment.split()
+    if not words:
+        return None
+    return re.compile(r"\s+".join(re.escape(word) for word in words))
+
+
+def emphasised_runs(
+    text: str, emphasis: Iterable[EmphasisSpan]
+) -> list[TextRun]:
+    """Split ``text`` into runs according to its emphasis spans.
+
+    Spans are matched in order, each searched for after the previous
+    match, tolerant of the whitespace differences a line wrap introduces. A
+    span that cannot be found is skipped: the words are always kept, only
+    the styling is lost. Plain text with no spans is one plain run.
+    """
+    runs: list[TextRun] = []
+    cursor = 0
+    for span in emphasis:
+        pattern = _span_pattern(span.text)
+        if pattern is None:
+            continue
+        match = pattern.search(text, cursor)
+        if match is None:
+            # Out of order, or the text was edited: try once from the top.
+            match = pattern.search(text)
+            if match is None or match.start() < cursor:
+                continue
+        if match.start() > cursor:
+            runs.append(TextRun(text[cursor : match.start()]))
+        runs.append(
+            TextRun(
+                match.group(),
+                bold=span.style in ("bold", "bold_italic"),
+                italic=span.style in ("italic", "bold_italic"),
+            )
+        )
+        cursor = match.end()
+    if cursor < len(text):
+        runs.append(TextRun(text[cursor:]))
+    return runs or [TextRun(text)]
 
 
 def layout_to_plain_text(

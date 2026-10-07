@@ -3,9 +3,21 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
+
+#: The application entry point, as an absolute path.
+#:
+#: ``AppTest.from_file("app.py")`` resolved against the working directory
+#: until Streamlit 1.63 and resolves against the file that calls it from
+#: 1.63 onwards — which is this one, in ``tests/``, where there is no
+#: ``app.py``. Either way a suite whose result depends on the interpreter's
+#: working directory is one nobody can trust (EL-117).
+APP_SCRIPT = str(Path(__file__).resolve().parent.parent / "app.py")
+
+
 
 
 class LandingTests(unittest.TestCase):
@@ -28,7 +40,7 @@ class LandingTests(unittest.TestCase):
         self.env_patcher.stop()
 
     def test_landing_shows_first_and_hides_the_workspace(self) -> None:
-        app = AppTest.from_file("app.py", default_timeout=30).run()
+        app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
         self.assertEqual(list(app.exception), [])
         self.assertEqual(app.title[0].value, "Choose your path")
         # The workspace sidebar (batch selector, navigation radio) must not
@@ -37,7 +49,7 @@ class LandingTests(unittest.TestCase):
         self.assertEqual(len(app.sidebar.selectbox), 0)
 
     def test_stepper_reaches_every_landing_page(self) -> None:
-        app = AppTest.from_file("app.py", default_timeout=30).run()
+        app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
         for index, title in enumerate(
             ("Choose your path", "See the process", "Try the review")
         ):
@@ -47,7 +59,7 @@ class LandingTests(unittest.TestCase):
             self.assertEqual(app.title[0].value, title)
 
     def test_next_and_back_walk_the_three_pages_in_order(self) -> None:
-        app = AppTest.from_file("app.py", default_timeout=30).run()
+        app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
         app.button(key="landing_next").click()
         app.run()
         self.assertEqual(app.title[0].value, "See the process")
@@ -59,7 +71,7 @@ class LandingTests(unittest.TestCase):
         self.assertEqual(app.title[0].value, "See the process")
 
     def test_enter_button_opens_the_workspace(self) -> None:
-        app = AppTest.from_file("app.py", default_timeout=30).run()
+        app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
         app.button(key="landing_step_2").click()
         app.run()
         app.button(key="landing_enter").click()
@@ -69,7 +81,7 @@ class LandingTests(unittest.TestCase):
         self.assertEqual(len(app.sidebar.radio), 1)
 
     def test_preview_jump_lands_on_the_chosen_section(self) -> None:
-        app = AppTest.from_file("app.py", default_timeout=30).run()
+        app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
         app.button(key="landing_step_2").click()
         app.run()
         app.button(key="landing_try_import").click()
@@ -78,7 +90,7 @@ class LandingTests(unittest.TestCase):
         self.assertEqual(app.title[0].value, "Import & Review")
 
     def test_process_panel_opens_the_ebook_studio(self) -> None:
-        app = AppTest.from_file("app.py", default_timeout=30).run()
+        app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
         app.button(key="landing_step_1").click()
         app.run()
         app.button(key="landing_how_ebook").click()
@@ -91,13 +103,13 @@ class LandingTests(unittest.TestCase):
     def test_first_panel_doors_open_both_sides_of_the_app(self) -> None:
         # The opening panel offers one door per job. A visitor must reach
         # either side without walking the stepper first.
-        app = AppTest.from_file("app.py", default_timeout=30).run()
+        app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
         app.button(key="landing_door_ebook").click()
         app.run()
         self.assertEqual(list(app.exception), [])
         self.assertEqual(app.title[0].value, "E-Book Studio")
 
-        app = AppTest.from_file("app.py", default_timeout=30).run()
+        app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
         app.button(key="landing_door_manuscript").click()
         app.run()
         self.assertEqual(list(app.exception), [])
@@ -106,7 +118,7 @@ class LandingTests(unittest.TestCase):
     def test_opening_copy_explains_the_two_paths_without_false_privacy_copy(
         self,
     ) -> None:
-        app = AppTest.from_file("app.py", default_timeout=30).run()
+        app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
         visible_copy = "\n".join(
             [element.value for element in app.markdown]
             + [button.label for button in app.button]
@@ -167,7 +179,7 @@ class LandingTests(unittest.TestCase):
 
     def test_skip_flag_goes_straight_to_the_workspace(self) -> None:
         with patch.dict(os.environ, {"MDCS_SKIP_LANDING": "1"}):
-            app = AppTest.from_file("app.py", default_timeout=30).run()
+            app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
         self.assertEqual(list(app.exception), [])
         self.assertEqual(app.title[0].value, "Overview")
 

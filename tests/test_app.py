@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -19,6 +20,17 @@ from mdcs.layout import (
     document_fingerprint,
 )
 from mdcs.vlm import VLMRequestError
+
+#: The application entry point, as an absolute path.
+#:
+#: ``AppTest.from_file("app.py")`` resolved against the working directory
+#: until Streamlit 1.63 and resolves against the file that calls it from
+#: 1.63 onwards — which is this one, in ``tests/``, where there is no
+#: ``app.py``. Either way a suite whose result depends on the interpreter's
+#: working directory is one nobody can trust (EL-117).
+APP_SCRIPT = str(Path(__file__).resolve().parent.parent / "app.py")
+
+
 
 
 def sample_png(color: str = "white") -> bytes:
@@ -46,7 +58,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 os.environ,
                 {"MDCS_PROJECT_DIR": project_directory},
             ):
-                app = AppTest.from_file("app.py", default_timeout=30).run()
+                app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
                 self.assertEqual(list(app.exception), [])
                 self.assertEqual(app.title[0].value, "Overview")
 
@@ -95,7 +107,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 os.environ,
                 {"MDCS_PROJECT_DIR": project_directory},
             ):
-                app = AppTest.from_file("app.py", default_timeout=30).run()
+                app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
                 destinations = {
                     "Import pages": "Import & Review",
                     "Check every character": "Import & Review",
@@ -127,7 +139,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 os.environ,
                 {"MDCS_PROJECT_DIR": project_directory},
             ):
-                app = AppTest.from_file("app.py", default_timeout=30).run()
+                app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
                 new_batch = next(
                     button
                     for button in app.sidebar.button
@@ -170,15 +182,18 @@ class StreamlitSmokeTests(unittest.TestCase):
                 os.environ,
                 {"MDCS_PROJECT_DIR": project_directory},
             ):
-                app = AppTest.from_file("app.py", default_timeout=30).run()
+                app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
                 self.assertEqual(list(app.exception), [])
 
-                # The confirmation checkbox must be ticked first. The commit
-                # button names the batch and its page count, so it is
-                # addressed by key rather than by label.
-                app.button(key="delete_batch_confirm_batch-0002").click()
-                app.run()
-                self.assertEqual(list(app.exception), [])
+                # The confirmation checkbox must be ticked first: until it
+                # is, the commit button is not merely ignored, it is not
+                # offered. (AppTest will not simulate a click on a disabled
+                # widget, so the unticked state is asserted rather than
+                # clicked through. The commit button names the batch and
+                # its page count, so it is addressed by key.)
+                self.assertTrue(
+                    app.button(key="delete_batch_confirm_batch-0002").disabled
+                )
                 self.assertEqual(len(store.batches()), 2)
                 self.assertTrue(doomed_raw.exists())
 
@@ -260,7 +275,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 os.environ,
                 {"MDCS_PROJECT_DIR": project_directory},
             ):
-                app = AppTest.from_file("app.py", default_timeout=30).run()
+                app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
                 app.sidebar.radio[0].set_value("Import & Review")
                 app.run()
 
@@ -295,7 +310,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 )
 
                 restore_app = AppTest.from_file(
-                    "app.py",
+                    APP_SCRIPT,
                     default_timeout=30,
                 ).run()
                 restore_app.sidebar.radio[0].set_value("Import & Review")
@@ -324,7 +339,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 os.environ,
                 {"MDCS_PROJECT_DIR": project_directory},
             ):
-                app = AppTest.from_file("app.py", default_timeout=30).run()
+                app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
                 app.sidebar.radio[0].set_value("Import & Review")
                 app.run()
 
@@ -398,7 +413,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 os.environ,
                 {"MDCS_PROJECT_DIR": project_directory},
             ):
-                app = AppTest.from_file("app.py", default_timeout=30).run()
+                app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
                 for section in ("Compare & Review", "Export"):
                     app.sidebar.radio[0].set_value(section)
                     app.run()
@@ -468,7 +483,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 os.environ,
                 {"MDCS_PROJECT_DIR": project_directory},
             ):
-                app = AppTest.from_file("app.py", default_timeout=30).run()
+                app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
                 app.sidebar.radio[0].set_value("Export")
                 app.run()
                 self.assertEqual(list(app.exception), [])
@@ -508,7 +523,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 os.environ,
                 {"MDCS_PROJECT_DIR": project_directory},
             ):
-                app = AppTest.from_file("app.py", default_timeout=30).run()
+                app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
                 app.sidebar.radio[0].set_value("Import & Review")
                 app.run()
 
@@ -540,7 +555,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 os.environ,
                 {"MDCS_PROJECT_DIR": project_directory},
             ):
-                app = AppTest.from_file("app.py", default_timeout=30).run()
+                app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
 
                 app.sidebar.radio[0].set_value("Import & Review")
                 app.run()
@@ -570,7 +585,10 @@ class StreamlitSmokeTests(unittest.TestCase):
 
                 app.sidebar.radio[0].set_value("Compare & Review")
                 app.run()
+                # The value has to reach the server before the button it
+                # enables can be pressed.
                 app.text_area[0].set_value("Published manuscript words")
+                app.run()
                 compare_button = next(
                     button for button in app.button if button.label == "Compare texts"
                 )
@@ -655,7 +673,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                     ),
                 ),
             ):
-                app = AppTest.from_file("app.py", default_timeout=30).run()
+                app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
                 app.sidebar.radio[0].set_value("Import & Review")
                 app.run()
 
@@ -738,7 +756,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 os.environ,
                 {"MDCS_PROJECT_DIR": project_directory},
             ):
-                app = AppTest.from_file("app.py", default_timeout=30).run()
+                app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
                 app.sidebar.radio[0].set_value("Import & Review")
                 app.run()
                 app.session_state[component_key] = {
@@ -838,7 +856,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 os.environ,
                 {"MDCS_PROJECT_DIR": project_directory},
             ):
-                app = AppTest.from_file("app.py", default_timeout=30).run()
+                app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
                 app.sidebar.radio[0].set_value("Import & Review")
                 app.run()
                 self.assertEqual(list(app.exception), [])
@@ -978,7 +996,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 os.environ,
                 {"MDCS_PROJECT_DIR": project_directory},
             ):
-                app = AppTest.from_file("app.py", default_timeout=30).run()
+                app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
                 app.sidebar.radio[0].set_value("Import & Review")
                 app.run()
 
@@ -1053,7 +1071,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 os.environ,
                 {"MDCS_PROJECT_DIR": project_directory},
             ):
-                app = AppTest.from_file("app.py", default_timeout=30).run()
+                app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
                 app.sidebar.radio[0].set_value("Import & Review")
                 app.run()
 
@@ -1135,7 +1153,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                     return_value=online_result,
                 ) as online_call,
             ):
-                app = AppTest.from_file("app.py", default_timeout=30).run()
+                app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
                 app.sidebar.radio[0].set_value("Import & Review")
                 app.run()
                 captions = [caption.value for caption in app.caption]
@@ -1204,7 +1222,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                     side_effect=VLMRequestError("temporary online problem"),
                 ),
             ):
-                app = AppTest.from_file("app.py", default_timeout=30).run()
+                app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
                 app.sidebar.radio[0].set_value("Import & Review")
                 app.run()
                 next(
@@ -1282,7 +1300,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                     side_effect=VLMRequestError("temporary online problem"),
                 ),
             ):
-                app = AppTest.from_file("app.py", default_timeout=30).run()
+                app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
                 app.sidebar.radio[0].set_value("Import & Review")
                 app.run()
                 next(

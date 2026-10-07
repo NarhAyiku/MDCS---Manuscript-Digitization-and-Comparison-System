@@ -1122,6 +1122,42 @@ class SettlingWithAPanelTests(IngestTestCase):
             )
         inspection.assert_not_called()
 
+    def test_a_panel_that_gave_up_leaves_the_book_waiting_for_the_rest(
+        self,
+    ) -> None:
+        """The server half of the give-up end state (audit 2026-10-01).
+
+        When the connection does not return, the panel stops and writes its
+        finishing marker with the honest counts — eight of twenty stored,
+        twelve not. That marker must not read as "finished": the book stays
+        at awaiting_upload, and a reload is offered the fill panel with the
+        eight places already stored and the original twenty as its target,
+        so nothing is sent twice and the count cannot drift.
+        """
+        session = self.a_book()
+        for slot in range(8):
+            self.upload(session, slot, a_photograph(), age=600.0)
+        self.store.put(
+            objects.upload_marker_key(session.book_id, "v1", "done"),
+            b'{"expected": 20, "stored": 8, "failed": 12}',
+            age_seconds=1.0,
+        )
+        with patch.object(ingest, "start_inspection") as inspection:
+            self.assertEqual(
+                ingest.advance_book(session.book_id), "upload-interrupted"
+            )
+        inspection.assert_not_called()
+        self.assertEqual(
+            self.database.get_book(session.book_id)["status"], "awaiting_upload"
+        )
+        payload = ingest.open_upload_destinations(
+            session.book_id, session.upload_batch, slot_count=4, fill=True
+        )
+        self.assertTrue(payload["fill"])
+        self.assertEqual(payload["expected"], 20)
+        self.assertEqual(sorted(payload["stored"]), list(range(8)))
+        self.assertEqual(len(_expand_pool(payload["pool"])), 20)
+
     def test_all_expected_slots_may_recover_when_the_done_marker_is_missing(
         self,
     ) -> None:
@@ -1166,6 +1202,78 @@ class SettlingWithAPanelTests(IngestTestCase):
             ingest.upload_selection_complete(
                 store.list_objects("books/b/source/x/"), 4
             )
+        )
+
+
+class CheckingAnUploadTests(IngestTestCase):
+    """Owner direction (2026-09-11): let us ask again whether it all went up.
+
+    The pipeline only ever needed yes or no. A person needs which, and
+    needs to be able to ask a second time — a file the browser could not
+    read off the disk at the time often goes through on the next attempt.
+    """
+
+    def a_selection(self, expected: int, stored) -> ingest.UploadSession:
+        session = self.a_book()
+        for slot in stored:
+            self.upload(session, slot, b"page")
+        self.store.put(
+            objects.upload_marker_key(session.book_id, "v1", "done"),
+            f'{{"expected": {expected}, "stored": {len(list(stored))}, "failed": 0}}'.encode(),
+            age_seconds=5.0,
+        )
+        return session
+
+    def test_the_empty_places_are_named_not_merely_counted(self) -> None:
+        session = self.a_selection(6, (0, 1, 3, 5))
+        gaps = ingest.upload_gaps(session.book_id, session.upload_batch)
+        self.assertEqual(gaps.expected, 6)
+        self.assertEqual(gaps.stored, 4)
+        self.assertEqual(gaps.missing, (2, 4))
+        self.assertFalse(gaps.complete)
+
+    def test_a_whole_selection_has_nothing_missing(self) -> None:
+        session = self.a_selection(4, range(4))
+        gaps = ingest.upload_gaps(session.book_id, session.upload_batch)
+        self.assertTrue(gaps.complete)
+        self.assertEqual(gaps.missing, ())
+
+    def test_an_upload_with_no_marker_has_no_total_to_check_against(
+        self,
+    ) -> None:
+        session = self.a_book()
+        for slot in range(3):
+            self.upload(session, slot, b"page")
+        gaps = ingest.upload_gaps(session.book_id, session.upload_batch)
+        self.assertIsNone(gaps.expected)
+        self.assertEqual(gaps.stored, 3)
+        # Nothing promised, so nothing can be called missing — and the
+        # check must not invent a shortfall to report.
+        self.assertEqual(gaps.missing, ())
+        self.assertFalse(gaps.complete)
+
+    def test_a_zero_byte_place_counts_as_empty(self) -> None:
+        # A PUT that was cut off mid-body leaves a key behind. The pipeline
+        # already refuses to count one as a page; so must the check.
+        session = self.a_selection(3, (0, 1))
+        self.upload(session, 2, b"")
+        gaps = ingest.upload_gaps(session.book_id, session.upload_batch)
+        self.assertEqual(gaps.missing, (2,))
+
+    def test_the_missing_places_are_read_as_page_runs(self) -> None:
+        # 310 numbers listed one by one is not something anybody reads.
+        self.assertEqual(ingest.describe_slots([]), "")
+        self.assertEqual(ingest.describe_slots([0]), "1")
+        self.assertEqual(ingest.describe_slots([617, 618, 619]), "618-620")
+        self.assertEqual(
+            ingest.describe_slots(list(range(1200, 1510))), "1,201-1,510"
+        )
+        self.assertEqual(
+            ingest.describe_slots([0, 2, 3, 9]), "1, 3-4, 10"
+        )
+        self.assertEqual(
+            ingest.describe_slots([0, 2, 4, 6, 8, 10, 12, 14], limit=3),
+            "1, 3, 5, and 5 more",
         )
 
 

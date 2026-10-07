@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Sequence
 
@@ -43,7 +43,9 @@ from mdcs.continuity import (
     first_flow_paragraph,
     last_flow_paragraph,
     page_flow,
-    printed_page_number,
+    page_footnote_blocks,
+    printed_folio,
+    versus_line,
 )
 from mdcs.layout import ACCURATE_AI_PROVIDERS, LayoutDocument
 
@@ -81,14 +83,42 @@ _SECTION_ROLE = "section"
 _TITLE_PAGE_SEARCH_LIMIT = 4
 _TITLE_PAGE_MAX_WORDS = 60
 
-#: Contents detection: a heading naming the contents, or a run of short
-#: lines that end in page numbers.
+#: Contents detection: a heading naming the contents, or — only before the
+#: body begins — a run of dot-leader lines whose page numbers run forward.
 _TOC_HEADING_PATTERN = re.compile(
     r"^(table\s+of\s+)?contents?$|^nsɛm(\s+a\s+ɛwɔ\s+mu)?$", re.IGNORECASE
 )
-_TOC_LINE_PATTERN = re.compile(r"\S.*?[\s.·…]{2,}\d{1,4}\s*$")
+_TOC_LINE_PATTERN = re.compile(r"\S.*?[\s.·…]{2,}(\d{1,4})\s*$")
 _MIN_TOC_LINES = 4
 _MIN_TOC_LINE_SHARE = 0.6
+
+#: Front and back matter that is *set* like a contents list — a heading,
+#: then lines of dot leaders ending in page numbers — but is not one.
+#:
+#: UAT 2026-10-01 on the cloud book a1159938 (a Ghanaian law sourcebook,
+#: 747 pages): four photographed leaves of the "Alphabetical Index of Cases
+#: Reported" (folios vii, ix, xix, …) were taken for contents pages because
+#: their lines end in page numbers. "Rebuild the table of contents" is on
+#: by default, so each was replaced by the generated Contents and its text
+#: was gone from the finished book — the worse error by far, since a kept
+#: page can be removed by a reviewer but a deleted one cannot be read back.
+#:
+#: An index, a table of cases or statutes, a bibliography or a glossary is
+#: never a contents page, whatever shape its lines take: the generated
+#: contents lists chapters and cannot stand in for any of them. A page
+#: headed like this is kept however its lines look.
+_NOT_TOC_HEADING_PATTERN = re.compile(
+    r"^(?:(?:alphabetical|general|subject|consolidated|cumulative|"
+    r"chronological)\s+)?"
+    r"(?:index|"
+    r"table\s+of\s+(?:cases|statutes|authorities|abbreviations|legislation|"
+    r"enactments|ordinances|acts|treaties|figures|illustrations|maps|plates)|"
+    r"list\s+of\s+(?:cases|statutes|abbreviations|figures|illustrations|"
+    r"maps|plates|tables)|"
+    r"bibliography|glossary|"
+    r"cases\s+reported|cases\s+cited|statutes\s+cited)\b",
+    re.IGNORECASE,
+)
 
 #: Plain-text chapter heuristics for pages without a structured reading.
 _CHAPTER_LINE_PATTERN = re.compile(
@@ -180,6 +210,18 @@ MANUAL_KINDS = (
 #: A cover carries at most this many readable words (a title, an author).
 _COVER_MAX_WORDS = 30
 
+#: How much of a back cover's photograph its readable words may occupy.
+#:
+#: A back cover is mostly picture — artwork, a colour field, a publisher's
+#: mark — with a few words on it; a closing text page is mostly words. The
+#: reader gives every block its box as a fraction of the photograph, so the
+#: two can be told apart by area: when all of the last sheet's text together
+#: fills no more than this share of the sheet, it is a cover. On the
+#: a1159938 sourcebook (UAT 2026-10-01) the back cover carried 24 readable
+#: words and so failed the old rule, which accepted the last sheet only at
+#: zero words; it was typeset as a text page and numbered "739?".
+_COVER_MAX_TEXT_SHARE = 0.2
+
 #: The model name ``ProjectStore.effective_layout`` gives a document it had
 #: to build out of a saved plain-text correction, because no structured one
 #: exists. It is the one kind of correction whose blocks are a guess.
@@ -212,10 +254,30 @@ def mark_unreadable(text: str) -> tuple[str, int]:
 
 @dataclass
 class PageItem:
-    """One styled piece of a page: a heading, paragraph, or special passage."""
+    """One styled piece of a page: a heading, paragraph, or special passage.
+
+    Beyond its kind and text, an item carries what the reader saw of how it
+    is set on the printed page — its box, alignment, first-line indent and
+    emphasis — so the finished page can be set the way the photograph shows
+    it rather than by house convention. Every one of those is optional: a
+    reading made before they existed still lays out, by defaults.
+    """
 
     kind: str  # CHAPTER | SECTION | PARAGRAPH | SPECIAL
     text: str
+    block_kind: str = "body_paragraph"  # the reader's own block kind
+    role: str | None = None  # title/chapter/section, or the passage type
+    style: str | None = None  # e.g. "first-line-indent:yes"
+    alignment: str | None = None  # justify | left | center | right | None
+    #: (x, y, width, height) in 0..1 of the photograph, or None.
+    box: tuple[float, float, float, float] | None = None
+    #: Fragments of ``text`` printed in italic or bold (EmphasisSpan).
+    emphasis: list = field(default_factory=list)
+    label: str | None = None
+
+    @property
+    def first_line_indent(self) -> bool:
+        return (self.style or "") == "first-line-indent:yes"
 
 
 @dataclass
@@ -231,6 +293,26 @@ class BookPageEntry:
     section: str  # FRONT_MATTER | TOC_PAGE | BODY
     items: list[PageItem] = field(default_factory=list)
     footnotes: list[str] = field(default_factory=list)
+    #: The emphasis spans of each footnote, one list per entry of
+    #: ``footnotes`` and in the same order (EmphasisSpan). Kept beside the
+    #: strings rather than folded into them because every reader of
+    #: ``footnotes`` — the plain text, the word count, the Word marker
+    #: search — wants the words alone, and a note whose italics went
+    #: missing was exactly what the emphasis proof of 2026-10-01 found:
+    #: the body kept its case names in italic and the notes printed roman.
+    #: May be shorter than ``footnotes`` (an entry built by hand, or from
+    #: plain text); read it through ``footnote_emphasis_at``.
+    footnote_emphasis: list[list] = field(default_factory=list)
+    #: Which numeral the printed folio uses, "arabic" or "roman", and the
+    #: folio exactly as read. Roman and arabic folios are separate
+    #: sequences and are never compared with each other.
+    printed_numeral: str = "arabic"
+    printed_text: str = ""
+    #: The running header the sheet itself prints, if any, and where its
+    #: page number sits. Nothing else is ever put at the head or foot of a
+    #: page: what the photograph shows is what the finished page carries.
+    running_header: PageItem | None = None
+    folio_position: str = "unknown"
     warnings: list[str] = field(default_factory=list)
     has_reading: bool = False
     accurate_reading: bool = False
@@ -256,6 +338,14 @@ class BookPageEntry:
     #: True when a sentence running across the break proves this sheet
     #: follows the previous one, whatever the printed numbers say.
     order_confirmed_by_text: bool = False
+    #: Set when the reader filed the "v" of a case name as this sheet's
+    #: printed page number (mdcs.continuity.versus_line): where in ``items``
+    #: the line belongs and its text as read. Whether the folio is then
+    #: given up is decided against the neighbouring sheets in
+    #: ``_review_roman_folios`` — a front-matter page genuinely numbered v
+    #: can carry two capitalised headings too.
+    versus_at: int | None = None
+    versus_text: str = ""
 
     @property
     def chapter_title(self) -> str | None:
@@ -267,6 +357,12 @@ class BookPageEntry:
         """
         headings = chapter_headings(self.items)
         return headings[0][1] if headings else None
+
+    def footnote_emphasis_at(self, index: int) -> list:
+        """The spans of footnote ``index``, or none when none were kept."""
+        if 0 <= index < len(self.footnote_emphasis):
+            return list(self.footnote_emphasis[index])
+        return []
 
     @property
     def plain_text(self) -> str:
@@ -281,11 +377,45 @@ class BookPageEntry:
 
     @property
     def folio_label(self) -> str:
-        """The visible folio, marking a supplied/inferred number honestly."""
+        """The folio as the *review* shows it, marking an inferred number.
+
+        "424?" is for the studio and the cloud page's "Before you download"
+        review (``store_adapter.review_of`` names a doubtful sheet by it),
+        where a reviewer needs to see which numbers were read off the page
+        and which were worked out from the neighbours. It is not what the
+        finished book prints — that is :attr:`printed_label`.
+        """
         if not self.display_number:
             return ""
         if self.number_source == NUMBER_ESTIMATED:
             return f"{self.display_number}?"
+        return self.display_number
+
+    @property
+    def printed_label(self) -> str:
+        """The folio the finished Word and PDF pages print.
+
+        Plain, as a printed book prints it: the number read off the sheet,
+        or — when none could be read — the number its neighbours give it,
+        without a question mark and without a note. The owner's instruction
+        on the a1159938 sourcebook (2026-10-01, 104 sheets with no readable
+        folio) was exact: "What is in the hard copy book should be what you
+        give me in the PDF … if you are following a page number, 1, 2, 3,
+        4, 5, just follow the order." A "424?" with a painted explanation
+        under it is review apparatus, and the review keeps it
+        (:attr:`folio_label`, ``warnings``); the deliverable does not.
+
+        Leaves that a printed book leaves unnumbered — the covers, the
+        title page, the copyright page, blank leaves — print nothing,
+        whatever number the sequence gives them for counting.
+        """
+        if (
+            self.is_cover
+            or self.is_title_page
+            or self.is_copyright_page
+            or self.is_blank
+        ):
+            return ""
         return self.display_number
 
     @property
@@ -446,27 +576,100 @@ def _roman(number: int) -> str:
 
 
 def _items_from_document(document: LayoutDocument) -> tuple[
-    list[PageItem], list[str]
+    list[PageItem], list[str], list[list]
 ]:
     """The page's styled reading flow, minus page furniture.
 
     ``page_flow`` already drops printed page numbers, running headers, and
-    unaccepted reconstructions, so what remains is book text.
+    unaccepted reconstructions, so what remains is book text. The third
+    value is the footnotes' emphasis, one list of spans per footnote, read
+    off the same blocks ``page_flow`` flattened to text — so a note's
+    italic case name is set in italic in the finished book, as the body's
+    is.
     """
     flow, footnotes = page_flow(document)
     items: list[PageItem] = []
     for part in flow:
         if part.kind == "page_header":
             role = part.role or ""
-            if role in _CHAPTER_ROLES:
-                items.append(PageItem(CHAPTER, part.text))
-            else:
-                items.append(PageItem(SECTION, part.text))
+            kind = CHAPTER if role in _CHAPTER_ROLES else SECTION
         elif part.kind == "special_passage":
-            items.append(PageItem(SPECIAL, part.text))
+            kind = SPECIAL
         else:
-            items.append(PageItem(PARAGRAPH, part.text))
-    return items, footnotes
+            kind = PARAGRAPH
+        items.append(_item_from_block(kind, part.text, part.block))
+    footnote_emphasis = [
+        list(block.emphasis) for block in page_footnote_blocks(document)
+    ]
+    return items, footnotes, footnote_emphasis
+
+
+def _mark_unreadable_spans(spans: Sequence[Any]) -> list:
+    """The spans with their fragments marked the way the text was.
+
+    An emphasis span names the fragment it covers; ``emphasised_runs``
+    searches the text for it and, failing, skips the span — the words are
+    always kept, only the styling is lost. So rewriting ⟦unclear⟧ to [...]
+    in the text can never crash a render, but it does leave a span whose
+    fragment held the marker unmatched. Rewriting the fragment the same
+    way keeps such a span pointing at its words. A span whose model cannot
+    be copied is passed through untouched rather than lost.
+    """
+    marked = []
+    for span in spans:
+        text = getattr(span, "text", None)
+        if not isinstance(text, str) or not _UNREADABLE_MARKER.search(text):
+            marked.append(span)
+            continue
+        rewritten, _ = mark_unreadable(text)
+        try:
+            marked.append(span.model_copy(update={"text": rewritten}))
+        except AttributeError:
+            marked.append(span)
+    return marked
+
+
+def _item_from_block(kind: str, text: str, block: Any | None) -> PageItem:
+    """A page item that remembers how the reader saw the block set."""
+    if block is None:
+        return PageItem(kind, text)
+    box = block.bounding_box
+    return PageItem(
+        kind,
+        text,
+        block_kind=str(block.kind),
+        role=block.role,
+        style=block.style,
+        alignment=block.alignment,
+        box=(
+            (float(box.x), float(box.y), float(box.width), float(box.height))
+            if box is not None
+            else None
+        ),
+        emphasis=list(block.emphasis),
+        label=block.label,
+    )
+
+
+def _page_furniture(document: Any) -> tuple[PageItem | None, str]:
+    """The running header the sheet prints, and where its folio sits."""
+    header: PageItem | None = None
+    position = "unknown"
+    for block in sorted(document.blocks, key=lambda item: (item.order, item.id)):
+        if block.reconstructed and not block.accepted:
+            continue
+        if (
+            header is None
+            and block.kind == "page_header"
+            and (block.role or "") == "running_header"
+            and block.text.strip()
+        ):
+            header = _item_from_block(SECTION, block.text.strip(), block)
+        elif block.kind == "page_number" and (block.style or "").startswith(
+            "position:"
+        ):
+            position = block.style.split(":", 1)[1] or "unknown"
+    return header, position
 
 
 def _looks_like_heading(line: str) -> bool:
@@ -504,25 +707,79 @@ def _items_from_plain_text(text: str) -> list[PageItem]:
     return items
 
 
-def _looks_like_toc(items: Sequence[PageItem]) -> bool:
-    """Whether a page reads as the book's own table of contents."""
-    for item in items:
-        if item.kind in (CHAPTER, SECTION) and _TOC_HEADING_PATTERN.match(
-            item.text.strip()
-        ):
-            return True
-    lines = [
+def _page_lines(items: Sequence[PageItem]) -> list[str]:
+    return [
         line.strip()
         for item in items
         for line in item.text.splitlines()
         if line.strip()
     ]
+
+
+def _names_other_front_matter(items: Sequence[PageItem]) -> bool:
+    """Whether the page is headed as an index, table of cases, and so on.
+
+    Both the recognised headings and the page's first line are checked:
+    a reader that files "ALPHABETICAL INDEX OF CASES REPORTED" as a body
+    paragraph rather than a heading has still told us what the page is.
+    """
+    for item in items:
+        if item.kind in (CHAPTER, SECTION) and _NOT_TOC_HEADING_PATTERN.match(
+            " ".join(item.text.split())
+        ):
+            return True
+    lines = _page_lines(items)
+    return bool(lines) and bool(
+        _NOT_TOC_HEADING_PATTERN.match(" ".join(lines[0].split()))
+    )
+
+
+def _dot_leader_numbers_run_forward(lines: Sequence[str]) -> bool:
+    """Whether the page numbers at the ends of the lines never go backwards.
+
+    A contents list follows the book, so its numbers climb down the page.
+    An index or a table of cases is alphabetical, so its numbers jump about
+    — which is how a page of dot leaders that carries no heading is told
+    apart from a contents page. A list that goes backwards even once is
+    left alone: with the page kept, a wrong guess costs nothing.
+    """
+    numbers = [
+        int(match.group(1))
+        for match in (_TOC_LINE_PATTERN.match(line) for line in lines)
+        if match
+    ]
+    return all(a <= b for a, b in zip(numbers, numbers[1:]))
+
+
+def _looks_like_toc(items: Sequence[PageItem], *, before_body: bool = True) -> bool:
+    """Whether a page reads as the book's own table of contents.
+
+    Deliberately strict, because a page that is wrongly taken for the
+    contents is *replaced* by the generated one and its photographed text
+    leaves the book (see ``_NOT_TOC_HEADING_PATTERN``). A page qualifies
+    only when it is headed Contents / Table of Contents, or when it sits
+    before the first body page, is mostly dot-leader lines ending in page
+    numbers, and those numbers run forward the way a contents list does.
+    Anything headed as an index, a table of cases or statutes, a
+    bibliography or a glossary never qualifies. In doubt, the page is kept.
+    """
+    if _names_other_front_matter(items):
+        return False
+    for item in items:
+        if item.kind in (CHAPTER, SECTION) and _TOC_HEADING_PATTERN.match(
+            item.text.strip()
+        ):
+            return True
+    if not before_body:
+        return False
+    lines = _page_lines(items)
     if len(lines) < _MIN_TOC_LINES:
         return False
     dotted = sum(bool(_TOC_LINE_PATTERN.match(line)) for line in lines)
     return (
         dotted >= _MIN_TOC_LINES
         and dotted / len(lines) >= _MIN_TOC_LINE_SHARE
+        and _dot_leader_numbers_run_forward(lines)
     )
 
 
@@ -578,16 +835,36 @@ def _looks_like_copyright_page(entry: BookPageEntry) -> bool:
     return signals["copyright"] or sum(signals.values()) >= 2
 
 
+def _mostly_non_text(entry: BookPageEntry) -> bool:
+    """Whether the sheet's readable words take up little of its photograph.
+
+    Judged from the boxes the reader drew, so a reading made before boxes
+    existed cannot qualify: with nothing to measure, the answer is no, and
+    the conservative zero-words rule stands for that sheet.
+    """
+    if not entry.items:
+        return True
+    if any(item.box is None for item in entry.items):
+        return False
+    covered = sum(
+        max(0.0, item.box[2]) * max(0.0, item.box[3]) for item in entry.items
+    )
+    return covered <= _COVER_MAX_TEXT_SHARE
+
+
 def _detect_covers(entries: Sequence[BookPageEntry]) -> None:
     """Mark the front and back covers.
 
     The first photograph is the front cover when it reads as artwork (no
     words at all) or as a short cover text while a proper title page
-    follows it. The last photograph is the back cover only when nothing
-    readable is on it — a closing text page must never be swallowed.
-    The source photograph remains visible in the studio so a wrong guess can
-    be corrected there; the finished edition typesets any readable cover
-    wording and does not embed the photograph.
+    follows it. The last photograph is the back cover when nothing readable
+    is on it, or when its few words sit on what is otherwise picture
+    (:func:`_mostly_non_text`) — a closing text page must never be
+    swallowed. The source photograph remains visible in the studio so a
+    wrong guess can be corrected there. The finished edition reproduces the
+    cover photograph itself when it can be fetched, and typesets the
+    cover's readable wording only when it cannot — so a sheet taken for a
+    back cover by mistake still shows every word it carries, as a picture.
     """
     included = [entry for entry in entries if not entry.excluded]
     if not included:
@@ -617,7 +894,13 @@ def _detect_covers(entries: Sequence[BookPageEntry]) -> None:
         and last.has_reading
         and not last.is_cover
         and last.printed_number is None
-        and last.word_count == 0
+        and (
+            last.word_count == 0
+            or (
+                last.word_count <= _COVER_MAX_WORDS
+                and _mostly_non_text(last)
+            )
+        )
     ):
         last.is_cover = True
         last.cover_side = "back"
@@ -663,10 +946,38 @@ def _detect_copyright_pages(entries: Sequence[BookPageEntry]) -> None:
             entry.section = FRONT_MATTER
 
 
+def _first_body_index(entries: Sequence[BookPageEntry]) -> int:
+    """Where the body's own (arabic) numbering starts, in ``entries``.
+
+    Everything before it is front matter in the book's own terms. When no
+    sheet carries an arabic folio the whole book counts as "before the
+    body", which is how it was always treated.
+    """
+    for index, entry in enumerate(entries):
+        if (
+            not entry.excluded
+            and entry.printed_number is not None
+            and entry.printed_numeral == "arabic"
+        ):
+            return index
+    return len(entries)
+
+
 def _detect_toc_pages(entries: Sequence[BookPageEntry]) -> None:
-    """Mark the book's own contents page(s), including continuations."""
+    """Mark the book's own contents page(s), including continuations.
+
+    A contents page is recognised by its heading anywhere in the book, and
+    by its shape — dot leaders ending in page numbers that run forward —
+    only among the sheets before the body's first numbered page. A sheet
+    that follows a recognised contents page and keeps that shape without
+    the heading is the contents spilling over, and is marked too; but it
+    is held to the same tests, so an index that happens to come straight
+    after the contents is not swallowed with it (UAT 2026-10-01, book
+    a1159938, where the index leaves were lost this way).
+    """
+    body_start = _first_body_index(entries)
     previous_was_toc = False
-    for entry in entries:
+    for index, entry in enumerate(entries):
         if (
             entry.excluded
             or entry.is_title_page
@@ -679,25 +990,24 @@ def _detect_toc_pages(entries: Sequence[BookPageEntry]) -> None:
         if entry.kind_locked:
             previous_was_toc = entry.is_toc_page
             continue
-        if _looks_like_toc(entry.items):
+        before_body = index < body_start
+        if _looks_like_toc(entry.items, before_body=before_body):
             entry.is_toc_page = True
             entry.section = TOC_PAGE
             previous_was_toc = True
             continue
-        if previous_was_toc:
+        if previous_was_toc and before_body and not _names_other_front_matter(
+            entry.items
+        ):
             # A contents list that spills onto the next sheet keeps the
             # dotted number lines but loses the "Contents" heading.
-            lines = [
-                line
-                for item in entry.items
-                for line in item.text.splitlines()
-                if line.strip()
-            ]
-            dotted = sum(
-                bool(_TOC_LINE_PATTERN.match(line.strip()))
-                for line in lines
-            )
-            if lines and dotted / len(lines) >= _MIN_TOC_LINE_SHARE:
+            lines = _page_lines(entry.items)
+            dotted = sum(bool(_TOC_LINE_PATTERN.match(line)) for line in lines)
+            if (
+                lines
+                and dotted / len(lines) >= _MIN_TOC_LINE_SHARE
+                and _dot_leader_numbers_run_forward(lines)
+            ):
                 entry.is_toc_page = True
                 entry.section = TOC_PAGE
                 continue
@@ -771,6 +1081,129 @@ def _detect_book_title(
 
 # --------------------------------------------------------------------------
 # Numbering
+
+#: How far a roman folio may sit from the place its roman neighbours give
+#: it and still be believed. A sheet or two can be missing from the
+#: photographs; a folio twenty places out was not read off this book.
+_ROMAN_FOLIO_TOLERANCE = 3
+
+
+def _review_roman_folios(entries: Sequence[BookPageEntry]) -> None:
+    """Give up a roman folio that the sheets around it contradict.
+
+    UAT 2026-10-01 on the cloud book a1159938 (a Ghanaian law sourcebook):
+    page 129 is headed "ALUWAH and Others / v / BARTLETT (DISTRICT
+    COMMISSIONER) and F. G. CROWTHER". The reader filed the "v" — the
+    versus of the case name, centred on its own line — as the printed page
+    number. It is a faultless roman five, so the finished book printed
+    folio "v" on a sheet between 128 and 130, and the case name lost its
+    "v". The folio parser cannot know better from one sheet; this pass can,
+    because it sees the neighbours.
+
+    A roman folio is *supported* when a neighbouring roman folio puts it
+    within a few places of where it says it is — the ordinary front matter
+    case, where iv, v, vi follow each other. An unsupported one is given up
+    in two situations, and only those:
+
+    - the sheet carries a versus line (``versus_at``): the "v" goes back
+      into the heading where it was read, between the two party names,
+      and the sheet is numbered from its neighbours like any unnumbered
+      sheet;
+    - the folio sits between two arabic folios, e.g. "xi" between 120 and
+      122: it is not printed, the sheet is numbered from its neighbours,
+      and the page carries a note saying what was read.
+
+    A lone roman folio with no roman neighbour and no arabic sheet on both
+    sides — the one roman number the reader managed in a short front
+    matter — is left exactly as read. Nothing here touches arabic folios.
+    """
+    included = [
+        entry
+        for entry in entries
+        if not entry.excluded
+        and not entry.is_cover
+        and not entry.is_title_page
+        and not entry.is_copyright_page
+    ]
+    numbered = [
+        (index, entry)
+        for index, entry in enumerate(included)
+        if entry.printed_number is not None
+    ]
+    for position, (index, entry) in enumerate(numbered):
+        if entry.printed_numeral != "roman":
+            continue
+        before = numbered[position - 1] if position else None
+        after = numbered[position + 1] if position + 1 < len(numbered) else None
+        supported = False
+        for neighbour in (before, after):
+            if neighbour is None or neighbour[1].printed_numeral != "roman":
+                continue
+            other_index, other = neighbour
+            expected = other.printed_number + (index - other_index)
+            if abs(expected - entry.printed_number) <= _ROMAN_FOLIO_TOLERANCE:
+                supported = True
+        if supported:
+            continue
+        between_arabic = (
+            before is not None
+            and after is not None
+            and before[1].printed_numeral == "arabic"
+            and after[1].printed_numeral == "arabic"
+        )
+        if entry.versus_at is not None:
+            _restore_versus_line(entry)
+        elif between_arabic:
+            read_as = entry.printed_text or _roman(entry.printed_number)
+            _forget_printed_folio(entry)
+            entry.warnings.append(
+                f"The page number on this sheet was read as “{read_as}”, a "
+                "roman numeral, but the numbered sheets on either side of "
+                f"it are pages {before[1].printed_number} and "
+                f"{after[1].printed_number}. That reading is not used; the "
+                "sheet is numbered from its neighbours instead. Check the "
+                "number on the photograph."
+            )
+
+
+def _forget_printed_folio(entry: BookPageEntry) -> None:
+    """Leave the sheet as one whose number could not be read."""
+    entry.printed_number = None
+    entry.printed_numeral = "arabic"
+    entry.printed_text = ""
+    if entry.section == FRONT_MATTER and not (
+        entry.is_title_page or entry.is_copyright_page or entry.is_cover
+    ):
+        # ``_set_printed_folio`` filed a roman-numbered sheet as front
+        # matter. Without the folio that is no longer known; numbering
+        # files it again by where it sits.
+        entry.section = BODY
+
+
+def _restore_versus_line(entry: BookPageEntry) -> None:
+    """Put the "v" back between the party names and drop it as a folio."""
+    text = entry.versus_text or entry.printed_text or "v"
+    at = max(0, min(entry.versus_at or 0, len(entry.items)))
+    above = " ".join(entry.items[at - 1].text.split()) if at else ""
+    below = " ".join(entry.items[at].text.split()) if at < len(entry.items) else ""
+    entry.items.insert(
+        at,
+        PageItem(
+            PARAGRAPH,
+            text,
+            block_kind="body_paragraph",
+            role="versus",
+            alignment="center",
+        ),
+    )
+    entry.versus_at = None
+    _forget_printed_folio(entry)
+    entry.warnings.append(
+        f"The “{text}” of the case name — the line between "
+        f"“{above}” and “{below}” — was read as this sheet's page number. "
+        "It has been put back into the heading, and the sheet is numbered "
+        "from its neighbours instead."
+    )
 
 
 def _apply_continuity(
@@ -888,50 +1321,84 @@ def _apply_numbering(
     notices: list[str],
 ) -> None:
     included = [entry for entry in entries if not entry.excluded]
-    anchors = [
-        (index, entry.printed_number)
-        for index, entry in enumerate(included)
-        if entry.printed_number is not None
-        and not entry.is_title_page
-        and not entry.is_copyright_page
-        and not entry.is_cover
-    ]
 
-    decreasing = [
-        (included[i0], included[i1])
-        for (i0, n0), (i1, n1) in zip(anchors, anchors[1:])
-        if n1 <= n0
+    def anchors_of(numeral: str) -> list[tuple[int, int]]:
+        return [
+            (index, entry.printed_number)
+            for index, entry in enumerate(included)
+            if entry.printed_number is not None
+            and entry.printed_numeral == numeral
+            and not entry.is_title_page
+            and not entry.is_copyright_page
+            and not entry.is_cover
+        ]
+
+    # Roman and arabic folios are two sequences. The front matter's xxiv
+    # and the body's 1 are consecutive pages of the book and must never be
+    # read as numbers running backwards, nor as twenty-three missing sheets.
+    roman_anchors = anchors_of("roman")
+    anchors = anchors_of("arabic")
+    roman_texts = [
+        entry.printed_text
+        for entry in included
+        if entry.printed_number is not None
+        and entry.printed_numeral == "roman"
+        and entry.printed_text
     ]
-    if decreasing:
-        first_pair = decreasing[0]
-        notices.append(
-            "The printed page numbers do not always increase along the "
-            f"current order (for example {first_pair[0].name} then "
-            f"{first_pair[1].name}). Arrange the pages automatically or "
-            "move the affected pages before downloading."
-        )
-    else:
-        for (i0, n0), (i1, n1) in zip(anchors, anchors[1:]):
+    # Books number their front matter in lower case almost without
+    # exception; a reader that returns "V" for a printed "v" has read the
+    # letter, not its case. Capitals are kept only when every roman folio
+    # in the book came back capital.
+    roman_upper = bool(roman_texts) and all(
+        text.isupper() for text in roman_texts
+    )
+
+    def roman_label(number: int) -> str:
+        label = _roman(number)
+        return label.upper() if roman_upper else label
+
+    def display_of(number: int, numeral: str) -> str:
+        return roman_label(number) if numeral == "roman" else str(number)
+
+    for sequence, numeral in ((roman_anchors, "roman"), (anchors, "arabic")):
+        decreasing = [
+            (included[i0], included[i1])
+            for (i0, n0), (i1, n1) in zip(sequence, sequence[1:])
+            if n1 <= n0
+        ]
+        if decreasing:
+            first_pair = decreasing[0]
+            notices.append(
+                "The printed page numbers do not always increase along the "
+                f"current order (for example {first_pair[0].name} then "
+                f"{first_pair[1].name}). Arrange the pages automatically or "
+                "move the affected pages before downloading."
+            )
+            continue
+        for (i0, n0), (i1, n1) in zip(sequence, sequence[1:]):
             photos_between = i1 - i0 - 1
             numbers_between = n1 - n0 - 1
+            shown0, shown1 = display_of(n0, numeral), display_of(n1, numeral)
             if numbers_between > photos_between:
                 missing = numbers_between - photos_between
                 notices.append(
-                    f"The original book runs from printed page {n0} to "
-                    f"{n1}, but only {photos_between} photograph(s) sit "
+                    f"The original book runs from printed page {shown0} to "
+                    f"{shown1}, but only {photos_between} photograph(s) sit "
                     f"between them — {missing} page(s) may be missing "
                     "from your photographs."
                 )
             elif numbers_between < photos_between:
                 notices.append(
-                    f"Between printed pages {n0} and {n1} there are more "
-                    "photographs than the page numbers allow — check for "
-                    "duplicate photographs in that stretch."
+                    f"Between printed pages {shown0} and {shown1} there are "
+                    "more photographs than the page numbers allow — check "
+                    "for duplicate photographs in that stretch."
                 )
 
-    def estimate(index: int) -> int | None:
-        before = [(i, n) for i, n in anchors if i < index]
-        after = [(i, n) for i, n in anchors if i > index]
+    def estimate_from(
+        sequence: list[tuple[int, int]], index: int
+    ) -> int | None:
+        before = [(i, n) for i, n in sequence if i < index]
+        after = [(i, n) for i, n in sequence if i > index]
         if before:
             i0, n0 = before[-1]
             return n0 + (index - i0)
@@ -939,6 +1406,13 @@ def _apply_numbering(
             i1, n1 = after[0]
             return n1 - (i1 - index)
         return None
+
+    def estimate(index: int) -> int | None:
+        return estimate_from(anchors, index)
+
+    # Where the body's own numbering starts; sheets before it that carry no
+    # folio belong to the front matter's roman sequence when one exists.
+    body_start = anchors[0][0] if anchors else len(included)
 
     front_matter_count = 0
     for index, entry in enumerate(included):
@@ -966,9 +1440,33 @@ def _apply_numbering(
             front_matter_count += 1
             continue
         if entry.printed_number is not None:
-            entry.display_number = str(entry.printed_number)
+            entry.display_number = display_of(
+                entry.printed_number, entry.printed_numeral
+            )
             entry.number_source = NUMBER_PRINTED
+            if entry.printed_numeral == "roman":
+                front_matter_count += 1
+                if entry.section == BODY:
+                    entry.section = FRONT_MATTER
             continue
+        if roman_anchors and index < body_start:
+            # An unnumbered sheet among roman-numbered ones: its place in
+            # that sequence, marked as an estimate the way an unnumbered
+            # body sheet is.
+            roman_estimate = estimate_from(roman_anchors, index)
+            if roman_estimate is not None and roman_estimate >= 1:
+                front_matter_count += 1
+                if entry.section == BODY:
+                    entry.section = FRONT_MATTER
+                entry.display_number = roman_label(roman_estimate)
+                entry.number_source = NUMBER_ESTIMATED
+                if not entry.is_blank:
+                    entry.warnings.append(
+                        "No printed page number could be read on this "
+                        f"sheet; its neighbours suggest page "
+                        f"{entry.display_number}."
+                    )
+                continue
         estimated = estimate(index)
         if estimated is not None and estimated >= 1:
             entry.display_number = str(estimated)
@@ -1036,11 +1534,14 @@ def _build_toc(entries: Sequence[BookPageEntry]) -> list[TocEntry]:
             or entry.is_blank
         ):
             continue
+        # The contents list the number a reader will find printed on the
+        # page, so it carries the same plain folio the page prints
+        # (``printed_label``), never the review's "424?".
         for title, heading in chapter_headings(entry.items):
             toc.append(
                 TocEntry(
                     title=title,
-                    display_number=entry.folio_label,
+                    display_number=entry.printed_label,
                     page_id=entry.page_id,
                     level=1,
                     heading=heading if heading != title else None,
@@ -1051,12 +1552,52 @@ def _build_toc(entries: Sequence[BookPageEntry]) -> list[TocEntry]:
                 toc.append(
                     TocEntry(
                         title=" ".join(item.text.split()),
-                        display_number=entry.folio_label,
+                        display_number=entry.printed_label,
                         page_id=entry.page_id,
                         level=2,
                     )
                 )
     return toc
+
+
+#: How many pages a notice names one by one before it says "and N more",
+#: and how much of a page's first line it quotes.
+_NAMED_PAGES_LIMIT = 6
+_FIRST_LINE_LIMIT = 60
+
+
+def _describe_pages(entries: Sequence[BookPageEntry]) -> str:
+    """Name pages the way a reviewer finds them: photograph, folio, first line.
+
+    "IMG_0007.jpg, page vii: “ALPHABETICAL INDEX OF CASES REPORTED”" is
+    enough to tell a contents page from an index without opening either.
+    """
+    parts: list[str] = []
+    for entry in entries[:_NAMED_PAGES_LIMIT]:
+        lines = _page_lines(entry.items)
+        first = " ".join(lines[0].split()) if lines else ""
+        if len(first) > _FIRST_LINE_LIMIT:
+            first = first[: _FIRST_LINE_LIMIT - 1].rstrip() + "…"
+        where = (
+            f"{entry.name}, page {entry.folio_label}"
+            if entry.folio_label
+            else entry.name
+        )
+        parts.append(f"{where}: “{first}”" if first else where)
+    more = len(entries) - _NAMED_PAGES_LIMIT
+    if more > 0:
+        parts.append(f"and {more} more")
+    return "; ".join(parts)
+
+
+def _set_printed_folio(entry: BookPageEntry, folio: Any | None) -> None:
+    if folio is None:
+        return
+    entry.printed_number = folio.number
+    entry.printed_numeral = folio.numeral
+    entry.printed_text = folio.text
+    if folio.numeral == "roman":
+        entry.section = FRONT_MATTER
 
 
 def pages_fingerprint(pages: Sequence[dict[str, Any]]) -> str:
@@ -1102,7 +1643,10 @@ def build_book_draft(
         if status["has_reading"]:
             document = store.effective_layout(page["id"])
             gaps = 0
-            entry.printed_number = printed_page_number(document)
+            _set_printed_folio(entry, printed_folio(document))
+            entry.running_header, entry.folio_position = _page_furniture(
+                document
+            )
             if (
                 document.provider == "human_review"
                 and document.model == LEGACY_PLAIN_TEXT_MODEL
@@ -1116,14 +1660,23 @@ def build_book_draft(
                 # closing paragraph.
                 original = store.load_layout_extraction(page["id"])
                 if entry.printed_number is None:
-                    entry.printed_number = printed_page_number(original)
+                    _set_printed_folio(entry, printed_folio(original))
                 entry.items = _items_from_plain_text(
                     store.corrected_text(page["id"]) or ""
                 )
             else:
-                entry.items, entry.footnotes = _items_from_document(
-                    document
-                )
+                (
+                    entry.items,
+                    entry.footnotes,
+                    entry.footnote_emphasis,
+                ) = _items_from_document(document)
+                versus = versus_line(document)
+                if versus is not None:
+                    # Remembered, not acted on: whether this "v" is a
+                    # folio or the middle of a case name is settled once
+                    # the neighbouring sheets' numbers are known.
+                    entry.versus_at = versus.flow_index
+                    entry.versus_text = versus.text
             # Every place the reader could not make out becomes a visible
             # gap in the soft copy rather than a silent join between the
             # words on either side of it.
@@ -1131,7 +1684,13 @@ def build_book_draft(
             for item in entry.items:
                 text, found = mark_unreadable(item.text)
                 gaps += found
-                marked_items.append(PageItem(item.kind, text))
+                marked_items.append(
+                    replace(
+                        item,
+                        text=text,
+                        emphasis=_mark_unreadable_spans(item.emphasis),
+                    )
+                )
             entry.items = marked_items
             marked_footnotes: list[str] = []
             for footnote in entry.footnotes:
@@ -1139,6 +1698,13 @@ def build_book_draft(
                 gaps += found
                 marked_footnotes.append(text)
             entry.footnotes = marked_footnotes
+            # The spans are fragments, not offsets, so the shorter text
+            # above does not move them; only a fragment that itself held
+            # the marker needs the same rewrite.
+            entry.footnote_emphasis = [
+                _mark_unreadable_spans(spans)
+                for spans in entry.footnote_emphasis
+            ]
             entry.unreadable_spans = gaps
             if gaps:
                 place_word = "place" if gaps == 1 else "places"
@@ -1184,6 +1750,10 @@ def build_book_draft(
             entry.is_blank = True
 
     notices: list[str] = []
+    # A roman folio the neighbouring sheets contradict — above all the "v"
+    # of a case name read as page five — is given up before anything is
+    # numbered or compared.
+    _review_roman_folios(entries)
     # Order first, numbers second. A sentence running across a page break is
     # independent evidence about which sheet follows which, and on a
     # photographed book it survives a folio that the camera cut off.
@@ -1217,10 +1787,16 @@ def build_book_draft(
         described = " and ".join(
             f"{side} cover" for side in ("front", "back") if side in cover_sides
         )
+        # The finished files carry the cover as the photograph, since the
+        # owner asked for the book as it is in the hard copy (2026-10-01),
+        # in colour as shot or in black and white. The typeset wording is
+        # only the stand-in for a photograph that cannot be fetched.
+        verb = "were" if len(cover_sides) > 1 else "was"
         draft.notices.append(
-            f"The {described} was recognised. Its readable wording is "
-            "typeset as a cover; the source photograph stays in the studio "
-            "for checking and is not placed in the finished files."
+            f"The {described} {verb} recognised. The finished files show the "
+            "cover photograph itself, in colour or in black and white as "
+            "you choose; if the photograph cannot be fetched, the cover's "
+            "readable wording is typeset in its place."
         )
     blank_count = sum(
         entry.is_blank for entry in draft.included_entries
@@ -1244,20 +1820,30 @@ def build_book_draft(
             f"soft copy as {UNREADABLE_PLACEHOLDER}, so nothing is invented "
             "and every gap is easy to find and fill in during review."
         )
-    toc_page_count = sum(entry.is_toc_page for entry in entries)
-    if toc_page_count:
+    toc_pages = [entry for entry in entries if entry.is_toc_page]
+    if toc_pages:
+        # Each replaced page is named, with its folio and first line, so a
+        # reviewer can see at once whether every one of them really is the
+        # contents. On the a1159938 sourcebook (UAT 2026-10-01) the count
+        # alone — "4 photographed contents page(s)" — hid that the four
+        # were the index of cases, until the finished book was read.
+        named = _describe_pages(toc_pages)
+        toc_page_count = len(toc_pages)
         if draft.regenerate_toc and draft.toc:
             draft.notices.append(
                 f"{toc_page_count} photographed contents page(s) were "
-                "recognised. The soft copy rebuilds the table of contents "
-                "in their place so it matches the assembled pages; switch "
-                "off “Rebuild the table of contents” below to keep the "
-                "photographed one word for word."
+                f"recognised: {named}. The soft copy rebuilds the table of "
+                "contents in their place so it matches the assembled pages. "
+                "If any of these is not a contents page, set its kind to "
+                "“Ordinary page” in the list below, or switch off “Rebuild "
+                "the table of contents” to keep every photographed page "
+                "word for word."
             )
         else:
             draft.notices.append(
                 f"{toc_page_count} photographed contents page(s) were "
-                "recognised and are reproduced word for word, as provided."
+                f"recognised ({named}) and are reproduced word for word, "
+                "as provided."
             )
     if draft.unread_count:
         draft.notices.append(

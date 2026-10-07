@@ -11,6 +11,17 @@ from streamlit.testing.v1 import AppTest
 
 from mdcs.pages import complete_book_page
 
+#: The application entry point, as an absolute path.
+#:
+#: ``AppTest.from_file("app.py")`` resolved against the working directory
+#: until Streamlit 1.63 and resolves against the file that calls it from
+#: 1.63 onwards — which is this one, in ``tests/``, where there is no
+#: ``app.py``. Either way a suite whose result depends on the interpreter's
+#: working directory is one nobody can trust (EL-117).
+APP_SCRIPT = str(Path(__file__).resolve().parent.parent / "app.py")
+
+
+
 
 class EbookStudioTests(unittest.TestCase):
     """E-Book Studio has its own route, state, batches, and controls."""
@@ -34,7 +45,7 @@ class EbookStudioTests(unittest.TestCase):
         self.env_patcher.stop()
 
     def _app(self, product: str = "ebook") -> AppTest:
-        app = AppTest.from_file("app.py", default_timeout=30)
+        app = AppTest.from_file(APP_SCRIPT, default_timeout=30)
         app.query_params["app"] = product
         return app.run()
 

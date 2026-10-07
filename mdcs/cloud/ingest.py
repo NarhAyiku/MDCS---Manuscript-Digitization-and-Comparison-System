@@ -1023,6 +1023,84 @@ def upload_selection_complete(
     return all(slot in slots for slot in range(target))
 
 
+@dataclass(frozen=True)
+class UploadGaps:
+    """Which numbered places of a browser selection are not in storage.
+
+    ``upload_selection_complete`` answers yes or no, which is all the
+    pipeline needs and less than a person does. Somebody whose upload came
+    back one file short wants to know *which* file, and whether asking
+    again a minute later changes the answer — a transfer that failed
+    because this device could not read the photograph off its disk often
+    succeeds on the next attempt, and until somebody looks there is no way
+    to tell a hole that will fill from one that will not.
+
+    ``missing`` is empty when the selection is whole, and ``expected`` is
+    ``None`` for a markerless upload, where there is no promised target to
+    compare against and so nothing can be called missing.
+    """
+
+    expected: int | None
+    stored: int
+    missing: tuple[int, ...] = ()
+    live: bool = False
+
+    @property
+    def complete(self) -> bool:
+        return self.expected is not None and not self.missing
+
+
+def upload_gaps(book_id: str, upload_batch: str) -> UploadGaps:
+    """List the numbered places this book's selection has not filled.
+
+    Reads the bucket at the moment it is called. That is the point: it is
+    the answer to "has it all arrived *yet*", asked by somebody watching an
+    upload, and a cached answer would be the one thing it must not give.
+    """
+    activity = upload_activity(book_id)
+    found = discover_uploads(book_id, upload_batch)
+    filled = {
+        objects.slot_of(item.key)
+        for item in found
+        if objects.slot_of(item.key) >= 0 and item.size > 0
+    }
+    if activity.expected is None:
+        return UploadGaps(expected=None, stored=len(filled), live=activity.live)
+    target = max(0, int(activity.expected))
+    missing = tuple(slot for slot in range(target) if slot not in filled)
+    return UploadGaps(
+        expected=target,
+        stored=len(filled),
+        missing=missing,
+        live=activity.live,
+    )
+
+
+def describe_slots(slots: Sequence[int], *, limit: int = 6) -> str:
+    """Numbered places as page numbers, run together into ranges.
+
+    Three hundred and ten missing places listed one by one is not something
+    anybody reads. "1,201-1,510" is. Slots count from zero and pages from
+    one, so the conversion happens here rather than at each call site.
+    """
+    if not slots:
+        return ""
+    ordered = sorted(set(int(slot) for slot in slots))
+    runs: list[tuple[int, int]] = []
+    for slot in ordered:
+        if runs and slot == runs[-1][1] + 1:
+            runs[-1] = (runs[-1][0], slot)
+        else:
+            runs.append((slot, slot))
+    shown = [
+        f"{first + 1:,}" if first == last else f"{first + 1:,}-{last + 1:,}"
+        for first, last in runs[:limit]
+    ]
+    if len(runs) > limit:
+        shown.append(f"and {len(runs) - limit:,} more")
+    return ", ".join(shown)
+
+
 def advance_book(book_id: str) -> str:
     """Move a book to its next stage if it is ready for one.
 
@@ -1269,6 +1347,9 @@ __all__ = [
     "modal_configured",
     "open_upload",
     "open_upload_destinations",
+    "upload_gaps",
+    "UploadGaps",
+    "describe_slots",
     "refusal_sentence",
     "start_inspection",
     "start_inspection_or_record",

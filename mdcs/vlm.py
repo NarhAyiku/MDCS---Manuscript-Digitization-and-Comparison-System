@@ -51,7 +51,7 @@ GEMINI_MAX_LONG_EDGE = 3072
 VLMProvider = Literal["openai", "claude", "gemini"]
 #: Every supported service, in the order a page is retried across them.
 VLM_PROVIDERS: tuple[VLMProvider, ...] = ("openai", "claude", "gemini")
-VLM_PROMPT_VERSION = "mdcs-layout-v6-book-pages-hyphens"
+VLM_PROMPT_VERSION = "mdcs-layout-v7-emphasis-alignment"
 VERIFICATION_PROMPT_VERSION = "mdcs-crop-verification-v5-book-pages-hyphens"
 DEFAULT_MAX_OUTPUT_TOKENS = 16_000
 DEFAULT_VERIFICATION_OUTPUT_TOKENS = 8_000
@@ -136,6 +136,18 @@ Represent headings, ordinary paragraphs, drum verses or quotations, and
 footnotes separately. Preserve their reading order. Use normalized page
 coordinates from 0 to 1. Use empty arrays when a section is absent. Text
 fields contain plain text only, never HTML or Markdown.
+
+Record the page's typography as printed, because the finished book is set
+to look like the page. For every block, list in emphasis the exact fragments
+printed in italic, bold, or bold italic, in reading order, each copied
+character for character from that block's own text; the text itself stays
+plain, with no markers. A heading printed wholly in bold is one bold
+fragment covering its whole text; a case name or foreign word in italic is
+one italic fragment. Report each block's alignment as printed: justify,
+left, center, or right. Report in page_number_position which corner or
+centre of the page the printed page number occupies. Draw every bounding
+box tight to the ink of its block, because the boxes set the type size and
+the spacing of the finished page.
 
 Within an ordinary prose paragraph, join visual line wraps caused only by the
 printed column width. When a line ends with a hyphen that merely splits a

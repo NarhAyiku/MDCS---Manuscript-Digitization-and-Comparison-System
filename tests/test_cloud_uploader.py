@@ -245,6 +245,58 @@ console.log(
         self.assertLess(weak, uploader._PARALLEL_UPLOADS)
         self.assertLess(thrifty, weak)
 
+    def test_a_file_this_device_cannot_read_is_told_from_a_lost_connection(
+        self,
+    ) -> None:
+        # The owner's 1,510-photograph upload filled the console with
+        # net::ERR_FILE_NOT_FOUND against R2's presigned URLs — Chrome's
+        # name for a request body it could not read off the disk. The
+        # request never left the machine, but it fails in exactly the shape
+        # of a dropped connection, so the panel called it one. This is the
+        # byte that tells them apart (EL-119).
+        source = _function_source(
+            uploader.panel_html(a_compact_payload()), "function fileIsReadable(file) {"
+        )
+        script = (
+            source
+            + """
+const there = { slice: () => ({ arrayBuffer: () => Promise.resolve(new ArrayBuffer(1)) }) };
+const gone = { slice: () => ({ arrayBuffer: () => Promise.reject(new Error("NotFoundError")) }) };
+const throws = { slice: () => { throw new Error("NotFoundError"); } };
+const ancient = {};
+Promise.all([there, gone, throws, ancient].map(fileIsReadable)).then(
+  (answers) => console.log(JSON.stringify(answers))
+);
+"""
+        )
+        self.assertEqual(
+            json.loads(self._run(script)),
+            # there, gone, gone before the read even starts, and a browser
+            # too old to have Blob.arrayBuffer — which is given the benefit
+            # of the doubt rather than told its files have vanished.
+            [True, False, False, True],
+        )
+
+    def test_an_unreadable_file_never_starts_the_shared_outage_wait(
+        self,
+    ) -> None:
+        # One photograph that cannot be read must not put every other
+        # worker into the half-hour wait for a connection that is up.
+        panel = uploader.panel_html(a_compact_payload())
+        send = _function_source(panel, "async function send(file, slot, ui, pulse) {")
+        self.assertIn("!unreadable && !(await linkIsUp(pulse))", send)
+        self.assertIn("could not read the file", send)
+
+    def test_a_spent_pool_sends_the_person_to_reload_not_back_to_the_panel(
+        self,
+    ) -> None:
+        # The panel told the owner to "add the remaining 310 the same way".
+        # Doing that is refused — the pool is spent — so the advice has to
+        # be the one that works.
+        panel = uploader.panel_html(a_compact_payload())
+        self.assertIn("Reload this ", panel)
+        self.assertNotIn("the same way.", panel)
+
     def test_a_file_is_retried_more_than_once_before_it_is_given_up_on(
         self,
     ) -> None:
@@ -313,8 +365,15 @@ class PanelTests(unittest.TestCase):
     def test_nothing_is_posted_back_to_the_application(self) -> None:
         """The bucket is the handoff; there is no callback to lose."""
         html = uploader.panel_html(a_payload())
-        for channel in ("postMessage", "window.parent", "window.top", "fetch("):
+        for channel in ("postMessage", "window.parent", "fetch("):
             self.assertNotIn(channel, html)
+        # The page above the frame is touched for exactly one thing: the
+        # reload offered by the give-up end state. A reload carries nothing
+        # back; a payload to it would.
+        self.assertEqual(
+            html.count("window.top"), html.count("window.top.location.reload()")
+        )
+        self.assertEqual(html.count("window.top"), 1)
 
     def test_more_files_than_slots_sends_what_there_is_room_for(self) -> None:
         # It used to refuse the whole selection, which for a book longer
@@ -348,9 +407,37 @@ class PanelTests(unittest.TestCase):
         self.assertIn("Add the sheets", html)
         self.assertIn("They go straight up.", html)
 
-    def test_the_panel_reads_in_both_themes(self) -> None:
-        html = uploader.panel_html(a_payload())
-        self.assertIn("prefers-color-scheme: dark", html)
+    def test_the_panel_takes_the_studio_appearance_not_the_computer_s(
+        self,
+    ) -> None:
+        # The panel is an iframe, so prefers-color-scheme answers for the
+        # operating system while the page around it answers for the
+        # reader's own Dark mode switch. A Mac set to dark with the studio
+        # light put a black slab in the middle of a cream page (EL-120).
+        from mdcs import styles
+
+        light = uploader.panel_html(a_payload(), dark=False)
+        dark = uploader.panel_html(a_payload(), dark=True)
+        self.assertNotIn("prefers-color-scheme", light)
+        self.assertNotIn("prefers-color-scheme", dark)
+        self.assertIn("color-scheme: light;", light)
+        self.assertIn("color-scheme: dark;", dark)
+        for appearance, html in ((False, light), (True, dark)):
+            colors = styles.palette(appearance)
+            # The very colours the page outside the frame is painted with,
+            # so the two cannot drift apart again.
+            self.assertIn(f"--mdcs-ink: {colors['text']};", html)
+            self.assertIn(f"--mdcs-ground: {colors['surface']};", html)
+            self.assertIn(f"--mdcs-accent: {colors['accent']};", html)
+
+    def test_every_colour_the_panel_uses_is_defined(self) -> None:
+        # A var() with no matching token is not an error anywhere; it is a
+        # transparent background or black text, in an iframe, on somebody
+        # else's machine.
+        html = uploader.panel_html(a_payload(), dark=True)
+        used = set(re.findall(r"var\((--mdcs-[a-z-]+)\)", html))
+        defined = set(re.findall(r"^\s+(--mdcs-[a-z-]+):", html, re.MULTILINE))
+        self.assertEqual(used - defined, set())
 
 
 if __name__ == "__main__":  # pragma: no cover
@@ -819,6 +906,312 @@ setTimeout(() => {
         sent = self._run_upload(["a.jpg"], payload)
         self.assertEqual([item["body"] for item in sent], ["a.jpg"])
 
+    def _run_and_inspect(
+        self,
+        payload: dict,
+        selections: list[list[str]],
+        *,
+        stub: str = _DOM_STUB,
+        prelude: str = "",
+        gap_ms: int = 250,
+        wait_ms: int = 250,
+    ) -> dict:
+        """Run the panel through one or more selections and read it back.
+
+        Where ``_run_upload`` returns only what went over the wire, this
+        also returns what the person would see — the summary, the list of
+        files that could not be sent, and whether the reload control is
+        offered and the chooser still enabled — because the give-up end
+        state is a promise about the screen as much as about the bucket.
+        """
+        script = _panel_script(uploader.panel_html(payload))
+        stub = stub.replace("__PAYLOAD__", json.dumps(payload))
+        rounds = ""
+        closing = ""
+        for names in selections:
+            files = ", ".join(json.dumps({"name": name}) for name in names)
+            rounds += (
+                f"picker.files = [{files}];\n"
+                "picker.listeners.change.call(picker, {});\n"
+                f"setTimeout(() => {{\n"
+            )
+            closing += f"}}, {gap_ms});\n"
+        # The last timer waits `wait_ms` rather than `gap_ms`; the others
+        # separate one selection from the next.
+        closing = closing.replace(f"}}, {gap_ms});\n", f"}}, {wait_ms});\n", 1)
+        harness = (
+            stub
+            + prelude
+            + script
+            + """
+const picker = document.getElementById("picker");
+function report() {
+  console.log(JSON.stringify({
+    sent: sent,
+    summary: document.getElementById("summary").textContent,
+    of: document.getElementById("of").textContent,
+    failed: document.getElementById("failed").children.map((c) => c.textContent),
+    reloadHidden: document.getElementById("reload").hidden,
+    chooseDisabled: !!document.getElementById("choose").disabled,
+  }));
+}
+"""
+            + rounds
+            + "report();\n"
+            + closing
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "inspect.mjs"
+            path.write_text(harness, encoding="utf-8")
+            output = subprocess.run(
+                ["node", str(path)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=True,
+            )
+        return json.loads(output.stdout.strip().splitlines()[-1])
+
+    def test_re_choosing_the_whole_folder_sends_only_the_files_that_failed(
+        self,
+    ) -> None:
+        """The duplicate-slot trap (audit 2026-10-01).
+
+        Six files, two of which fail for good. The panel says to choose the
+        failed files again; the person chooses the whole folder again, as
+        people do. Before this, the two failures went back to their places
+        and the other four — already stored — were appended to four *new*
+        slots: duplicate pages, and `expected` at ten for a six-page book,
+        which could then never complete. The pool is given room for twelve
+        so that the trap is open; the panel must decline to step in it.
+        """
+        payload = a_controlled_payload(12)
+        slot = "https://storage.invalid/slot-{}?signature=abc"
+        prelude = (
+            "\nglobalThis.failureBudget = "
+            + json.dumps({slot.format(1): [403], slot.format(4): [403]})
+            + ";\n"
+        )
+        names = ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg"]
+        result = self._run_and_inspect(payload, [names, names], prelude=prelude)
+        puts = [item for item in result["sent"] if item["body"] in names]
+        # Six on the first pass, two on the second: the two that failed,
+        # each to its own place. Nothing else moves.
+        self.assertEqual(len(puts), 8, puts)
+        self.assertEqual(
+            [item["body"] for item in puts[6:]], ["b.jpg", "e.jpg"]
+        )
+        self.assertEqual(
+            [item["url"] for item in puts[6:]], [slot.format(1), slot.format(4)]
+        )
+        used = {item["url"] for item in puts}
+        self.assertEqual(used, {slot.format(index) for index in range(6)})
+        for index in range(6, 12):
+            self.assertNotIn(slot.format(index), used, "a new slot was handed out")
+        final = json.loads(result["sent"][-1]["body"])
+        self.assertIn("done", result["sent"][-1]["url"])
+        self.assertEqual(
+            (final["expected"], final["stored"], final["failed"]), (6, 6, 0)
+        )
+        # And the person is told, on the second pass, what was skipped.
+        self.assertIn("4 already there, not sent again", result["of"])
+
+    def test_re_choosing_a_set_that_is_all_stored_sends_nothing(self) -> None:
+        names = ["a.jpg", "b.jpg", "c.jpg"]
+        result = self._run_and_inspect(a_controlled_payload(6), [names, names])
+        puts = [item for item in result["sent"] if item["body"] in names]
+        self.assertEqual(len(puts), 3, "the second selection sent something")
+        self.assertIn("already in storage", result["summary"])
+
+    def _dead_line_stub(self, down_after_puts: int | None, put_ms: int = 0) -> str:
+        """A line that is down from the start, or goes down after N file PUTs.
+
+        Every request fails while it is down — files and markers alike —
+        and nothing brings it back, which is the outage the thirty-minute
+        wait is for. The drop is counted in PUTs rather than timed, because
+        the panel's own start-up (awaiting its opening marker) takes an
+        unpredictable number of milliseconds and a timed drop raced it.
+        ``put_ms`` is how long a successful PUT takes, so that the files in
+        flight when the line goes are still landing after it has gone.
+        """
+        return _DOM_STUB.split("globalThis.XMLHttpRequest")[0] + f"""
+globalThis.link = {{ up: {json.dumps(down_after_puts is not None)} }};
+let filePuts = 0;
+globalThis.XMLHttpRequest = function () {{
+  this.upload = {{}};
+  this.status = 0;
+  this.open = function (method, url) {{ this.url = url; }};
+  this.setRequestHeader = function () {{}};
+  this.abort = function () {{}};
+  this.send = function (body) {{
+    const name = typeof body === "string" ? body : body.name;
+    sent.push({{ url: this.url, body: name, up: link.up }});
+    const wasUp = link.up;
+    if (typeof body !== "string") {{
+      filePuts += 1;
+      if (filePuts === {json.dumps(down_after_puts)}) link.up = false;
+    }}
+    if (!wasUp) {{
+      setTimeout(() => this.onerror(), 0);
+      return;
+    }}
+    this.status = 200;
+    setTimeout(() => this.onload(), {put_ms});
+  }};
+}};
+"""
+
+    def test_a_wait_that_runs_out_ends_the_run_instead_of_starting_the_next_wait(
+        self,
+    ) -> None:
+        """The thirty-minute give-up that never ended (audit 2026-10-01).
+
+        Twelve files on a line that never comes back, eight in flight at
+        once. The eight share one wait and give up together; the four
+        queued behind them used to each begin a fresh wait of their own,
+        and a 700-file queue would cycle for hours. Here the wait is cut to
+        fifty milliseconds: the four must never be attempted, the finishing
+        marker must carry the honest counts, and the screen must show one
+        end state with the way forward.
+        """
+        names = [f"{letter}.jpg" for letter in "abcdefghijkl"]
+        with patch.object(uploader, "_LINK_POLL_SECONDS", 0.01), patch.object(
+            uploader, "_OUTAGE_WAIT_SECONDS", 0.05
+        ):
+            result = self._run_and_inspect(
+                a_controlled_payload(12),
+                [names],
+                stub=self._dead_line_stub(None),
+                wait_ms=600,
+            )
+        attempted = {item["body"] for item in result["sent"] if item["body"] in names}
+        self.assertEqual(
+            attempted,
+            set(names[: uploader._PARALLEL_UPLOADS]),
+            "a file queued behind the give-up was attempted",
+        )
+        done = [item for item in result["sent"] if "done" in item["url"]]
+        self.assertEqual(len(done), 1, "the finishing marker was not written once")
+        body = json.loads(done[0]["body"])
+        self.assertEqual(
+            (body["expected"], body["stored"], body["failed"]), (12, 0, 12)
+        )
+        self.assertIn("did not come back within", result["summary"])
+        self.assertIn("0 of 12 file(s) are stored", result["summary"])
+        self.assertIn("Reload this page to send the rest", result["summary"])
+        self.assertIn("already stored are kept and will be skipped", result["summary"])
+        self.assertFalse(result["reloadHidden"], "the reload control was not offered")
+        self.assertTrue(result["chooseDisabled"])
+        # Eight named one by one, the queued four as a single line.
+        self.assertEqual(len(result["failed"]), 9, result["failed"])
+        self.assertIn("4 more file(s) were never started", result["failed"][-1])
+
+    def test_the_finishing_marker_after_a_give_up_counts_what_is_actually_stored(
+        self,
+    ) -> None:
+        """"288 of 700", in miniature: the first wave lands, the line goes.
+
+        Twenty files, eight at a time, each PUT taking fifteen milliseconds;
+        the line drops as the eighth goes out. The first eight are stored,
+        the second eight fail in flight and give up together, the last four
+        are never started. The marker and the sentence must both say eight
+        of twenty, because that is what the reload will find and skip.
+        """
+        names = [f"{letter}.jpg" for letter in "abcdefghijklmnopqrst"]
+        with patch.object(uploader, "_LINK_POLL_SECONDS", 0.01), patch.object(
+            uploader, "_OUTAGE_WAIT_SECONDS", 0.05
+        ):
+            result = self._run_and_inspect(
+                a_controlled_payload(20),
+                [names],
+                stub=self._dead_line_stub(8, put_ms=15),
+                wait_ms=600,
+            )
+        landed = sorted(
+            item["body"] for item in result["sent"] if item["body"] in names and item["up"]
+        )
+        self.assertEqual(landed, names[:8], result["sent"])
+        body = json.loads(result["sent"][-1]["body"])
+        self.assertIn("done", result["sent"][-1]["url"])
+        self.assertEqual(
+            (body["expected"], body["stored"], body["failed"]), (20, 8, 12)
+        )
+        self.assertIn("8 of 20 file(s) are stored", result["summary"])
+
+    def test_a_panel_that_has_outlived_its_links_names_the_expiry_not_the_line(
+        self,
+    ) -> None:
+        """An expired link fails exactly like a dead connection (EL-080).
+
+        R2 answers an expired signature with a 403 and no CORS headers,
+        which the browser reports as status 0. Past the link deadline the
+        panel must read that as the expiry it is — no probe of the line, no
+        thirty-minute wait — and say so. The deadline is cut to a quarter of
+        a second — past the panel's own start-up, so the file is genuinely
+        begun — and the one file's PUT fails six hundred milliseconds in.
+        """
+        stub = _DOM_STUB.split("globalThis.XMLHttpRequest")[0] + """
+globalThis.XMLHttpRequest = function () {
+  this.upload = {};
+  this.status = 0;
+  this.open = function (method, url) { this.url = url; };
+  this.setRequestHeader = function () {};
+  this.abort = function () {};
+  this.send = function (body) {
+    const name = typeof body === "string" ? body : body.name;
+    sent.push({ url: this.url, body: name });
+    if (typeof body === "string") {
+      this.status = 200;
+      setTimeout(() => this.onload(), 0);
+      return;
+    }
+    setTimeout(() => this.onerror(), 600);
+  };
+};
+"""
+        with patch.object(uploader, "_URL_LIFETIME_SECONDS", 0.25), patch.object(
+            uploader, "_URL_EXPIRY_MARGIN_SECONDS", 0
+        ):
+            result = self._run_and_inspect(
+                a_controlled_payload(3), [["a.jpg"]], stub=stub, wait_ms=1200
+            )
+        self.assertEqual(
+            [item["body"] for item in result["sent"] if item["body"] == "a.jpg"],
+            ["a.jpg"],
+            "an expired link was tried again",
+        )
+        # The line was never asked about: the only heartbeat is the one
+        # written before the first byte.
+        self.assertEqual(
+            sum("active" in item["url"] for item in result["sent"]), 1, result["sent"]
+        )
+        body = json.loads(result["sent"][-1]["body"])
+        self.assertEqual(
+            (body["expected"], body["stored"], body["failed"]), (1, 0, 1)
+        )
+        self.assertIn("upload links have expired", result["summary"])
+        self.assertNotIn("connection", result["summary"])
+        self.assertEqual(len(result["failed"]), 1)
+        self.assertIn("the upload links expired", result["failed"][0])
+        self.assertFalse(result["reloadHidden"])
+
+    def test_a_panel_past_its_link_deadline_starts_nothing(self) -> None:
+        # The deadline already passed when the files were chosen: no PUT is
+        # attempted on a link that will be refused, and the marker says so.
+        with patch.object(uploader, "_URL_LIFETIME_SECONDS", 0):
+            result = self._run_and_inspect(
+                a_controlled_payload(3), [["a.jpg", "b.jpg", "c.jpg"]]
+            )
+        self.assertEqual(
+            [item for item in result["sent"] if item["body"].endswith(".jpg")], []
+        )
+        body = json.loads(result["sent"][-1]["body"])
+        self.assertEqual(
+            (body["expected"], body["stored"], body["failed"]), (3, 0, 3)
+        )
+        self.assertIn("upload links have expired", result["summary"])
+        self.assertIn("3 more file(s) were never started", result["failed"][0])
+
 
 class ControlPayloadTests(unittest.TestCase):
     def test_the_heartbeat_interval_reaches_the_script(self) -> None:
@@ -833,7 +1226,33 @@ class ControlPayloadTests(unittest.TestCase):
 
     def test_the_stall_and_outage_figures_reach_the_script(self) -> None:
         html = uploader.panel_html(a_controlled_payload())
-        for marker in ("__STALL__", "__LINK_POLL__", "__MARK_TIMEOUT__", "__OUTAGE_WAIT__"):
+        for marker in (
+            "__STALL__",
+            "__LINK_POLL__",
+            "__MARK_TIMEOUT__",
+            "__OUTAGE_WAIT__",
+            "__LINK_LIFE__",
+            "__LINK_HOURS__",
+        ):
             self.assertNotIn(marker, html)
         self.assertIn(f"{uploader._STALL_SECONDS} * 1000", html)
         self.assertIn(f"{uploader._OUTAGE_WAIT_SECONDS} * 1000", html)
+
+    def test_the_link_deadline_is_the_minted_lifetime_less_a_margin(self) -> None:
+        # The payload does not carry the links' expiry, so the panel assumes
+        # the lifetime they were minted with. The two figures must not
+        # drift apart, and the margin has to leave real time for a file
+        # that began just before the deadline to finish.
+        from mdcs.cloud import objects
+
+        self.assertEqual(
+            uploader._URL_LIFETIME_SECONDS, objects.DEFAULT_UPLOAD_TTL_SECONDS
+        )
+        self.assertGreaterEqual(uploader._URL_EXPIRY_MARGIN_SECONDS, 10 * 60)
+        self.assertLess(
+            uploader._URL_EXPIRY_MARGIN_SECONDS, uploader._URL_LIFETIME_SECONDS
+        )
+        html = uploader.panel_html(a_controlled_payload())
+        deadline = uploader._URL_LIFETIME_SECONDS - uploader._URL_EXPIRY_MARGIN_SECONDS
+        self.assertIn(f"{deadline} * 1000", html)
+        self.assertIn("expired after 6 hours", html)

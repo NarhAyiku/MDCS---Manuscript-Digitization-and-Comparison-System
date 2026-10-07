@@ -11,14 +11,20 @@ from mdcs.continuity import (
     build_continuous_book,
     continues_previous,
     first_flow_paragraph,
+    footnote_text,
     last_flow_paragraph,
     merge_continuation,
+    page_flow,
+    page_footnote_blocks,
+    printed_folio,
     printed_page_number,
+    roman_to_int,
     review_page_order,
     review_store_page_order,
+    versus_line,
 )
 from mdcs.core import ProjectStore
-from mdcs.layout import LayoutBlock, LayoutDocument
+from mdcs.layout import EmphasisSpan, LayoutBlock, LayoutDocument
 
 
 def _document(page_id: str, blocks: list[LayoutBlock]) -> LayoutDocument:
@@ -44,6 +50,46 @@ def _paragraph(identifier: str, order: int, text: str) -> LayoutBlock:
 
 def _page(page_id: str, name: str) -> dict:
     return {"id": page_id, "original_name": name}
+
+
+class FootnoteBlockTests(unittest.TestCase):
+    """``page_footnote_blocks`` walks beside ``page_flow``'s footnotes: same
+    filter, same order, same count — so the draft can keep a note's
+    emphasis spans next to its text (emphasis proof, 2026-10-01)."""
+
+    def test_footnote_blocks_walk_beside_the_flows_footnotes(self) -> None:
+        document = _document(
+            "p1",
+            [
+                _paragraph("p", 0, "Body text."),
+                LayoutBlock(
+                    id="f2",
+                    kind="footnote",
+                    order=2,
+                    text="Second note",
+                    label="²",
+                    emphasis=[EmphasisSpan(text="Second", style="italic")],
+                ),
+                LayoutBlock(
+                    id="f1", kind="footnote", order=1, text="First note", label="¹"
+                ),
+                LayoutBlock(
+                    id="f3",
+                    kind="footnote",
+                    order=3,
+                    text="Dropped",
+                    label="³",
+                    reconstructed=True,
+                    accepted=False,
+                ),
+            ],
+        )
+        flow, footnotes = page_flow(document)
+        blocks = page_footnote_blocks(document)
+        self.assertEqual(footnotes, ["¹ First note", "² Second note"])
+        self.assertEqual([footnote_text(block) for block in blocks], footnotes)
+        self.assertEqual([len(block.emphasis) for block in blocks], [0, 1])
+        self.assertEqual([item.text for item in flow], ["Body text."])
 
 
 class ContinuationHeuristicTests(unittest.TestCase):
@@ -332,6 +378,27 @@ class PrintedPageNumberTests(unittest.TestCase):
 
 
 class ReviewPageOrderTests(unittest.TestCase):
+
+    def test_roman_folios_are_read_but_never_order_the_body(self) -> None:
+        for text, value, printed in (
+            ("vii", 7, "vii"),
+            ("XV", 15, "XV"),
+            ("p. xii", 12, "xii"),
+            ("[iv]", 4, "iv"),
+            ("- ix -", 9, "ix"),
+        ):
+            folio = printed_folio(_numbered_document("p1", text))
+            self.assertIsNotNone(folio, text)
+            self.assertEqual((folio.number, folio.numeral, folio.text), (value, "roman", printed))
+            # The body-ordering value stays arabic-only.
+            self.assertIsNone(printed_page_number(_numbered_document("p1", text)))
+        arabic = printed_folio(_numbered_document("p1", "p. 23"))
+        self.assertEqual((arabic.number, arabic.numeral), (23, "arabic"))
+        # Words that happen to be spelt in roman letters are not folios.
+        for word in ("mix", "did", "civil", "mm", "unnumbered", ""):
+            self.assertIsNone(roman_to_int(word), word)
+            self.assertIsNone(printed_folio(_numbered_document("p1", word)), word)
+
     def test_in_sequence_numbers_are_accepted(self) -> None:
         pages = [_page("p1", "a.jpg"), _page("p2", "b.jpg")]
         documents = [
@@ -423,6 +490,103 @@ class StorePageOrderTests(unittest.TestCase):
     def test_set_page_order_rejects_a_stale_page_list(self) -> None:
         with self.assertRaises(ValueError):
             self.store.set_page_order(["only-one-page"])
+
+
+def _case_name_document(
+    page_id: str,
+    number_text: str | None,
+    number_order: int,
+    *,
+    second_party: str = "BARTLETT (DISTRICT COMMISSIONER) and F. G. CROWTHER",
+) -> LayoutDocument:
+    """Page 129 of cloud book a1159938 as the reader returned it."""
+    blocks = [
+        LayoutBlock(
+            id="h1", kind="page_header", order=0, text="ALUWAH and Others",
+            role="title",
+        ),
+        LayoutBlock(
+            id="h2", kind="page_header", order=2, text=second_party, role="title"
+        ),
+        _paragraph("p1", 3, "Appeal from the judgment of the Divisional Court."),
+    ]
+    if number_text is not None:
+        blocks.append(
+            LayoutBlock(
+                id="n1",
+                kind="page_number",
+                order=number_order,
+                text=number_text,
+                role="printed_page_number",
+            )
+        )
+    return _document(page_id, blocks)
+
+
+class VersusLineTests(unittest.TestCase):
+    """The "v" of a case name filed as the printed page number.
+
+    UAT 2026-10-01, cloud book a1159938: "ALUWAH and Others / v / BARTLETT
+    (DISTRICT COMMISSIONER) and F. G. CROWTHER" came back with the "v" as
+    the folio, and the finished book printed page "v" between 128 and 130.
+    """
+
+    def test_a_lone_v_between_two_party_headings_is_the_versus(self) -> None:
+        found = versus_line(_case_name_document("p129", "v", 1))
+        self.assertIsNotNone(found)
+        self.assertEqual(found.text, "v")
+        # Belongs before the second party, which is flow item 1.
+        self.assertEqual(found.flow_index, 1)
+
+    def test_the_block_is_found_wherever_the_layout_put_its_order(self) -> None:
+        # mdcs.layout appends the page-number block after everything else,
+        # so its order says nothing about where the line sits on the sheet.
+        found = versus_line(_case_name_document("p129", "v", 4))
+        self.assertIsNotNone(found)
+        self.assertEqual(found.flow_index, 1)
+
+    def test_every_spelling_of_versus_is_recognised(self) -> None:
+        for text in ("V", "v.", "vs", "vs.", "-v-"):
+            found = versus_line(_case_name_document("p129", text, 1))
+            self.assertIsNotNone(found, text)
+            self.assertEqual(found.text, text)
+
+    def test_a_real_roman_folio_is_not_a_versus(self) -> None:
+        self.assertIsNone(versus_line(_case_name_document("p7", "vii", 1)))
+        self.assertIsNone(versus_line(_case_name_document("p7", "23", 1)))
+        self.assertIsNone(versus_line(_case_name_document("p7", None, 1)))
+        self.assertIsNone(versus_line(None))
+
+    def test_a_v_needs_two_capitalised_headings_around_it(self) -> None:
+        # One heading only: there is no pair for the "v" to sit between.
+        single = _document(
+            "p5",
+            [
+                LayoutBlock(
+                    id="h1", kind="page_header", order=0, text="PREFACE",
+                    role="title",
+                ),
+                _paragraph("p1", 1, "This book collects the cases."),
+                LayoutBlock(
+                    id="n1", kind="page_number", order=2, text="v",
+                    role="printed_page_number",
+                ),
+            ],
+        )
+        self.assertIsNone(versus_line(single))
+        # A second heading that does not start with a capital is not a
+        # party's name.
+        self.assertIsNone(
+            versus_line(
+                _case_name_document("p5", "v", 1, second_party="and another")
+            )
+        )
+
+    def test_the_folio_parser_itself_still_reads_v_as_five(self) -> None:
+        # Whether a "v" is a folio or a versus is settled against the
+        # neighbouring sheets, in mdcs.complete_book; the parse is honest.
+        folio = printed_folio(_case_name_document("p129", "v", 1))
+        self.assertEqual((folio.number, folio.numeral), (5, "roman"))
 
 
 if __name__ == "__main__":

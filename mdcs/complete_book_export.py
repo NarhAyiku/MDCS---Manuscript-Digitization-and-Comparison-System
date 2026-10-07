@@ -1,52 +1,57 @@
-"""Downloadable e-books of a complete book, set like a printed book.
+"""Downloadable e-books of a complete book, set to look like its photographs.
 
 The Word and PDF exports follow the render plan the engine builds
 (:func:`mdcs.complete_book.build_render_plan`), which sequences the e-book
-the way books are made: a clean typeset cover first, then every source sheet
-in order — title page, blank leaves, contents, body — and the back cover
-last. Source photographs remain review evidence and are not part of the
-finished edition.
+the way books are made: the cover first, then every source sheet in order —
+title page, blank leaves, contents, body — and the back cover last.
 
-Both files follow the conventions professional book interiors follow
-(Chicago Manual of Style structure; trade-press layout practice):
+**The cover is the photograph.** A book's cover is artwork, not text, and
+the owner asked for the book as it is in the hard copy (2026-10-01): "If you
+can produce the actual colour of the book just as given in the hard copy,
+do that", and a black-and-white version besides. So a recognised front or
+back cover whose photograph can be fetched is reproduced across the whole
+page — in colour as shot (``cover="colour"``) or in greyscale
+(``cover="greyscale"``) — scaled to at most :data:`COVER_MAX_EDGE` pixels
+and JPEG-compressed, since the stored page photographs run to 20 MB each.
+The cover's readable wording is typeset only when no photograph is
+available. Every other source photograph remains review evidence and is not
+part of the finished edition.
 
-- **Trim size**: pages are 6 × 9 inches — the standard US trade book —
-  not office A4/Letter sheets.
-- **Folios** (page numbers) carry the number the original book prints:
-  roman numerals through the front matter, arabic numbers through the
-  body.  Display pages (covers, the title page, the edition notice) and
-  blank leaves carry no folio at all — a blank page with a page number
-  is the classic sign of an amateur layout.
-- **Running heads** alternate the way a spread reads: the book title on
-  left-hand (verso) pages, the current chapter on right-hand (recto)
-  pages.  They are suppressed on chapter openings (which take a centred
-  *drop folio* at the foot instead), on contents pages, and on every
-  display and blank page.
-- **Body text** is set in a serif book face, justified, with a
-  first-line indent and no space between paragraphs; the paragraph that
-  opens a page or follows a heading starts flush, the way books set
-  their openings.  Chapter openings take a drop of white space, and the
-  chapter title is centred.
-- **Display pages** — covers, the title page, blank leaves — are centred
-  on the page, and blank leaves of the original stay blank (and
-  counted) with only a small note saying so.
-- A generated title page is followed by a generated **edition notice**
-  on its verso, the way printed books carry their copyright page.
-- The **PDF** additionally carries bookmarks (an outline of the
-  chapters) and a clickable table of contents, so it navigates like a
-  real e-book.
+**Each output page is set the way its photograph shows it.** The reader
+returns, for every block on a page, where it sits, how it is aligned, and
+which fragments are printed in italic or bold. :mod:`mdcs.page_facsimile`
+turns those observations into a page plan — the book's one type size and
+leading derived from its own paragraphs, every block placed relative to the
+page's first block, headings sized from their own width, set-off passages
+aligned as printed — and both formats follow that plan line for line. So a
+page keeps the space its original has, at the size its original has, with
+its emphasis, on one page; and nothing appears on it that the photograph
+does not show. The page's own running header is reproduced where it prints
+it and its page number where it prints it; no running head is composed from
+the book's title and no page is renumbered.
 
-The table of contents is either rebuilt in place — clean entries with the
+Folios carry the number the original prints, roman in the front matter and
+arabic in the body, plainly. A page whose number the reader could not read
+prints the number its neighbours give it, with no question mark and no note
+— "if you are following a page number, 1, 2, 3, 4, 5, just follow the
+order" (owner, 2026-10-01). The doubt is not lost: the review surfaces keep
+``folio_label`` ("424?") and the sheet's warnings; the finished pages print
+``printed_label``. Covers, title pages, the copyright page and blank leaves
+carry no folio at all.
+
+The **PDF** additionally carries bookmarks (an outline of the chapters) and
+a clickable table of contents, so it navigates like a real e-book. The
+table of contents is either rebuilt in place — clean entries with the
 original page numbers — or, when the reviewer prefers, the photographed
 contents page is reproduced word for word.
 
-Fonts: the PDF prefers a serif book face (Times New Roman or DejaVu
-Serif) and *verifies, character by character, that the face covers every
-character the book actually uses* — Ghanaian and phonetic letters
-included — before committing to it; otherwise it falls back to the
-Unicode-safe face the rest of MDCS uses, so a Ɔ is never substituted or
-dropped.  The Word file names the same faces and lets Word's own font
-substitution guard the rare missing glyph.
+Fonts: the PDF is set in Liberation Serif, which MDCS carries, so every
+machine breaks lines identically. It is metrically identical to Times New
+Roman — the face most printed books of this kind are set in — and covers
+the Ghanaian and phonetic letters. Each candidate face is still *verified,
+character by character, against the characters the book actually uses*
+before it is committed to. The Word file names Times New Roman, the
+metric twin, so its lines fall where the PDF's do.
 """
 
 from __future__ import annotations
@@ -66,7 +71,6 @@ from mdcs.complete_book import (
     RENDER_GENERATED_COPYRIGHT,
     RENDER_GENERATED_TITLE,
     RENDER_GENERATED_TOC,
-    RENDER_PAGE,
     SECTION,
     SPECIAL,
     BookDraft,
@@ -79,53 +83,76 @@ from mdcs.complete_book import (
 # imported lazily — inside the export call — so "at import time" is
 # whenever the first book in a process happens to be built.
 from mdcs import exporters
+from mdcs.layout import emphasised_runs
+from mdcs.page_facsimile import (
+    Measurer,
+    PageLayout,
+    PlacedBlock,
+    flowed_text,
+    plan_book,
+)
 
 INK_RGB = (26, 26, 26)
 MUTED_HEX = "#6B6E66"
-#: Word names its faces; Word substitutes per character when one is
-#: missing, so a serif book face is safe there. Times New Roman covers
-#: the Ghanaian and phonetic range (verified against its character map).
+#: The face the Word file names. Word substitutes per character when one is
+#: missing, and Times New Roman covers the Ghanaian and phonetic range
+#: (verified against its character map). It is also the metric twin of the
+#: Liberation Serif the PDF is set in, so the two editions break their lines
+#: in the same places.
 _SERIF_FONT_NAME = "Times New Roman"
 _SANS_FONT_NAME = "Arial"
 
 #: Serif candidates for the PDF, tried in order. Each is only accepted
 #: after its character map is checked against the book's own text.
+#:
+#: Liberation Serif comes first, and it is carried in the repository, so the
+#: same face is used on every machine. It is metrically identical to Times
+#: New Roman — every line breaks where Times would break it — and covers the
+#: Ghanaian and phonetic letters. The alternative was found the hard way:
+#: the server had no Times and fell to DejaVu Serif, which is 28% wider, so
+#: pages that fitted on a laptop ran onto a second page in the cloud and
+#: every folio after them changed sides.
 _SERIF_FONT_CANDIDATES = (
+    {
+        "regular": str(
+            exporters.VENDORED_FONT_DIRECTORY / "LiberationSerif-Regular.ttf"
+        ),
+        "bold": str(exporters.VENDORED_FONT_DIRECTORY / "LiberationSerif-Bold.ttf"),
+        "italic": str(
+            exporters.VENDORED_FONT_DIRECTORY / "LiberationSerif-Italic.ttf"
+        ),
+        "bold_italic": str(
+            exporters.VENDORED_FONT_DIRECTORY / "LiberationSerif-BoldItalic.ttf"
+        ),
+    },
     {
         "regular": "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
         "bold": "/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf",
         "italic": (
             "/System/Library/Fonts/Supplemental/Times New Roman Italic.ttf"
         ),
+        "bold_italic": (
+            "/System/Library/Fonts/Supplemental/Times New Roman Bold Italic.ttf"
+        ),
     },
     {
         "regular": "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
         "bold": "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
         "italic": "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf",
+        "bold_italic": (
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif-BoldItalic.ttf"
+        ),
     },
-    # Last, and always present: the faces MDCS carries. A book set in these
-    # is a properly typeset book — regular, bold and italic — rather than
-    # the single-weight fallback a machine with no fonts would otherwise
-    # get.
+    # Last: the DejaVu faces MDCS also carries, for a book whose characters
+    # Liberation cannot spell.
     {
         "regular": str(exporters.VENDORED_FONT_DIRECTORY / "DejaVuSerif.ttf"),
         "bold": str(exporters.VENDORED_FONT_DIRECTORY / "DejaVuSerif-Bold.ttf"),
         "italic": str(
             exporters.VENDORED_FONT_DIRECTORY / "DejaVuSerif-Italic.ttf"
         ),
+        "bold_italic": "",
     },
-)
-
-#: Faces to set the Word book in, best first. Each is named as Word knows it
-#: and paired with a local file so its coverage can actually be checked. A
-#: handsome face that cannot render this book's characters is not a candidate:
-#: Georgia and Palatino, for instance, have no ɛ, which is not a compromise a
-#: book of Ghanaian material can make.
-_WORD_SERIF_CANDIDATES = (
-    ("Cambria", "/System/Library/Fonts/Supplemental/Cambria.ttc"),
-    ("Palatino Linotype", "/System/Library/Fonts/Palatino.ttc"),
-    ("Georgia", "/System/Library/Fonts/Supplemental/Georgia.ttf"),
-    ("Times New Roman", "/System/Library/Fonts/Supplemental/Times New Roman.ttf"),
 )
 
 #: Proofing and hyphenation language for the finished book. Ghanaian English
@@ -138,10 +165,62 @@ _BLANK_NOTE = "This page is blank in the original book."
 #: Page furniture modes, deciding what the header and footer carry.
 _MODE_DISPLAY = "display"  # covers, title pages, edition notice: nothing
 _MODE_BLANK = "blank"  # blank leaves: nothing (a folio here reads amateur)
-_MODE_OPENER = "opener"  # chapter openings, contents: drop folio only
-_MODE_NORMAL = "normal"  # running head + folio
+_MODE_NORMAL = "normal"  # the page's own running header and folio, if any
 
 ImagePathResolver = Callable[[str], Path | None]
+
+#: How the cover photograph is reproduced in the finished files.
+COVER_COLOUR = "colour"
+COVER_GREYSCALE = "greyscale"
+COVER_OPTIONS = (COVER_COLOUR, COVER_GREYSCALE)
+
+#: The longest edge a cover photograph is scaled to before it is embedded,
+#: and the JPEG quality it is saved at. The stored page photographs are
+#: 12–21 MB PNGs; one of those on the first page would make the download
+#: heavier than the whole rest of the book, for no gain a reader can see.
+#: 2000 px is the same cap the readers work from (EL-046).
+COVER_MAX_EDGE = 2000
+COVER_JPEG_QUALITY = 85
+
+
+def _check_cover_option(cover: str) -> str:
+    if cover not in COVER_OPTIONS:
+        raise ValueError(
+            f"cover must be one of {', '.join(COVER_OPTIONS)}; got {cover!r}."
+        )
+    return cover
+
+
+def _cover_image(path: Path, cover: str) -> io.BytesIO | None:
+    """The cover photograph as a JPEG ready to embed, or None.
+
+    The photograph is turned the way its camera recorded it, scaled down to
+    ``COVER_MAX_EDGE`` on its long side (never up), and saved as a JPEG —
+    in colour, or in a single grey channel for the black-and-white edition,
+    so the PDF's image object is genuinely greyscale (``DeviceGray``) rather
+    than three equal colour channels. A photograph that cannot be opened is
+    reported as None and the caller typesets the cover instead; an
+    unembeddable file must not sink the book (the same rule the page
+    photographs follow).
+    """
+    try:
+        from PIL import Image, ImageOps
+
+        with Image.open(path) as source:
+            image = ImageOps.exif_transpose(source)
+            image.thumbnail((COVER_MAX_EDGE, COVER_MAX_EDGE))
+            image = image.convert("L" if cover == COVER_GREYSCALE else "RGB")
+            output = io.BytesIO()
+            image.save(
+                output,
+                format="JPEG",
+                quality=COVER_JPEG_QUALITY,
+                optimize=True,
+            )
+    except Exception:
+        return None
+    output.seek(0)
+    return output
 
 
 def book_filename(title: str, extension: str) -> str:
@@ -255,22 +334,153 @@ def _resolve_image(
     return None
 
 
+def _raised_as_superscript(escaped: str) -> str:
+    """Set raised characters in paragraph markup as real superscript.
+
+    A reading carries footnote calls and ordinals as raised glyphs — ⁰, ⁴,
+    ⁿ — and very few book faces carry the whole range: Liberation Serif has
+    ¹²³ and ⁴-⁹ but not ⁰. Left as glyphs they would either be missing from
+    the page or, worse, push the whole book onto a face that has them. On
+    the real 747-page sourcebook that is exactly what happened: twenty
+    superscript zeros chose DejaVu Serif for every page, 28% wider, and the
+    type shrank to fit (EL-112 by another door). A typesetter sets the plain
+    character raised instead, which reads identically and can never be
+    missing. ``escaped`` is already HTML-escaped paragraph markup.
+    """
+    from mdcs.docx_apparatus import _RAISED
+
+    pieces: list[str] = []
+    raised: list[str] = []
+
+    def flush() -> None:
+        if raised:
+            pieces.append(f"<super>{''.join(raised)}</super>")
+            raised.clear()
+
+    for character in escaped:
+        plain = _RAISED.get(character)
+        if plain is None:
+            flush()
+            pieces.append(character)
+        else:
+            raised.append(html.escape(plain))
+    flush()
+    return "".join(pieces)
+
+
+def _plain_for_measuring(text: str) -> str:
+    """The text a raised-character run is measured as.
+
+    Superscript is set smaller than the plain character, so measuring the
+    plain one errs on the wide side — a line is never planned tighter than
+    it will print.
+    """
+    from mdcs.docx_apparatus import _RAISED
+
+    return "".join(_RAISED.get(character, character) for character in text)
+
+
+def _registered_name(prefix: str, path: str) -> str:
+    """The name a font file is registered with reportlab under.
+
+    reportlab keeps the first font registered under a name for the life of
+    the process, so the name has to identify the *file*, never the
+    candidate's position in the list. Naming by position let a test that
+    narrowed the candidates to DejaVu register it as candidate 0 — and
+    every Liberation book drawn afterwards in that process was measured and
+    set in DejaVu under Liberation's name, the 28%-wider face EL-112 is
+    about, with no error anywhere. The stem is unique across the faces MDCS
+    carries and the system paths it looks in.
+    """
+    return f"{prefix}-{Path(path).stem}"
+
+
 def _draft_characters(draft: BookDraft) -> set[str]:
     """Every character the finished book must be able to print."""
     pieces: list[str] = [draft.title, draft.author, _BLANK_NOTE]
     for entry in draft.entries:
         pieces.append(entry.name)
         pieces.append(entry.display_number)
-        pieces.append(entry.folio_label)
-        pieces.append(entry.folio_note)
+        pieces.append(entry.printed_label)
         pieces.extend(item.text for item in entry.items)
         pieces.extend(entry.footnotes)
+        if entry.running_header is not None:
+            pieces.append(entry.running_header.text)
     for toc_entry in draft.toc:
         pieces.append(toc_entry.title)
         pieces.append(toc_entry.display_number)
     characters = set("".join(pieces))
-    characters.update("0123456789ivxlcdm—–-[]().,;:’“”")
+    characters.update("0123456789ivxlcdm—–-[]().,;:’“”?")
     return {char for char in characters if ord(char) >= 0x20}
+
+
+def _photographed_layout(entry: BookPageEntry) -> bool:
+    """Whether the page carries the boxes a facsimile is set from."""
+    return any(item.box is not None for item in entry.items)
+
+
+def _fallback_measurer() -> Measurer:
+    """Width by average character width, for a machine with no reportlab.
+
+    Times-metric faces average about half an em per character in running
+    text, a little more in bold. The Word export only uses this to space
+    blocks, so a small error moves a paragraph a point or two, not a word.
+    """
+
+    def measure(text: str, size: float, bold: bool, italic: bool) -> float:
+        factor = 0.53 if bold else 0.5
+        return len(text) * size * factor
+
+    return measure
+
+
+def _reportlab_measurer(required: set[str]) -> tuple[Measurer, str]:
+    """A measurer in the face the PDF is set in, and that face's name.
+
+    Both editions plan their pages with the same metrics so their lines
+    fall in the same places. When reportlab is not installed the Word
+    export still builds, spaced by the average-width fallback.
+    """
+    try:
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
+    except ImportError:
+        return _fallback_measurer(), ""
+    for candidate in _SERIF_FONT_CANDIDATES:
+        if not Path(candidate["regular"]).exists():
+            continue
+        name = _registered_name("MDCSMeasure", candidate["regular"])
+        try:
+            if name not in pdfmetrics.getRegisteredFontNames():
+                pdfmetrics.registerFont(TTFont(name, candidate["regular"]))
+            char_map = pdfmetrics.getFont(name).face.charToGlyph
+        except Exception:
+            continue
+        if not all(ord(char) in char_map for char in required):
+            continue
+        faces = {(False, False): name}
+        for key, face in (
+            ((True, False), "bold"),
+            ((False, True), "italic"),
+            ((True, True), "bold_italic"),
+        ):
+            path = candidate.get(face) or ""
+            face_name = f"{name}{face}"
+            if path and Path(path).exists():
+                try:
+                    if face_name not in pdfmetrics.getRegisteredFontNames():
+                        pdfmetrics.registerFont(TTFont(face_name, path))
+                    faces[key] = face_name
+                    continue
+                except Exception:
+                    pass
+            faces[key] = faces.get((key[0], False), name) if key[1] else name
+
+        def measure(text: str, size: float, bold: bool, italic: bool) -> float:
+            return pdfmetrics.stringWidth(text, faces[(bold, italic)], size)
+
+        return measure, name
+    return _fallback_measurer(), ""
 
 
 # --------------------------------------------------------------------------
@@ -282,26 +492,32 @@ class _Furniture:
     """How one output page is furnished and aligned."""
 
     mode: str = _MODE_NORMAL
+    #: The plain folio the page prints (``BookPageEntry.printed_label``).
+    #: There is deliberately no note here: the deliverable prints numbers,
+    #: and the review carries the doubt.
     folio: str = ""
-    folio_note: str = ""
-    chapter: str = ""  # the chapter a recto running head shows
+    folio_position: str = "bottom_center"
+    #: The running header the page itself prints, placed; None when the
+    #: page prints none. Nothing is ever composed from the book's title.
+    header: PlacedBlock | None = None
     vertical: str = "top"  # "top" | "center" | "bottom"
 
 
 def _furniture_plan(
-    draft: BookDraft, plan: list[RenderPage]
+    draft: BookDraft,
+    plan: list[RenderPage],
+    layouts: dict[str, PageLayout] | None = None,
 ) -> list[_Furniture]:
-    """Set the folios and running heads the way books set them.
+    """Furnish each page with exactly what its photograph shows.
 
-    The folio is the number the original book prints on that page.
+    The folio is the number the original book prints on that page, where
+    the original prints it — or, where none could be read, the number its
+    neighbours give it, printed just as plainly. A running header appears
+    only when the sheet itself carries one, and reads what that one reads.
     Covers, title pages, the edition notice, and blank leaves stay
-    completely bare.  Chapter openings and contents pages suppress the
-    running head and take a centred drop folio at the foot.  Every other
-    page carries the running head — the book title on verso pages, the
-    current chapter on recto pages — with the folio beside it at the
-    outer margin.
+    completely bare.
     """
-    current_chapter = ""
+    layouts = layouts or {}
     furniture: list[_Furniture] = []
     for page in plan:
         entry = page.entry
@@ -312,36 +528,26 @@ def _furniture_plan(
             furniture.append(_Furniture(_MODE_DISPLAY, vertical="bottom"))
             continue
         if page.kind == RENDER_GENERATED_TOC or entry is None:
-            furniture.append(_Furniture(_MODE_OPENER))
+            furniture.append(_Furniture(_MODE_NORMAL))
             continue
         if page.kind == RENDER_BLANK:
             furniture.append(_Furniture(_MODE_BLANK, vertical="center"))
             continue
-        opener = any(item.kind == CHAPTER for item in entry.items)
-        if opener and entry.chapter_title:
-            current_chapter = " ".join(entry.chapter_title.split())
         if entry.is_title_page:
             furniture.append(_Furniture(_MODE_DISPLAY, vertical="center"))
             continue
         if entry.is_copyright_page:
             furniture.append(_Furniture(_MODE_DISPLAY))
             continue
-        if opener or entry.is_toc_page or not entry.display_number:
-            furniture.append(
-                _Furniture(
-                    _MODE_OPENER,
-                    folio=entry.folio_label,
-                    folio_note=entry.folio_note,
-                    chapter=current_chapter,
-                )
-            )
-            continue
+        layout = layouts.get(entry.page_id)
         furniture.append(
             _Furniture(
                 _MODE_NORMAL,
-                folio=entry.folio_label,
-                folio_note=entry.folio_note,
-                chapter=current_chapter,
+                folio=entry.printed_label,
+                folio_position=(
+                    layout.folio_position if layout is not None else "bottom_center"
+                ),
+                header=layout.running_header if layout is not None else None,
             )
         )
     return furniture
@@ -356,7 +562,18 @@ def complete_book_docx_bytes(
     *,
     include_images: bool = False,
     image_path_for: ImagePathResolver | None = None,
+    cover: str = COVER_COLOUR,
 ) -> bytes:
+    """The Word edition.
+
+    ``image_path_for`` resolves a page's photograph. With
+    ``include_images`` false (the finished edition) it is consulted for the
+    covers alone, which are reproduced as photographs across the whole page
+    when one resolves; ``cover`` chooses colour or greyscale for them. With
+    ``include_images`` true every page's photograph follows its text, the
+    programmatic proof mode.
+    """
+    _check_cover_option(cover)
     try:
         from docx import Document
         from docx.enum.section import WD_SECTION
@@ -369,7 +586,7 @@ def complete_book_docx_bytes(
         )
         from docx.oxml import OxmlElement
         from docx.oxml.ns import qn
-        from docx.shared import Inches, Pt, RGBColor
+        from docx.shared import Emu, Inches, Pt, RGBColor
     except ImportError as exc:  # pragma: no cover - handled by readiness UI
         raise RuntimeError("Word export support is not installed.") from exc
 
@@ -379,18 +596,17 @@ def complete_book_docx_bytes(
         bookmark,
         enable_hyphenation,
         enable_ligatures,
-        font_covering,
         normalise_raised_characters,
         safe_anchor,
         set_kerning,
         set_language,
         set_leading,
-        start_on_recto,
         update_fields_on_open,
     )
 
     ink = RGBColor(*INK_RGB)
     muted = RGBColor(107, 110, 102)
+    serif_name = _SERIF_FONT_NAME
 
     # Raised characters are set as real superscript further down, so they are
     # not among the characters the face has to carry.
@@ -401,57 +617,56 @@ def complete_book_docx_bytes(
         for character in _draft_characters(draft)
         if character not in _RAISED
     }
-    # On a host with none of these font files — the Linux container, for
-    # instance — no candidate can be verified and the export falls back to
-    # Times New Roman, which is both the safest name to put in a Word file and
-    # the face with the widest coverage of this material anyway. Choosing a
-    # face must never be able to stop a book being built.
-    try:
-        serif_name = (
-            font_covering(required, _WORD_SERIF_CANDIDATES) or _SERIF_FONT_NAME
-        )
-    except Exception:
-        serif_name = _SERIF_FONT_NAME
+    measurer, _ = _reportlab_measurer(required)
+    metrics, layouts = plan_book(draft, measurer)
 
     document = Document()
     document.core_properties.title = draft.title
     if draft.author:
         document.core_properties.author = draft.author
 
-    # Trade trim and mirrored margins: 6 × 9 in pages, the inner margin
-    # (toward the spine) a little larger than the outer, the way bound
-    # books are set. Verso and recto get their own running heads.
-    settings_element = document.settings.element
-    if settings_element.find(qn("w:mirrorMargins")) is None:
-        settings_element.append(OxmlElement("w:mirrorMargins"))
-    document.settings.odd_and_even_pages_header_footer = True
+    # The page keeps the photograph's proportions and the book's own text
+    # block; the header and footer strips sit where the original's running
+    # header and folio sit.
     first_section = document.sections[0]
-    first_section.page_width = Inches(6)
-    first_section.page_height = Inches(9)
-    first_section.top_margin = Inches(0.75)
-    first_section.bottom_margin = Inches(0.85)
-    first_section.left_margin = Inches(0.85)  # inner (spine) margin
-    first_section.right_margin = Inches(0.7)  # outer margin
-    text_width = Inches(6) - Inches(0.85) - Inches(0.7)
+    first_section.page_width = Emu(int(metrics.page_width * 12700))
+    first_section.page_height = Emu(int(metrics.page_height * 12700))
+    first_section.header_distance = Inches(0.35)
+    first_section.footer_distance = Inches(0.3)
+    text_width = Pt(metrics.measure)
+
+    def set_margins(section, *, bleed: bool) -> None:
+        """The book's margins — or none, for a page that is one photograph.
+
+        Set on every section rather than once, because a new section clones
+        the one before it: a zero-margin cover would otherwise hand its
+        margins to the title page behind it.
+        """
+        if bleed:
+            section.top_margin = section.bottom_margin = Pt(0)
+            section.left_margin = section.right_margin = Pt(0)
+            return
+        section.top_margin = Pt(metrics.body_top)
+        section.bottom_margin = Pt(metrics.bottom)
+        section.left_margin = Pt(metrics.left)
+        section.right_margin = Pt(metrics.page_width - metrics.right)
 
     normal = document.styles["Normal"]
     normal.font.name = serif_name
-    normal.font.size = Pt(11)
+    normal.font.size = Pt(metrics.body_size)
     normal.font.color.rgb = ink
 
-    # Body paragraphs are set the way books set them: justified, a
-    # first-line indent, no space between paragraphs; openings after a
-    # heading start flush instead.
     body_style = document.styles.add_style(
         "MDCS Book Body", WD_STYLE_TYPE.PARAGRAPH
     )
     body_style.base_style = document.styles["Normal"]
     body_style.font.name = serif_name
-    body_style.font.size = Pt(11)
+    body_style.font.size = Pt(metrics.body_size)
     body_style.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-    body_style.paragraph_format.first_line_indent = Inches(0.3)
+    body_style.paragraph_format.first_line_indent = Pt(0)
     body_style.paragraph_format.space_after = Pt(0)
-    body_style.paragraph_format.widow_control = True
+    # A page is one page: no line may move to keep a widow company.
+    body_style.paragraph_format.widow_control = False
 
     # Justified text without hyphenation opens rivers of white space between
     # words, which is the clearest sign a book was generated rather than
@@ -461,9 +676,7 @@ def complete_book_docx_bytes(
     set_kerning(body_style)
     enable_ligatures(normal)
     enable_ligatures(body_style)
-    # Word's single spacing crowds an 11-point serif and greys the page; a
-    # book leads roughly a fifth over the type size.
-    set_leading(body_style, points=13.4)
+    set_leading(body_style, points=metrics.leading)
     # Untagged, a book of Ghanaian material is proofed against Word's default
     # and underlined as misspelled almost throughout.
     set_language(document, _BOOK_LANGUAGE)
@@ -473,6 +686,12 @@ def complete_book_docx_bytes(
     # follow their reference instead of sitting as small text at a page foot.
     notes = Footnotes(document)
 
+    alignments = {
+        "left": WD_ALIGN_PARAGRAPH.LEFT,
+        "center": WD_ALIGN_PARAGRAPH.CENTER,
+        "right": WD_ALIGN_PARAGRAPH.RIGHT,
+        "justify": WD_ALIGN_PARAGRAPH.JUSTIFY,
+    }
 
     def set_vertical(section, value: str) -> None:
         sect_pr = section._sectPr
@@ -483,76 +702,101 @@ def complete_book_docx_bytes(
             v_align.set(qn("w:val"), value)
             sect_pr.append(v_align)
 
-    def write_strip(
-        container,
+    def styled_run(
+        paragraph,
         text: str,
         *,
-        small_caps: bool = False,
-        note: str = "",
+        size: float,
+        bold: bool = False,
+        italic: bool = False,
+        color=None,
     ):
+        run = paragraph.add_run(text)
+        run.font.name = serif_name
+        run.font.size = Pt(size)
+        run.font.bold = bool(bold)
+        run.font.italic = bool(italic)
+        run.font.color.rgb = color if color is not None else ink
+        return run
+
+    def write_strip(
+        container,
+        *,
+        left: PlacedBlock | str | None = None,
+        center: PlacedBlock | str | None = None,
+        right: PlacedBlock | str | None = None,
+    ) -> None:
+        """One header or footer line with a left, centre and right slot."""
         paragraph = container.paragraphs[0]
         paragraph.text = ""
-        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        if text:
-            run = paragraph.add_run(text)
-            # Running heads are set apart from the body: a small sans
-            # face in small caps, the way trade interiors set them.
-            run.font.name = _SANS_FONT_NAME if small_caps else serif_name
-            run.font.size = Pt(8 if small_caps else 9)
-            run.font.color.rgb = muted
-            run.font.small_caps = small_caps
-        if note:
-            paragraph.add_run().add_break()
-            note_run = paragraph.add_run(note)
-            note_run.font.name = _SANS_FONT_NAME
-            note_run.font.size = Pt(7)
-            note_run.font.italic = True
-            note_run.font.color.rgb = muted
+        for run in list(paragraph.runs):
+            run._element.getparent().remove(run._element)
+        for extra in container.paragraphs[1:]:
+            extra._element.getparent().remove(extra._element)
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        stops = paragraph.paragraph_format.tab_stops
+        stops.add_tab_stop(Pt(metrics.measure / 2), WD_TAB_ALIGNMENT.CENTER)
+        stops.add_tab_stop(Pt(metrics.measure), WD_TAB_ALIGNMENT.RIGHT)
 
-    book_head = " ".join(draft.title.split())
+        def slot(content) -> None:
+            if content is None:
+                return
+            if isinstance(content, str):
+                styled_run(paragraph, content, size=metrics.body_size * 0.95)
+                return
+            for run in content.runs:
+                styled_run(
+                    paragraph,
+                    " ".join(run.text.split()),
+                    size=content.size,
+                    bold=run.bold or content.bold,
+                    italic=run.italic or content.italic,
+                )
+
+        slot(left)
+        paragraph.add_run("\t")
+        slot(center)
+        paragraph.add_run("\t")
+        slot(right)
 
     def furnish(section, spec: _Furniture) -> None:
         set_vertical(section, spec.vertical)
+        head: dict[str, object] = {"left": None, "center": None, "right": None}
+        foot: dict[str, object] = {"left": None, "center": None, "right": None}
         if spec.mode == _MODE_NORMAL:
-            # Verso (even) pages head the book title; recto (odd) pages
-            # head the current chapter. Word applies the right one by
-            # physical page parity. The folio sits centred at the foot.
-            odd_head = spec.chapter or book_head
-            even_head = book_head
-            folio = spec.folio
-        elif spec.mode == _MODE_OPENER:
-            # Chapter openings and contents pages: no running head, a
-            # centred drop folio at the foot.
-            odd_head = even_head = ""
-            folio = spec.folio
-        else:  # display and blank pages stay completely bare
-            odd_head = even_head = ""
-            folio = ""
-        for strip, text, caps, note in (
-            (section.header, odd_head, True, ""),
-            (section.even_page_header, even_head, True, ""),
-            (section.footer, folio, False, spec.folio_note),
-            (section.even_page_footer, folio, False, spec.folio_note),
-        ):
+            if spec.header is not None:
+                head[spec.header.align if spec.header.align in head else "center"] = (
+                    spec.header
+                )
+            if spec.folio:
+                strip, _, side = spec.folio_position.partition("_")
+                target = head if strip == "top" else foot
+                side = side if side in target else "center"
+                if target[side] is None:
+                    target[side] = spec.folio
+                else:
+                    # The folio shares its corner with the running header:
+                    # the header keeps the corner, the folio takes the other.
+                    other = "right" if side == "left" else "left"
+                    target[other] = spec.folio
+        for strip in (section.header, section.even_page_header):
             # A freshly added section clones the previous one's strips;
             # relink and unlink so this page gets strips of its own
             # instead of overwriting the shared ones.
             strip.is_linked_to_previous = True
             strip.is_linked_to_previous = False
-            write_strip(strip, text, small_caps=caps, note=note)
-
-    def styled_heading(text: str, level: int, *, center: bool = False):
-        heading = document.add_heading(text, level=level)
-        anchor = anchors.get(text)
-        if anchor:
-            bookmark(heading, anchor)
-        if center:
-            heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        for run in heading.runs:
-            run.font.name = serif_name
-            run.font.color.rgb = ink
-            run.font.size = Pt(16 if level == 1 else 12.5)
-        return heading
+            write_strip(
+                strip, left=head["left"], center=head["center"], right=head["right"]
+            )
+        for strip in (section.footer, section.even_page_footer):
+            strip.is_linked_to_previous = True
+            strip.is_linked_to_previous = False
+            write_strip(
+                strip,
+                left=foot["left"],
+                center=foot["center"],
+                right=foot["right"],
+            )
 
     def page_break() -> None:
         document.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
@@ -573,6 +817,32 @@ def complete_book_docx_bytes(
             run.font.size = Pt(8)
             run.font.color.rgb = muted
 
+    def add_cover_photo(photo: io.BytesIO) -> None:
+        """The cover photograph across the whole page, nothing else on it.
+
+        The section has no margins, so the picture is fitted to the page
+        itself — less one line, because Word ends a section with a
+        paragraph of its own and a picture the full page height would push
+        that paragraph, and the title page with it, one page later.
+        """
+        from PIL import Image
+
+        with Image.open(photo) as opened:
+            width, height = opened.size
+        photo.seek(0)
+        fit_width = metrics.page_width
+        fit_height = metrics.page_height - metrics.leading - 2
+        scale = min(fit_width / max(1, width), fit_height / max(1, height))
+        document.add_picture(
+            photo,
+            width=Pt(width * scale),
+            height=Pt(height * scale),
+        )
+        picture_paragraph = document.paragraphs[-1]
+        picture_paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        picture_paragraph.paragraph_format.space_before = Pt(0)
+        picture_paragraph.paragraph_format.space_after = Pt(0)
+
     def centered_line(
         text: str,
         *,
@@ -586,13 +856,23 @@ def complete_book_docx_bytes(
         paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
         if space_before:
             paragraph.paragraph_format.space_before = Pt(space_before)
-        run = paragraph.add_run(text)
-        run.font.name = serif_name
-        run.font.size = Pt(size)
-        run.font.bold = bold
-        run.font.italic = italic
-        run.font.color.rgb = color if color is not None else ink
+        styled_run(
+            paragraph, text, size=size, bold=bold, italic=italic, color=color
+        )
         return paragraph
+
+    def styled_heading(text: str, level: int, *, center: bool = False):
+        heading = document.add_heading(text, level=level)
+        anchor = anchors.get(text)
+        if anchor:
+            bookmark(heading, anchor)
+        if center:
+            heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        for run in heading.runs:
+            run.font.name = serif_name
+            run.font.color.rgb = ink
+            run.font.size = Pt(16 if level == 1 else 12.5)
+        return heading
 
     def render_generated_title() -> None:
         centered_line(draft.title, size=28, bold=True, space_before=18)
@@ -639,27 +919,55 @@ def complete_book_docx_bytes(
         run.font.size = Pt(8.5)
         run.font.color.rgb = muted
 
-    def render_page(entry: BookPageEntry) -> None:
-        # A photographed title page keeps its own wording, centred the way
-        # title pages are set.
-        center = entry.is_title_page or entry.is_cover
-        # The paragraph that opens a page (often a continuation) or
-        # follows a heading starts flush, the way books set openings.
-        flush_next = True
-        opens_with_chapter = bool(
-            entry.items and entry.items[0].kind == CHAPTER
+    def add_block(block: PlacedBlock, *, space_before: float):
+        """One placed block as a Word paragraph, set as the plan says."""
+        item = block.item
+        heading_level = (
+            1 if item.kind == CHAPTER else 2 if item.kind == SECTION else 0
         )
-        if opens_with_chapter and not center:
-            # A chapter opening takes a drop of white space before the
-            # title, the way printed chapters open partway down the page.
-            drop = document.add_paragraph()
-            drop.paragraph_format.space_after = Pt(60)
+        if heading_level:
+            paragraph = document.add_paragraph(style=f"Heading {heading_level}")
+            anchor = anchors.get(item.text)
+            if anchor:
+                bookmark(paragraph, anchor)
+        else:
+            paragraph = document.add_paragraph(style=body_style)
+        fmt = paragraph.paragraph_format
+        fmt.alignment = alignments.get(block.align, WD_ALIGN_PARAGRAPH.LEFT)
+        fmt.left_indent = Pt(block.x)
+        fmt.right_indent = Pt(max(0.0, metrics.measure - block.x - block.width))
+        fmt.first_line_indent = Pt(block.first_indent)
+        fmt.space_before = Pt(max(0.0, space_before))
+        fmt.space_after = Pt(0)
+        fmt.line_spacing = Pt(block.leading)
+        fmt.keep_with_next = False
+        fmt.keep_together = False
+        fmt.widow_control = False
+        for run in block.runs:
+            styled_run(
+                paragraph,
+                run.text,
+                size=block.size,
+                bold=run.bold or block.bold,
+                italic=run.italic or block.italic,
+            )
+        return paragraph
+
+    def render_facsimile(entry: BookPageEntry, layout: PageLayout) -> list:
         body_paragraphs: list = []
-        if not entry.has_reading:
-            placeholder = document.add_paragraph()
-            run = placeholder.add_run(_unread_placeholder(entry))
-            run.font.italic = True
-            run.font.color.rgb = muted
+        cursor = metrics.body_top
+        for block in layout.blocks:
+            paragraph = add_block(block, space_before=block.top - cursor)
+            cursor = block.bottom
+            if block.item.kind not in (CHAPTER, SECTION):
+                body_paragraphs.append(paragraph)
+        return body_paragraphs
+
+    def render_conventional(entry: BookPageEntry) -> list:
+        """A page read before boxes existed: set by convention, in order."""
+        center = entry.is_title_page or entry.is_cover
+        flush_next = True
+        body_paragraphs: list = []
         title_roles = _title_page_line_roles(entry.items) if center else []
         for item_index, item in enumerate(entry.items):
             if center:
@@ -689,33 +997,54 @@ def complete_book_docx_bytes(
             elif item.kind == SPECIAL:
                 paragraph = document.add_paragraph()
                 paragraph.paragraph_format.left_indent = Inches(0.3)
-                run = paragraph.add_run(item.text)
-                run.font.italic = True
+                styled_run(paragraph, flowed_text(item), size=metrics.body_size)
             else:
                 for line in item.text.splitlines() or [""]:
-                    if center:
-                        paragraph = document.add_paragraph(line)
-                        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                    paragraph = document.add_paragraph(line, style=body_style)
+                    if flush_next or not item.first_line_indent:
+                        paragraph.paragraph_format.first_line_indent = Pt(0)
                     else:
-                        paragraph = document.add_paragraph(
-                            line, style=body_style
+                        paragraph.paragraph_format.first_line_indent = Pt(
+                            1.5 * metrics.body_size
                         )
-                        if flush_next:
-                            paragraph.paragraph_format.first_line_indent = (
-                                Inches(0)
-                            )
-                        body_paragraphs.append(paragraph)
+                    if not item.first_line_indent and not flush_next:
+                        paragraph.paragraph_format.space_before = Pt(
+                            0.5 * metrics.leading
+                        )
+                    body_paragraphs.append(paragraph)
                     flush_next = False
-        for footnote in entry.footnotes:
+        return body_paragraphs
+
+    def render_page(entry: BookPageEntry) -> None:
+        body_paragraphs: list = []
+        if not entry.has_reading:
+            placeholder = document.add_paragraph()
+            run = placeholder.add_run(_unread_placeholder(entry))
+            run.font.italic = True
+            run.font.color.rgb = muted
+        layout = layouts.get(entry.page_id)
+        if layout is not None and _photographed_layout(entry):
+            body_paragraphs = render_facsimile(entry, layout)
+        else:
+            body_paragraphs = render_conventional(entry)
+        for note_index, footnote in enumerate(entry.footnotes):
             marker, note_text = _split_footnote_marker(footnote)
             if not note_text:
                 continue
+            # The note's italic and bold, split into runs against the text
+            # without its marker — the spans name fragments and are found
+            # by search, so dropping the marker costs nothing. Written as
+            # one plain run until the emphasis proof of 2026-10-01 showed
+            # the notes roman while the body kept its italics.
+            note_runs = emphasised_runs(
+                note_text, entry.footnote_emphasis_at(note_index)
+            )
             # Planted where the original called it when the marker can be
             # found; otherwise attached to the last paragraph of this page,
             # which is the page Word will foot the note on either way.
             placed = False
             for paragraph in body_paragraphs:
-                if notes.add_at_marker(paragraph, marker, note_text):
+                if notes.add_at_marker(paragraph, marker, note_text, note_runs):
                     placed = True
                     break
             if not placed:
@@ -724,7 +1053,7 @@ def complete_book_docx_bytes(
                     if body_paragraphs
                     else document.add_paragraph()
                 )
-                notes.add(target, note_text)
+                notes.add(target, note_text, note_runs)
 
         if include_images:
             photo = _resolve_image(image_path_for, entry.page_id)
@@ -758,31 +1087,25 @@ def complete_book_docx_bytes(
         if entry.target in rendered_headings
     }
 
-    furniture = _furniture_plan(draft, plan)
+    furniture = _furniture_plan(draft, plan, layouts)
     for index, (page, spec) in enumerate(zip(plan, furniture)):
         section = (
             first_section
             if index == 0
             else document.add_section(WD_SECTION.NEW_PAGE)
         )
-        furnish(section, spec)
-        if (
-            index
-            and page.entry is not None
-            and page.entry.items
-            and page.entry.items[0].kind == CHAPTER
-        ):
-            # Word inserts the blank verso itself when one is needed, so the
-            # chapter falls on a recto however the preceding text reflows.
-            start_on_recto(section)
+        cover_photo: io.BytesIO | None = None
         if page.kind == RENDER_COVER and page.entry is not None:
-            photo = (
-                _resolve_image(image_path_for, page.entry.page_id)
-                if include_images
-                else None
-            )
+            # The cover is the one page whose photograph the finished
+            # edition carries, whether or not the proof mode is on.
+            photo = _resolve_image(image_path_for, page.entry.page_id)
             if photo is not None:
-                add_photo(photo, None)
+                cover_photo = _cover_image(photo, cover)
+        set_margins(section, bleed=cover_photo is not None)
+        furnish(section, spec)
+        if page.kind == RENDER_COVER and page.entry is not None:
+            if cover_photo is not None:
+                add_cover_photo(cover_photo)
             elif (
                 not page.entry.items
                 and page.entry.cover_side != "back"
@@ -833,13 +1156,16 @@ def complete_book_pdf_bytes(
     *,
     include_images: bool = False,
     image_path_for: ImagePathResolver | None = None,
+    cover: str = COVER_COLOUR,
 ) -> bytes:
+    """The PDF edition; the parameters mean what they mean for Word."""
+    _check_cover_option(cover)
     try:
         from reportlab.lib import colors
-        from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY
+        from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT, TA_RIGHT
         from reportlab.lib.styles import ParagraphStyle
         from reportlab.lib.units import inch
-        from reportlab.lib.utils import simpleSplit
+        from reportlab.lib.utils import ImageReader, simpleSplit
         from reportlab.pdfbase import pdfmetrics
         from reportlab.pdfbase.ttfonts import TTFont
         from reportlab.platypus import (
@@ -877,19 +1203,27 @@ def complete_book_pdf_bytes(
     # A book is set in a serif face — but only one whose character map
     # covers every character this book actually uses. Otherwise the
     # Unicode-safe face steps in for everything, so no Ɔ, ɛ, or ŋ is
-    # ever substituted or dropped.
-    required = _draft_characters(draft)
-    body_font = bold_font = italic_font = ""
+    # ever substituted or dropped. Raised characters are set as real
+    # superscript, so they are not among the characters the face has to
+    # carry — the same rule the Word edition applies.
+    from mdcs.docx_apparatus import _RAISED
+
+    required = {
+        character
+        for character in _draft_characters(draft)
+        if character not in _RAISED
+    }
+    body_font = bold_font = italic_font = bold_italic_font = ""
     # Each candidate is registered under its own name. reportlab keeps the
     # first font registered under a name for the life of the process — a
     # later registration under the same name changes the file that is
     # embedded but not the widths the text is measured with — so reusing
     # one name across candidates would, the moment a book needed the second
     # candidate, measure its text with the first candidate's metrics.
-    for index, candidate in enumerate(_SERIF_FONT_CANDIDATES):
+    for candidate in _SERIF_FONT_CANDIDATES:
         if not Path(candidate["regular"]).exists():
             continue
-        regular_name = f"MDCSBookSerif{index}"
+        regular_name = _registered_name("MDCSBookSerif", candidate["regular"])
         if not register(regular_name, candidate["regular"]):
             continue
         if not covers(regular_name, required):
@@ -907,6 +1241,14 @@ def complete_book_pdf_bytes(
             and register(f"{regular_name}Italic", candidate["italic"])
             else body_font
         )
+        bold_italic_path = candidate.get("bold_italic") or ""
+        bold_italic_font = (
+            f"{regular_name}BoldItalic"
+            if bold_italic_path
+            and Path(bold_italic_path).exists()
+            and register(f"{regular_name}BoldItalic", bold_italic_path)
+            else bold_font
+        )
         break
     if not body_font:
         if not register("MDCSBookUnicode", str(unicode_font)):
@@ -914,19 +1256,43 @@ def complete_book_pdf_bytes(
                 "The Unicode font could not be loaded. PDF export was "
                 "stopped to avoid missing or substituted characters."
             )
-        body_font = bold_font = italic_font = "MDCSBookUnicode"
+        body_font = bold_font = italic_font = bold_italic_font = (
+            "MDCSBookUnicode"
+        )
+    # <b> and <i> inside a paragraph resolve through the family, so an
+    # italic case name is set in the italic face and not faked.
+    pdfmetrics.registerFontFamily(
+        body_font,
+        normal=body_font,
+        bold=bold_font,
+        italic=italic_font,
+        boldItalic=bold_italic_font,
+    )
+
+    def font_for(bold: bool, italic: bool) -> str:
+        if bold and italic:
+            return bold_italic_font
+        if bold:
+            return bold_font
+        if italic:
+            return italic_font
+        return body_font
+
+    def measurer(text: str, size: float, bold: bool, italic: bool) -> float:
+        return pdfmetrics.stringWidth(
+            _plain_for_measuring(text), font_for(bold, italic), size
+        )
+
+    metrics, layouts = plan_book(draft, measurer)
 
     ink = colors.HexColor("#1A1A1A")
     muted = colors.HexColor(MUTED_HEX)
 
-    # 6 × 9 in trade trim. The text block sits inside book margins; the
-    # running head lives above it and the folio below.
-    page_width, page_height = 6 * inch, 9 * inch
-    margin_outer = 0.75 * inch
-    frame_bottom = 0.8 * inch
-    frame_top_offset = 0.85 * inch
-    frame_width = page_width - 2 * margin_outer
-    frame_height = page_height - frame_bottom - frame_top_offset
+    # The page keeps the photograph's proportions; the text block is the
+    # book's own, read off its pages. One frame serves every page.
+    page_width, page_height = metrics.page_width, metrics.page_height
+    frame_width = metrics.measure
+    frame_height = metrics.text_height
 
     title_style = ParagraphStyle(
         "BookTitle",
@@ -1021,33 +1387,21 @@ def complete_book_pdf_bytes(
     body_style = ParagraphStyle(
         "BookBody",
         fontName=body_font,
-        fontSize=10.5,
-        leading=14.5,
+        fontSize=metrics.body_size,
+        leading=metrics.leading,
         alignment=TA_JUSTIFY,
-        firstLineIndent=16,
+        firstLineIndent=0,
         textColor=ink,
         spaceAfter=0,
-        # A single line of a paragraph stranded at the foot or head of a
-        # page is the mark of an unset book. The paragraph moves instead.
-        allowWidows=0,
-        allowOrphans=0,
-    )
-    body_opening = ParagraphStyle(
-        "BookBodyOpening",
-        parent=body_style,
-        firstLineIndent=0,
     )
     body_centered = ParagraphStyle(
         "BookBodyCentered",
         parent=body_style,
         alignment=TA_CENTER,
-        firstLineIndent=0,
     )
     special_style = ParagraphStyle(
         "BookSpecial",
         parent=body_style,
-        fontName=italic_font,
-        firstLineIndent=0,
         leftIndent=0.3 * inch,
         spaceBefore=4,
         spaceAfter=4,
@@ -1057,7 +1411,6 @@ def complete_book_pdf_bytes(
         parent=body_style,
         fontSize=8.5,
         leading=11.5,
-        firstLineIndent=0,
         spaceAfter=3,
     )
     blank_note_style = ParagraphStyle(
@@ -1068,20 +1421,62 @@ def complete_book_pdf_bytes(
         alignment=TA_CENTER,
         textColor=muted,
     )
+    alignments = {
+        "left": TA_LEFT,
+        "center": TA_CENTER,
+        "right": TA_RIGHT,
+        "justify": TA_JUSTIFY,
+    }
 
     def escaped(text: str) -> str:
-        return html.escape(text).replace("\n", "<br/>")
+        return _raised_as_superscript(html.escape(text)).replace("\n", "<br/>")
+
+    def runs_markup(runs, *, bold: bool = False, italic: bool = False) -> str:
+        """Text runs as paragraph markup: emphasis, never markers.
+
+        ``bold`` and ``italic`` apply to every run, on top of its own.
+        """
+        parts: list[str] = []
+        for run in runs:
+            piece = escaped(run.text)
+            if run.italic or italic:
+                piece = f"<i>{piece}</i>"
+            if run.bold or bold:
+                piece = f"<b>{piece}</b>"
+            parts.append(piece)
+        return "".join(parts)
+
+    def markup(block: PlacedBlock) -> str:
+        """The placed block's runs as paragraph markup."""
+        return runs_markup(block.runs, bold=block.bold, italic=block.italic)
+
+    style_counter = {"n": 0}
+
+    def paragraph_for(block: PlacedBlock) -> Paragraph:
+        style_counter["n"] += 1
+        style = ParagraphStyle(
+            f"Placed{style_counter['n']}",
+            fontName=body_font,
+            fontSize=block.size,
+            leading=block.leading,
+            alignment=alignments.get(block.align, TA_LEFT),
+            firstLineIndent=block.first_indent,
+            textColor=ink,
+            spaceBefore=0,
+            spaceAfter=0,
+            splitLongWords=1,
+        )
+        return Paragraph(markup(block), style)
 
     # ---- page furniture -------------------------------------------------
     # The story tells the page painter what the current page carries; a
     # page that overflows keeps its furniture on the continuation, which
     # is exactly what a reader expects.
-    book_head = " ".join(draft.title.split())
     state = {
         "mode": _MODE_DISPLAY,
         "folio": "",
-        "folio_note": "",
-        "chapter": "",
+        "folio_position": "bottom_center",
+        "header": None,
     }
 
     class SetFurniture(Flowable):
@@ -1095,8 +1490,8 @@ def complete_book_pdf_bytes(
         def draw(self):
             state["mode"] = self.spec.mode
             state["folio"] = self.spec.folio
-            state["folio_note"] = self.spec.folio_note
-            state["chapter"] = self.spec.chapter
+            state["folio_position"] = self.spec.folio_position
+            state["header"] = self.spec.header
 
     class Anchor(Flowable):
         """A named destination, and optionally a bookmark in the outline."""
@@ -1117,74 +1512,151 @@ def complete_book_pdf_bytes(
                     self.title, self.key, level=self.level, closed=False
                 )
 
-    def draw_note(canvas, text: str, baseline: float) -> None:
-        """The small italic note under a doubtful folio, always whole.
-
-        A note wider than the text block is set a size smaller, and one
-        that is still too wide is wrapped, growing upward from the
-        baseline. The alternative — centring it and letting the page edge
-        take the ends — leaves a reader half a sentence (EL-107).
-        """
-        available = page_width - 2 * margin_outer
-        lines = [text]
-        size = 7.0
-        for size in (7.0, 6.5, 6.0):
-            if pdfmetrics.stringWidth(text, italic_font, size) <= available:
-                break
-        else:
-            lines = simpleSplit(text, italic_font, size, available) or [text]
-        canvas.setFont(italic_font, size)
-        leading = size + 1.5
-        for offset, line in enumerate(reversed(lines)):
-            canvas.drawCentredString(
-                page_width / 2, baseline + offset * leading, line
-            )
-
     def paint_furniture(canvas, doc) -> None:
+        # Only what the photograph shows: the page's running header and
+        # its folio. The note that once sat under an estimated folio
+        # ("Original page number unclear · …", EL-107) is gone from the
+        # finished pages at the owner's instruction; the review keeps it.
         mode = state["mode"]
         if mode in (_MODE_DISPLAY, _MODE_BLANK):
             return
         canvas.saveState()
-        canvas.setFillColor(muted)
+        header: PlacedBlock | None = state["header"]
+        header_baseline = page_height - (metrics.body_top - 1.5 * metrics.leading)
+        if header is not None:
+            paragraph = paragraph_for(header)
+            _, height = paragraph.wrapOn(canvas, header.width, page_height)
+            paragraph.drawOn(
+                canvas,
+                metrics.left + header.x,
+                page_height - header.top - height,
+            )
+            header_baseline = page_height - header.top - header.size
         folio = state["folio"]
-        folio_note = state["folio_note"]
-        if mode == _MODE_OPENER:
-            # A chapter opening carries only a centred drop folio.
-            if folio:
-                canvas.setFont(body_font, 9)
-                canvas.drawCentredString(page_width / 2, 0.45 * inch, folio)
-            if folio_note:
-                draw_note(canvas, folio_note, 0.24 * inch)
-            canvas.restoreState()
-            return
-        # Normal pages: the running head sits at the top — the book
-        # title on verso (left-hand) pages, the current chapter on recto
-        # (right-hand) pages — with the folio at the outer margin on the
-        # same line, the layout trade books use.
-        recto = canvas.getPageNumber() % 2 == 1
-        head = (state["chapter"] or book_head) if recto else book_head
-        head = head.upper()
-        head_y = page_height - 0.55 * inch
-        canvas.setFont(body_font, 8)
-        text_object = canvas.beginText()
-        text_object.setFont(body_font, 8)
-        text_object.setCharSpace(0.8)
-        head_width = pdfmetrics.stringWidth(head, body_font, 8)
-        head_width += 0.8 * max(0, len(head) - 1)
-        text_object.setTextOrigin((page_width - head_width) / 2, head_y)
-        text_object.textOut(head)
-        canvas.drawText(text_object)
         if folio:
-            canvas.setFont(body_font, 9)
-            if recto:
-                canvas.drawRightString(
-                    page_width - margin_outer, head_y, folio
-                )
+            strip, _, side = str(state["folio_position"]).partition("_")
+            canvas.setFillColor(ink)
+            canvas.setFont(body_font, metrics.body_size * 0.95)
+            baseline = (
+                header_baseline if strip == "top" else 0.55 * metrics.bottom
+            )
+            if side == "left":
+                canvas.drawString(metrics.left, baseline, folio)
+            elif side == "right":
+                canvas.drawRightString(metrics.right, baseline, folio)
             else:
-                canvas.drawString(margin_outer, head_y, folio)
-        if folio_note:
-            draw_note(canvas, folio_note, 0.32 * inch)
+                canvas.drawCentredString(page_width / 2, baseline, folio)
         canvas.restoreState()
+
+    class CoverPhoto(Flowable):
+        """The cover photograph, filling the page edge to edge.
+
+        It claims the whole text frame — so nothing else can share the
+        page — and then draws past the frame's margins to the page's own
+        edges, proportions kept and centred: a photograph a shade taller
+        or wider than the page gets a thin even band, never a crop that
+        takes the title off the top. The frame has no padding, so the
+        flowable's origin is the frame's corner and the page's corner is
+        one margin away in each direction.
+        """
+
+        def __init__(self, reader):
+            Flowable.__init__(self)
+            self.reader = reader
+            self.width = frame_width
+            self.height = frame_height
+
+        def wrap(self, available_width, available_height):
+            self.width, self.height = available_width, available_height
+            return (available_width, available_height)
+
+        def draw(self):
+            self.canv.drawImage(
+                self.reader,
+                -metrics.left,
+                -metrics.bottom,
+                width=page_width,
+                height=page_height,
+                preserveAspectRatio=True,
+                anchor="c",
+            )
+
+    class FacsimilePage(Flowable):
+        """One photographed page, every block drawn where its plan puts it.
+
+        It claims the whole text frame, so the page break that follows it
+        is the only thing that can end the page, and draws each block at
+        its planned distance from the top: the plan already guarantees the
+        blocks do not overlap and the last one ends above the foot.
+        """
+
+        def __init__(self, layout: PageLayout):
+            Flowable.__init__(self)
+            self.layout = layout
+            self.width = frame_width
+            self.height = frame_height
+
+        def wrap(self, available_width, available_height):
+            self.height = available_height
+            return (available_width, available_height)
+
+        def draw(self):
+            canvas = self.canv
+            top_of_frame = self.height
+            # reportlab never clips: a paragraph that wraps one line longer
+            # than the plan measured would print over the block below it.
+            # The plan's line counts and reportlab's agree in practice, but
+            # a run that does differ pushes everything after it down by
+            # exactly the difference rather than overprinting.
+            shift = 0.0
+            for block in self.layout.blocks:
+                paragraph = paragraph_for(block)
+                _, height = paragraph.wrapOn(canvas, block.width, page_height)
+                top = block.top + shift
+                y = top_of_frame - (top - metrics.body_top) - height
+                paragraph.drawOn(canvas, block.x, y)
+                shift = max(shift, (top + height) - block.bottom)
+            if self.layout.footnotes:
+                rule_y = top_of_frame - (
+                    (self.layout.footnote_rule_top or 0.0) + shift - metrics.body_top
+                )
+                canvas.saveState()
+                canvas.setStrokeColor(ink)
+                canvas.setLineWidth(0.5)
+                canvas.line(0, rule_y, 1.3 * inch, rule_y)
+                canvas.restoreState()
+                for note in self.layout.footnotes:
+                    paragraph = paragraph_for(note)
+                    _, height = paragraph.wrapOn(canvas, note.width, page_height)
+                    y = top_of_frame - (note.top + shift - metrics.body_top) - height
+                    paragraph.drawOn(canvas, note.x, y)
+
+    def flowing_page(layout: PageLayout) -> list:
+        """The blocks in order with their spacing, for a page that cannot
+        be kept to one page even at the tightest setting: it runs on."""
+        flowables: list = []
+        cursor = metrics.body_top
+        for block in layout.blocks:
+            gap = block.top - cursor
+            if gap > 0.5:
+                flowables.append(Spacer(1, gap))
+            flowables.append(paragraph_for(block))
+            cursor = block.bottom
+        if layout.footnotes:
+            flowables.append(Spacer(1, 0.12 * inch))
+            flowables.append(
+                HRFlowable(
+                    width=1.3 * inch,
+                    thickness=0.5,
+                    color=ink,
+                    hAlign="LEFT",
+                    spaceBefore=0,
+                    spaceAfter=5,
+                )
+            )
+            for note in layout.footnotes:
+                flowables.append(paragraph_for(note))
+        return flowables
 
     def photo_flowable(path: Path) -> PdfImage | None:
         try:
@@ -1266,25 +1738,34 @@ def complete_book_pdf_bytes(
 
     outline_ready = False
 
-    def render_page(entry: BookPageEntry) -> list:
+    def heading_anchors(entry: BookPageEntry) -> list:
+        """Outline entries for the page's chapter and section headings."""
         nonlocal outline_ready
-        center = entry.is_title_page or entry.is_cover
-        flowables: list = [Anchor(f"pg-{entry.page_id}")]
-        flush_next = True
-        if (
-            entry.items
-            and entry.items[0].kind == CHAPTER
-            and not center
-        ):
-            # A chapter opening takes a drop of white space before the
-            # title, the way printed chapters open partway down the page.
-            flowables.append(Spacer(1, 1.1 * inch))
-        if not entry.has_reading:
-            flowables.append(
-                Paragraph(
-                    escaped(_unread_placeholder(entry)), footnote_style
+        flowables: list = []
+        if entry.is_title_page or entry.is_cover:
+            # Title-page lines are the book's name, edition and imprint,
+            # not chapters; they stay out of the outline (EL-085).
+            return flowables
+        for index, item in enumerate(entry.items):
+            if item.kind == CHAPTER:
+                title = " ".join(item.text.split())
+                flowables.append(Anchor(f"ch-{entry.page_id}", title, level=0))
+                outline_ready = True
+            elif item.kind == SECTION and outline_ready:
+                flowables.append(
+                    Anchor(
+                        f"sc-{entry.page_id}-{index}",
+                        " ".join(item.text.split()),
+                        level=1,
+                    )
                 )
-            )
+        return flowables
+
+    def render_conventional(entry: BookPageEntry) -> list:
+        """A page read before boxes existed: set by convention, in order."""
+        center = entry.is_title_page or entry.is_cover
+        flowables: list = []
+        flush_next = True
         title_roles = _title_page_line_roles(entry.items) if center else []
         if center:
             flowables.append(Spacer(1, 0.65 * inch))
@@ -1300,24 +1781,9 @@ def complete_book_pdf_bytes(
                 flowables.append(Paragraph(escaped(item.text), style))
                 continue
             if item.kind == CHAPTER:
-                title = " ".join(item.text.split())
-                flowables.append(
-                    Anchor(f"ch-{entry.page_id}", title, level=0)
-                )
-                outline_ready = True
-                flowables.append(
-                    Paragraph(escaped(item.text), heading1_style)
-                )
+                flowables.append(Paragraph(escaped(item.text), heading1_style))
                 flush_next = True
             elif item.kind == SECTION:
-                if outline_ready:
-                    flowables.append(
-                        Anchor(
-                            f"sc-{entry.page_id}-{len(flowables)}",
-                            " ".join(item.text.split()),
-                            level=1,
-                        )
-                    )
                 flowables.append(
                     Paragraph(
                         escaped(item.text),
@@ -1327,15 +1793,26 @@ def complete_book_pdf_bytes(
                 flush_next = True
             elif item.kind == SPECIAL:
                 flowables.append(
-                    Paragraph(escaped(item.text), special_style)
+                    Paragraph(escaped(flowed_text(item)), special_style)
                 )
             else:
                 if center:
                     style = body_centered
-                elif flush_next:
-                    style = body_opening
                 else:
-                    style = body_style
+                    style = ParagraphStyle(
+                        f"Conventional{entry.page_id}-{item_index}",
+                        parent=body_style,
+                        firstLineIndent=(
+                            0
+                            if flush_next or not item.first_line_indent
+                            else 1.5 * metrics.body_size
+                        ),
+                        spaceBefore=(
+                            0.5 * metrics.leading
+                            if not item.first_line_indent and not flush_next
+                            else 0
+                        ),
+                    )
                 flowables.append(Paragraph(escaped(item.text), style))
                 flush_next = False
         if entry.footnotes:
@@ -1352,10 +1829,32 @@ def complete_book_pdf_bytes(
                     spaceAfter=5,
                 )
             )
-            for footnote in entry.footnotes:
-                flowables.append(
-                    Paragraph(escaped(footnote), footnote_style)
+            for note_index, footnote in enumerate(entry.footnotes):
+                # A note keeps its own italic and bold on this path too; the
+                # facsimile path gets them through the planner's runs.
+                note_runs = emphasised_runs(
+                    footnote, entry.footnote_emphasis_at(note_index)
                 )
+                flowables.append(
+                    Paragraph(runs_markup(note_runs), footnote_style)
+                )
+        return flowables
+
+    def render_page(entry: BookPageEntry) -> list:
+        flowables: list = [Anchor(f"pg-{entry.page_id}")]
+        if not entry.has_reading:
+            flowables.append(
+                Paragraph(escaped(_unread_placeholder(entry)), footnote_style)
+            )
+        flowables.extend(heading_anchors(entry))
+        layout = layouts.get(entry.page_id)
+        if layout is not None and _photographed_layout(entry):
+            if layout.fits:
+                flowables.append(FacsimilePage(layout))
+            else:
+                flowables.extend(flowing_page(layout))
+        else:
+            flowables.extend(render_conventional(entry))
         if include_images:
             photo = _resolve_image(image_path_for, entry.page_id)
             if photo is not None:
@@ -1376,22 +1875,22 @@ def complete_book_pdf_bytes(
 
     story: list = []
     plan = build_render_plan(draft)
-    furniture = _furniture_plan(draft, plan)
+    furniture = _furniture_plan(draft, plan, layouts)
     for index, (page, spec) in enumerate(zip(plan, furniture)):
         story.append(SetFurniture(spec))
         if page.kind == RENDER_COVER and page.entry is not None:
-            photo = (
-                _resolve_image(image_path_for, page.entry.page_id)
-                if include_images
-                else None
+            # The cover is the one page whose photograph the finished
+            # edition carries, whether or not the proof mode is on.
+            photo = _resolve_image(image_path_for, page.entry.page_id)
+            cover_photo = (
+                _cover_image(photo, cover) if photo is not None else None
             )
-            image = photo_flowable(photo) if photo is not None else None
-            if image is not None:
+            if cover_photo is not None:
                 side = page.entry.cover_side or "front"
                 story.append(
                     Anchor(f"cover-{side}", f"{side.title()} cover")
                 )
-                story.append(image)
+                story.append(CoverPhoto(ImageReader(cover_photo)))
             elif (
                 not page.entry.items
                 and page.entry.cover_side != "back"
@@ -1419,7 +1918,7 @@ def complete_book_pdf_bytes(
         elif page.kind == RENDER_GENERATED_COPYRIGHT:
             # The verso of the title page: a quiet edition notice at the
             # foot, the way printed books carry their copyright page.
-            story.append(Spacer(1, 6.2 * inch))
+            story.append(Spacer(1, frame_height - 1.6 * inch))
             for line in _edition_notice_lines(draft):
                 if not line:
                     story.append(Spacer(1, 0.12 * inch))
@@ -1454,8 +1953,8 @@ def complete_book_pdf_bytes(
         creator="MDCS · E-Book Studio",
     )
     frame = Frame(
-        margin_outer,
-        frame_bottom,
+        metrics.left,
+        metrics.bottom,
         frame_width,
         frame_height,
         leftPadding=0,
@@ -1476,6 +1975,10 @@ def complete_book_pdf_bytes(
 
 
 __all__ = [
+    "COVER_COLOUR",
+    "COVER_GREYSCALE",
+    "COVER_MAX_EDGE",
+    "COVER_OPTIONS",
     "book_filename",
     "complete_book_docx_bytes",
     "complete_book_pdf_bytes",
