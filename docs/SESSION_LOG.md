@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-063 — 2026-10-08 01:03 GMT — Claude — session-end
+
+- **Repository:** `docs/site-deploy-2026-10-08` at `f0bb990` ("Merge pull request #8 from NarhAyiku/feature/site-typography"), working tree 1 modified
+- **Done:** Owner: 'merge and deploy the site' (explicit exception to owner-merges, as S-059). Merged PR #8 -> main f0bb990 with gh (merge commit, branch kept). Render auto-deployed both services from main: mdcs-site dep-db3em5qjnfac73899ohg live 01:01:06 GMT; mdcs dep-db3em5qjnfac73899o5g live 01:02:10 GMT. A peer session (mdcs-9e) had caught one of its commits on my local branch while we shared the checkout; it reset local feature/site-typography to origin (60d7714) and asked me not to switch branches, so these records were written in a separate git worktree off main (branch docs/site-deploy-2026-10-08) and the shared checkout was never touched. Memory note saved: several sessions share one checkout; check the branch before every commit.
+- **Verified:** Live: GET https://mdcs-site.onrender.com/ 200, /assets/site.css 200 (5 Charis SIL declarations), the three /assets/fonts/*.woff2 200 font/woff2 (99.7/107.8/99.7 KB, wOF2 magic, cache-control public max-age=31536000 immutable), /how-it-works/ 200, /nonexistent-page/ 404, preload link present on the home page. App: /_stcore/health 502 once at 01:02:17 (switchover), then 200 x3 and / 200.
+- **Open / next:** PR for this records branch awaits the owner's merge (records-only, ADR-010 path). Follow-ups unchanged: app BRAND_SERIF to the same face; Windows rendering unseen; site.contact and custom domain owed; Google Ads deferred by the owner.
+- **Records updated:** BUILD_STATUS step 23 -> Live with deploy ids; SESSION_LOG this entry.
+
 ## S-062 — 2026-10-08 00:43 GMT — Claude — handoff
 
 - **Repository:** `feature/site-typography` at `3b9208e` ("Merge pull request #7 from NarhAyiku/feature/fewer-human-fixes"), working tree 32 modified, 6 untracked
