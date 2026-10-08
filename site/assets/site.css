@@ -91,6 +91,13 @@
    * radius at all; a photograph is a page, so it keeps a sharp corner. */
   --radius-control: 6px;
   --radius-image: 2px;
+
+  /* Motion: transform and opacity only, one easing family. */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --dur-fast: 180ms;
+  --dur: 420ms;
+  --dur-slow: 700ms;
 }
 
 /* The dark appearance, twice over: once for a system set to dark when the
@@ -582,10 +589,6 @@ tbody th { font-weight: 400; font-style: italic; color: var(--ink-soft); }
   margin: 0;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  * { transition: none !important; }
-}
-
 /* --- the home page carries the whole landing ---------------------------- */
 
 /* An index of the page's three parts, where the application's own landing
@@ -726,4 +729,170 @@ main > section[id] { scroll-margin-top: 5rem; }
   max-width: none;
   display: flex;
   justify-content: flex-end;
+}
+
+/* --- motion ------------------------------------------------------------ */
+
+/* Transform and opacity only. Elements without .reveal are untouched, so a
+ * page without JavaScript stays fully visible. The reduced-motion block at
+ * the end of this section must stay last so it wins the cascade. */
+
+html { scroll-behavior: smooth; }
+
+/* Scroll reveal: the script adds .reveal, sets --i, then adds .is-visible. */
+.reveal {
+  opacity: 0;
+  transform: translateY(14px);
+  transition: opacity var(--dur-slow) var(--ease-out), transform var(--dur-slow) var(--ease-out);
+  transition-delay: min(calc(var(--i, 0) * 70ms), 420ms);
+}
+.reveal.is-visible { opacity: 1; transform: none; }
+
+/* The hero has its own load moment and never waits for a scroll. */
+@keyframes rise {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes settle {
+  from { opacity: 0; transform: translateY(18px) rotate(0.6deg); }
+  to { opacity: 1; transform: none; }
+}
+.hero.reveal { opacity: 1; transform: none; transition: none; }
+.hero > div > * { animation: rise var(--dur-slow) var(--ease-out) both; }
+.hero > div > :nth-child(1) { animation-delay: 0ms; }
+.hero > div > :nth-child(2) { animation-delay: 80ms; }
+.hero > div > :nth-child(3) { animation-delay: 160ms; }
+.hero > div > :nth-child(4) { animation-delay: 240ms; }
+.hero > div > :nth-child(5) { animation-delay: 320ms; }
+.hero figure { animation: settle var(--dur-slow) var(--ease-out) 200ms both; }
+
+/* Masthead: a shadow appears once the page has moved under it. */
+.masthead {
+  transition: box-shadow var(--dur) var(--ease-standard), background-color var(--dur) var(--ease-standard);
+}
+.masthead.is-scrolled { box-shadow: 0 6px 24px -18px rgba(32, 34, 30, 0.45); }
+
+/* Hover and press. */
+.button,
+.cta {
+  transition: background-color var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
+}
+.button:hover,
+.cta:hover { transform: translateY(-1px); }
+.button:active,
+.cta:active { transform: translateY(0); }
+.shortcuts .button:hover { transform: translateY(-2px); }
+
+.door { transition: border-color var(--dur) var(--ease-standard); }
+.door:hover { border-inline-start-color: var(--ink); }
+.door--gold:hover { border-inline-start-color: var(--ink); }
+
+main p a,
+main li a {
+  transition: text-decoration-thickness var(--dur-fast) var(--ease-standard), text-decoration-color var(--dur-fast) var(--ease-standard);
+}
+main p a:hover,
+main li a:hover { text-decoration-thickness: 2px; }
+.index a { transition: color var(--dur-fast); }
+
+.hero img { transition: transform var(--dur-slow) var(--ease-out); }
+.hero figure:hover img { transform: translateY(-3px) rotate(-0.4deg); }
+
+/* Appearance switch. */
+.theme {
+  transition: color var(--dur-fast), border-color var(--dur-fast), transform var(--dur-fast) var(--ease-standard);
+}
+.theme:active { transform: scale(0.92); }
+.theme svg { transition: transform var(--dur) var(--ease-out); }
+.theme[aria-pressed="true"] svg { transform: rotate(180deg); }
+
+/* The theme change fades, but not on first paint: the script adds is-ready
+ * to <html> afterwards. */
+html.is-ready body,
+html.is-ready .masthead,
+html.is-ready .door,
+html.is-ready .notice,
+html.is-ready .colophon,
+html.is-ready .try .line {
+  transition: background-color var(--dur) var(--ease-standard), color var(--dur) var(--ease-standard), border-color var(--dur) var(--ease-standard);
+}
+
+/* Each trial answer fades in as it appears. */
+@keyframes fade-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+.try .hint,
+.try .fixed,
+.try .reads,
+.try .verdict { animation: fade-in var(--dur-fast) var(--ease-out); }
+
+/* Reduced motion: no movement, colour fades stay. Last, so it wins. */
+/* Two touches from the research, both the kind of movement a book has.
+ *
+ * A section's rule is drawn across the page as the section arrives, like a
+ * line ruled with a pen. A border cannot move, so the rule is a
+ * pseudo-element scaled from the left; without the script the pseudo-element
+ * is simply there, fully drawn. */
+main > section + section:not(.notice) {
+  position: relative;
+  border-top-color: transparent;
+}
+main > section + section:not(.notice)::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -1px;
+  height: 1px;
+  background: var(--rule);
+  transform-origin: left;
+  transition: transform var(--dur-slow) var(--ease-out) 120ms;
+}
+main > section.reveal + section.reveal:not(.notice):not(.is-visible)::before,
+main > section.reveal:not(.hero):not(.notice):not(.is-visible)::before {
+  transform: scaleX(0);
+}
+
+/* The hero photograph is unveiled, a sheet of paper lifted off it from
+ * left to right, once the headline has risen. */
+.hero figure { position: relative; }
+.hero figure::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--paper);
+  transform-origin: right;
+  animation: unveil var(--dur-slow) var(--ease-out) 380ms both;
+  pointer-events: none;
+}
+@keyframes unveil {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .reveal { opacity: 1; transform: none; transition: none; }
+  .hero > div > *,
+  .hero figure,
+  .try .hint,
+  .try .fixed,
+  .try .reads,
+  .try .verdict { animation: none; }
+  .theme svg,
+  .button,
+  .cta,
+  .hero img,
+  .shortcuts .button { transition: none; transform: none; }
+  .button:hover,
+  .cta:hover,
+  .button:active,
+  .cta:active,
+  .shortcuts .button:hover,
+  .hero figure:hover img,
+  .theme:active { transform: none; }
+  .theme[aria-pressed="true"] svg { transform: none; }
+  main > section + section:not(.notice)::before { transform: none; transition: none; }
+  .hero figure::after { display: none; }
 }

@@ -8,7 +8,7 @@ point.
 | What it is | Six static pages | The Streamlit workspace |
 | Where | `https://mdcs.onrender.com/` and the five other pages | `https://mdcs.onrender.com/?app=…`, the same address |
 | Served by | Caddy, from `site/`, inside the `mdcs` container | Streamlit, beside it, proxied by Caddy |
-| JavaScript a visitor downloads | none (two short inline scripts drive the light/dark switch) | roughly 2.1 MB before anything is drawn |
+| JavaScript a visitor downloads | none (two short inline scripts: the appearance switch and the scroll reveal) | roughly 2.1 MB before anything is drawn |
 | Who may read it | anyone, including crawlers | account holders only (`noindex`, `robots.txt`) |
 | Built from | `site_src/`, by `scripts/build_site.py` | the repository, by the Dockerfile |
 
@@ -52,8 +52,70 @@ The masthead carries a switch between the light and dark appearance. Until
 it is used the stylesheet follows the system setting; a choice is kept in
 `localStorage` under `mdcs-theme`, in that browser only, and applied by a
 script in the head before the first paint so a page never flashes the
-other appearance. These are the site's only scripts; nothing is downloaded,
-and `tests/test_site.py` refuses a `<script src=…>`.
+other appearance. These are the site's only scripts (the head script, and
+one at the end of the body that runs the switch, the scroll reveal and the
+masthead shadow); nothing is downloaded, and `tests/test_site.py` refuses a
+`<script src=…>`.
+
+The owner's first report was that the switch "did not work". The switch was
+fine; the browser still held the stylesheet from before it existed.
+`/assets/site.css` had been served `immutable` for a year under a name that
+never changed, so no deploy could replace it in a browser that had it. Two
+rules now prevent that. The builder appends `?v=<10 hex characters of the
+file's sha1>` to the stylesheet and font-preload addresses, so a changed
+file is a new address. And Caddy sends `Cache-Control: no-cache` for HTML
+pages, so the page that names that address is always revalidated and a
+deploy shows at once. `/assets/*` stays `immutable`, which is safe only
+because of the version query: change an asset's contents and its address
+must change with it.
+
+## Motion
+
+The site moves a little, to show where to look, and never in a way that
+hides content. Everything animates `transform` and `opacity` only, so
+nothing causes layout. The timings live as tokens on `:root` in
+`site_src/static/assets/site.css`: `--ease-out` and `--ease-standard` for
+curves, `--dur-fast`, `--dur` and `--dur-slow` for lengths. Use them; a
+literal duration elsewhere is a defect.
+
+What moves, and when:
+
+* **On load, the hero only.** One orchestrated moment: the heading, text
+  and buttons rise in a stagger, and the photograph settles into place.
+* **On scroll, a reveal.** Elements rise and fade in as they enter the
+  viewport. The end-of-body script adds the class `reveal` to them, then
+  `is-visible` when an `IntersectionObserver` sees them; `--i` sets the
+  stagger among siblings. Nothing inside the first screen waits for a
+  scroll.
+* **The masthead** gains a shadow once the page has scrolled
+  (`is-scrolled` on it).
+* **Hover and press** on buttons, doors, links and the hero photograph.
+* **The theme switch** rotates between a sun and a moon, and the colours
+  fade when the appearance changes. That fade is guarded by `html.is-ready`,
+  which the script sets after first paint, so it never runs while the page
+  first draws in its stored appearance.
+* **The trials' answers** fade in when opened.
+
+Content is visible at rest. The `reveal` class is added by the script, not
+written in the HTML, so with JavaScript off or failing every page is fully
+visible. This is why the motion is progressive enhancement and not markup.
+
+`prefers-reduced-motion: reduce` turns off every movement (rises, settles,
+rotations, hover lifts) and keeps the colour fades, which carry no motion.
+
+To give a new element a reveal, do nothing if it is a `main > section`,
+`.door`, `.card`, `.steps li`, `.faq-item` or `.index`: the script selects
+those. For anything else, add its selector to the list in the end-of-body
+script (in `site_src/`, not `site/`), and set `--i` on siblings that should
+stagger. Do not add `reveal` in the page HTML.
+
+Two touches came from the research done for this change (the notes are in
+the session's scratchpad, summarised in ADR-014): a section's rule is drawn
+across the page as the section arrives, like a line ruled with a pen (a
+pseudo-element scaled from the left, since a border cannot move), and the
+hero photograph is unveiled from left to right once the headline has risen
+(a paper-coloured pseudo-element scaled away). Both are transform-only and
+both are skipped under reduced motion.
 
 ## Changing the site
 
@@ -162,6 +224,8 @@ Confirm against the live service rather than assume:
     curl -s  https://mdcs.onrender.com/robots.txt | head -1    # the comment, not HTML
     curl -sI https://mdcs.onrender.com/_stcore/health          # 200, from Streamlit
     curl -s  "https://mdcs.onrender.com/?app=ebook" | head -c 300  # the application's shell, not the home page
+    curl -sI https://mdcs.onrender.com/ | grep -i cache-control   # no-cache
+    curl -s  https://mdcs.onrender.com/ | grep -o 'site.css?v=[0-9a-f]*'  # a versioned stylesheet address
 
 A soft 200 on a wrong URL is the exact behaviour the static front exists to
 replace, so it is worth checking rather than trusting.

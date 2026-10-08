@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Build the public MDCS site from ``site_src/`` into ``site/``.
 
-The site is plain HTML and one stylesheet. It ships no JavaScript, which is
-the point: the Streamlit application loads roughly 2.1 MB of JavaScript
-before it can draw anything, and a person deciding whether MDCS is for them
-should not have to download an application to read a paragraph.
+The site is plain HTML and one stylesheet. It downloads no JavaScript and
+carries two short inline scripts, the appearance switch and the scroll
+reveal. That is the point: the Streamlit application loads roughly 2.1 MB of
+JavaScript before it can draw anything, and a person deciding whether MDCS is
+for them should not have to download an application to read a paragraph.
 
 This script is also the site's linter, and it refuses to write output when
 any of the following is true. Each check exists because it is a defect a
@@ -26,6 +27,7 @@ exactly that, so generated output can never drift from its source.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import os
@@ -381,7 +383,27 @@ def render_breadcrumbs(page: Page) -> str:
     )
 
 
-def render_page(page: Page, pages: list[Page], site: dict) -> str:
+def asset_version(payload: bytes) -> str:
+    """Ten hex characters of the SHA-1 of an asset, for its ``?v=`` address.
+
+    Assets are cached for a year, so a changed file needs a changed address.
+    """
+    return hashlib.sha1(payload).hexdigest()[:10]
+
+
+def render_page(
+    page: Page,
+    pages: list[Page],
+    site: dict,
+    versions: dict[str, str] | None = None,
+) -> str:
+    versions = versions or {}
+    css_href = "/assets/site.css"
+    if "/assets/site.css" in versions:
+        css_href += "?v=" + versions["/assets/site.css"]
+    font_href = "/assets/fonts/CharisSIL-Regular.woff2"
+    if font_href in versions:
+        font_href += "?v=" + versions[font_href]
     origin = site["origin"]
     url = f"{origin}{page.path}"
     graph = structured_data(page, site)
@@ -445,7 +467,7 @@ def render_page(page: Page, pages: list[Page], site: dict) -> str:
     <meta name="theme-color" content="#464836" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#171915" media="(prefers-color-scheme: dark)" />
 
-    <link rel="preload" href="/assets/fonts/CharisSIL-Regular.woff2"
+    <link rel="preload" href="{font_href}"
           as="font" type="font/woff2" crossorigin />
     <script>
       /* The appearance this visitor chose here, applied before the first
@@ -458,7 +480,7 @@ def render_page(page: Page, pages: list[Page], site: dict) -> str:
         }}
       }} catch (error) {{}}
     </script>
-    <link rel="stylesheet" href="/assets/site.css" />
+    <link rel="stylesheet" href="{css_href}" />
     <script type="application/ld+json">
 {json_ld}
     </script>{analytics_block}
@@ -531,6 +553,42 @@ def render_page(page: Page, pages: list[Page], site: dict) -> str:
           reflect();
         }});
         reflect();
+        /* Motion: allow colour transitions after first paint, reveal sections
+           as they scroll in, and mark the masthead once the page has moved.
+           Without script, or with reduced motion, everything just shows. */
+        window.requestAnimationFrame(function () {{
+          window.requestAnimationFrame(function () {{
+            root.classList.add("is-ready");
+          }});
+        }});
+        var items = document.querySelectorAll(
+          "main > section, .door, .card, .steps li, .faq-item, .index");
+        var counts = new Map();
+        var reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        var observer = null;
+        if (!reduced && "IntersectionObserver" in window) {{
+          observer = new IntersectionObserver(function (entries) {{
+            entries.forEach(function (entry) {{
+              if (!entry.isIntersecting) return;
+              entry.target.classList.add("is-visible");
+              observer.unobserve(entry.target);
+            }});
+          }}, {{ threshold: 0.12, rootMargin: "0px 0px -8% 0px" }});
+        }}
+        Array.prototype.forEach.call(items, function (el) {{
+          var index = counts.get(el.parentNode) || 0;
+          counts.set(el.parentNode, index + 1);
+          el.classList.add("reveal");
+          el.style.setProperty("--i", String(index));
+          if (observer) observer.observe(el);
+          else el.classList.add("is-visible");
+        }});
+        var masthead = document.querySelector(".masthead");
+        function scrolled() {{
+          if (masthead) masthead.classList.toggle("is-scrolled", window.scrollY > 8);
+        }}
+        window.addEventListener("scroll", scrolled, {{ passive: true }});
+        scrolled();
       }})();
     </script>
   </body>
@@ -766,10 +824,15 @@ def build() -> dict[str, str | bytes]:
     if problems:
         raise Problem("\n".join(f"  - {line}" for line in problems))
 
+    versions = {
+        name: asset_version(payload)
+        for name, payload in assets.items()
+        if name in ("/assets/site.css", "/assets/fonts/CharisSIL-Regular.woff2")
+    }
     files: dict[str, str | bytes] = {}
     for page in pages:
         files[page.output_file.relative_to(OUT).as_posix()] = render_page(
-            page, pages, site
+            page, pages, site, versions
         )
     files["sitemap.xml"] = render_sitemap(pages, site)
     files["robots.txt"] = render_robots(site)
