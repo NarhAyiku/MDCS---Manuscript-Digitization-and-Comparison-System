@@ -228,7 +228,8 @@ class TypefaceTests(unittest.TestCase):
             r'<link rel="preload" href="([^"]+)"\s+as="font"', self.home
         )
         self.assertEqual(len(preloads), 1, preloads)
-        self.assertIn(preloads[0], self._declared_faces())
+        # The href carries a ?v= content version; the face is the path before it.
+        self.assertIn(preloads[0].split("?", 1)[0], self._declared_faces())
 
     def test_the_licence_travels_with_the_faces(self) -> None:
         licence = self.site / "assets" / "fonts" / "LICENSE-CharisSIL.txt"
@@ -380,11 +381,9 @@ class OneOriginTests(unittest.TestCase):
 class HomeCarriesTheLandingTests(unittest.TestCase):
     """The public home page holds everything the application's landing has.
 
-    The owner wants one landing, not two, so the four panels of
-    mdcs/landing.py — the chooser, the comparison, the boundary, the
-    process, the trials, the shortcuts — live on the home page, in the
-    landing's own words. The trials work without JavaScript: native
-    controls whose state the stylesheet reads.
+    The home page carries the landing's doors, process, trials and
+    shortcuts in fewer words, by the owner's direction. The trials work
+    without JavaScript: native controls whose state the stylesheet reads.
     """
 
     @classmethod
@@ -401,16 +400,17 @@ class HomeCarriesTheLandingTests(unittest.TestCase):
         for anchor in ("choose", "process", "try"):
             self.assertIn(f'<section id="{anchor}">', self.home)
 
-    def test_the_comparison_is_the_landings_six_rows(self) -> None:
-        rows = re.findall(r'<th scope="row">([^<]+)</th>', self.home)
-        self.assertEqual(
-            rows,
-            ["Best for", "Primary goal", "Human review", "Main outputs", "Use this when", "What leaves this machine"],
-        )
-
-    def test_the_boundary_section_keeps_the_akan_letters(self) -> None:
+    def test_the_akan_sentence_stays_and_the_cut_sections_are_gone(self) -> None:
         self.assertIn("<strong>Ɔ/O, ɛ/e, and ŋ/n</strong>", self.home)
-        self.assertIn("What each product protects on its own", self.home)
+        self.assertIn("Both products protect source characters", self.home)
+        self.assertNotIn('id="glance"', self.home)
+        self.assertNotIn('id="boundary"', self.home)
+
+    def test_the_home_page_says_less(self) -> None:
+        text = re.sub(r"<(script|style)\b.*?</\1>", " ", self.home, flags=re.S | re.I)
+        body = re.search(r"<body\b.*?</body>", text, re.S | re.I).group(0)
+        words = html.unescape(re.sub(r"<[^>]+>", " ", body)).split()
+        self.assertLessEqual(len(words), 650, len(words))
 
     def test_every_door_opens_the_application_with_its_product(self) -> None:
         for label, href in (
@@ -468,7 +468,7 @@ class AppearanceSwitchTests(unittest.TestCase):
                 # Applied in the head, before the stylesheet, so no flash.
                 head = markup.split("</head>", 1)[0]
                 self.assertIn('localStorage.getItem("mdcs-theme")', head)
-                self.assertLess(head.index('getItem("mdcs-theme")'), head.index('href="/assets/site.css"'))
+                self.assertLess(head.index('getItem("mdcs-theme")'), head.index('href="/assets/site.css?v='))
                 self.assertIn('localStorage.setItem("mdcs-theme", next)', markup)
 
     def test_a_choice_wins_over_the_system_setting_both_ways(self) -> None:
@@ -483,6 +483,86 @@ class AppearanceSwitchTests(unittest.TestCase):
     def test_the_switch_shows_the_other_appearances_glyph(self) -> None:
         self.assertIn(".theme__sun { display: var(--theme-sun); }", self.css)
         self.assertIn(".theme__moon { display: var(--theme-moon); }", self.css)
+
+
+class VersionedAssetTests(unittest.TestCase):
+    """Assets are cached for a year, so their URLs change when their bytes do."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.site = ROOT / "site"
+        cls.pages = {p: p.read_text(encoding="utf-8") for p in cls.site.rglob("*.html")}
+        cls.caddy = (ROOT / "deploy" / "Caddyfile").read_text(encoding="utf-8")
+
+    def test_the_stylesheet_href_carries_its_content_version(self) -> None:
+        version = build_site.asset_version((self.site / "assets" / "site.css").read_bytes())
+        for path, markup in self.pages.items():
+            with self.subTest(page=path.name):
+                self.assertEqual(re.findall(r'href="(/assets/site\.css[^"]*)"', markup), [f"/assets/site.css?v={version}"])
+
+    def test_the_font_preload_carries_its_content_version(self) -> None:
+        font = "CharisSIL-Regular.woff2"
+        version = build_site.asset_version((self.site / "assets" / "fonts" / font).read_bytes())
+        for path, markup in self.pages.items():
+            if 'as="font"' not in markup:
+                continue
+            with self.subTest(page=path.name):
+                self.assertIn(f'href="/assets/fonts/{font}?v={version}"', markup)
+
+    def test_a_version_is_ten_lowercase_hex_characters(self) -> None:
+        self.assertRegex(build_site.asset_version(b"x"), r"\A[0-9a-f]{10}\Z")
+
+    def test_pages_are_revalidated_and_assets_are_immutable(self) -> None:
+        self.assertIn("@page {", self.caddy)
+        self.assertIn("not path /assets/*", self.caddy)
+        self.assertIn('header @page Cache-Control "no-cache"', self.caddy)
+        self.assertIn('header /assets/* Cache-Control "public, max-age=31536000, immutable"', self.caddy)
+
+
+class MotionTests(unittest.TestCase):
+    """Motion is an enhancement: the page is complete before any script runs."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        site = ROOT / "site"
+        cls.css = (site / "assets" / "site.css").read_text(encoding="utf-8")
+        cls.home = (site / "index.html").read_text(encoding="utf-8")
+        cls.pages = {p: p.read_text(encoding="utf-8") for p in site.rglob("*.html")}
+
+    def test_motion_tokens_live_on_root(self) -> None:
+        root = re.search(r"^:root \{(.*?)\n\}", self.css, re.S | re.M).group(1)
+        for token in ("--ease-out", "--ease-standard", "--dur-fast", "--dur", "--dur-slow"):
+            with self.subTest(token=token):
+                self.assertIn(token + ":", root)
+
+    def test_reveal_rules(self) -> None:
+        self.assertRegex(self.css, r"\.reveal \{[^}]*opacity: 0;[^}]*transform: translateY\(14px\)")
+        self.assertRegex(self.css, r"\.reveal\.is-visible \{[^}]*opacity: 1;[^}]*transform: none;")
+        self.assertIn("@keyframes rise", self.css)
+        self.assertIn("@keyframes unveil", self.css)
+        self.assertIn("transform-origin: left;", self.css)
+
+    def test_masthead_theme_and_ready_rules(self) -> None:
+        self.assertIn(".masthead.is-scrolled", self.css)
+        self.assertIn('.theme[aria-pressed="true"] svg', self.css)
+        self.assertIn("html.is-ready", self.css)
+
+    def test_reduced_motion_shows_everything(self) -> None:
+        query = "@media (prefers-reduced-motion: reduce)"
+        self.assertIn(query, self.css)
+        after = self.css[self.css.rindex(query):]
+        self.assertIn(".reveal { opacity: 1; transform: none; transition: none; }", after)
+
+    def test_no_page_ships_the_reveal_class_in_its_markup(self) -> None:
+        for path, markup in self.pages.items():
+            with self.subTest(page=path.name):
+                self.assertNotIn('class="reveal"', markup)
+
+    def test_the_end_of_body_script_drives_the_motion(self) -> None:
+        tail = self.home.rsplit("<script", 1)[1]
+        for needle in ("IntersectionObserver", '"is-visible"', '"is-scrolled"', '"is-ready"', "prefers-reduced-motion"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, tail)
 
 
 class AppShellTests(unittest.TestCase):
