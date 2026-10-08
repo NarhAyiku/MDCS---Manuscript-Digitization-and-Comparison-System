@@ -135,3 +135,6 @@ DONE. Nothing here is approved for work until the owner says so.
 
 ### T-023 — One landing: the application's landing content on the public home page (owner, 2026-10-08)
 - **Priority:** P1 · **Status:** DONE — live 12:26 GMT at `ed2ff55` (PR #18; BUILD_STATUS step 26); the in-app landing then retired and a light/dark switch added on the owner's word, live 12:57 GMT at `ef40ee5` (PR #19; step 27).
+
+### T-024 — Home page trimmed, site motion, versioned stylesheet address (owner, 2026-10-08)
+- **Priority:** P1 · **Status:** DONE — live 13:37 GMT at `975cdf9` (PR #20; BUILD_STATUS step 28; ADR-014). Research notes from the two agents are in the session scratchpad only (research-inspo.md, research-motion-craft.md); the usable conclusions are in ADR-014 and docs/WEBSITE.md "Motion".
