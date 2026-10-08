@@ -94,7 +94,7 @@ alter table mdcs_pages
 
 
 #: The name the book's own title page gives it, kept beside the name the
-#: owner typed when the book was created (EL-144). Nullable and additive,
+#: owner typed when the book was created (EL-145). Nullable and additive,
 #: created on first use like the correction columns, so a database that
 #: predates it needs no manual step. ``schema.sql`` carries the same
 #: statement for the manual path.

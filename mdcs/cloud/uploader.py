@@ -54,7 +54,7 @@ against all of them: stored ones are skipped and counted on screen, failed
 ones return to their own place, and a new slot is handed out only to an
 identity the panel has never seen. The same rule the "Add missing pages"
 panel applies across visits, from the manifests every visit now writes
-(EL-143), applied here within one.
+(EL-144), applied here within one.
 
 **A wait that ends, ends the upload.** The thirty-minute wait for a lost
 connection is shared by every file in flight, but the files still queued
@@ -67,7 +67,7 @@ queued is marked not sent without another attempt, the finishing marker is
 written with the honest counts — which the server reads as "not every place
 is filled" and keeps the book waiting — and the panel shows one end state
 with the way forward, which is to reload and press "Add missing pages",
-which skips what is stored (EL-143). A panel that has outlived its upload
+which skips what is stored (EL-144). A panel that has outlived its upload
 links reaches the same end state by a different sentence, because an expired link fails as a 403 that
 R2 sends without CORS headers, which the browser reports as status 0 — the
 exact shape of a dead connection (EL-080).
@@ -392,7 +392,7 @@ __THEME__
   const fill = !!payload.fill;
   const storedSizes = payload.stored || {};
   const fillExpected = Number(payload.expected || 0);
-  // "Add missing pages" (EL-143). Every visit now records what it was given
+  // "Add missing pages" (EL-144). Every visit now records what it was given
   // to send — name, size, last-modified time and slot of each file — in a
   // manifest beside its markers, and a fill payload carries all of them.
   // With them the panel no longer needs the identical set in the identical
@@ -502,7 +502,7 @@ __THEME__
   picker.addEventListener("change", () => start(picker.files));
   // Shown only in the give-up end state. This panel is an iframe, so it is
   // the page around it that has to reload — that is what mints fresh links
-  // and brings back the "Add missing pages" button (EL-143). The frame's sandbox may
+  // and brings back the "Add missing pages" button (EL-144). The frame's sandbox may
   // refuse to navigate the page, silently; the end state says what to do
   // then, so the button is a convenience and never the only way.
   reload.addEventListener("click", () => {
@@ -1178,7 +1178,7 @@ __THEME__
     // state, with the counts and the one thing that works: a reload mints
     // fresh links, and the page then offers "Add missing pages" for the
     // interrupted book, which skips every file already stored and takes
-    // the folder again in any shape (EL-143). The finishing marker was attempted above with
+    // the folder again in any shape (EL-144). The finishing marker was attempted above with
     // the honest counts; whether or not it landed, the server will not
     // bind a book whose numbered places are not all filled, so nothing is
     // lost by stopping here (EL-109). Choosing again in this panel is not
@@ -1236,7 +1236,7 @@ __THEME__
     // a panel that will never accept them. Reloading is what actually
     // works: the page mints a fresh pool, and because the finishing marker
     // records how many files were chosen, the page offers "Add missing
-    // pages" (EL-143), with every place already stored skipped rather than
+    // pages" (EL-144), with every place already stored skipped rather than
     // sent twice.
     const tail = overflow
       ? " This panel had room for " + slots.length + " files. Reload this " +

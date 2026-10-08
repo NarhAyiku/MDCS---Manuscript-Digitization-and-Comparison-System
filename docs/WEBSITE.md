@@ -29,7 +29,7 @@ Edit `site_src/`, never `site/`:
     site_src/pages.toml          every page's title, description, heading,
                                  share card, and its place in the navigation
     site_src/pages/*.html        the body of each page
-    site_src/static/             CSS, icons, photographs, share cards
+    site_src/static/             CSS, icons, photographs, share cards, fonts
 
 Then rebuild and run the tests:
 
@@ -49,6 +49,27 @@ Each check exists because a reader can see the defect it prevents:
 * an `<img>` with no `alt` (decorative images must say `alt=""`);
 * an internal link pointing at a page or asset that will not exist;
 * placeholder text — including the word *Streamlit*, which is what shipped.
+
+### The typeface
+
+The site is set in Charis SIL, shipped as three subsetted woff2 files in
+`site_src/static/assets/fonts/` (regular, italic, bold; about 100 KB each,
+SIL Open Font License). It is not a taste decision. The hero promises that
+source characters survive, and the first letters a visitor sees are Ɛ, Ɔ and
+ŋ; most of the serifs a designer would reach for cannot draw them, and a
+system font stack only draws them on a machine that happens to own one. So
+the face travels with the page. Body text is set in it too; the system sans
+is kept for chrome — navigation, buttons, the table head — so the two roles
+stay distinct.
+
+To regenerate the files, after a change of face or of the character ranges:
+
+    pip install fonttools brotli
+    python3 scripts/make_site_fonts.py
+
+The script refuses to write a face that cannot set the Akan letters
+(see ADR-011 in `DECISIONS.md`). `tests/test_site.py` checks that every face
+the stylesheet asks for is published and that the licence is beside them.
 
 ### Regenerating the icons and share cards
 

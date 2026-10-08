@@ -1,6 +1,6 @@
 """What a book calls itself, read off its own title page.
 
-The owner's request (2026-10-08, EL-144): "When naming the book, look at the
+The owner's request (2026-10-08, EL-145): "When naming the book, look at the
 name of the book inside the photographs and use that to name the book. When
 we are downloading it, we get the actual names of the book, so that we do
 not have to rename it and make mistakes."

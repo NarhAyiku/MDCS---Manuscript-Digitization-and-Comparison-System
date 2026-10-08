@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
+Last reviewed: **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -4224,7 +4224,40 @@ close-up-check failure.
     printed folio; original sheets never move, and an unnumbered added page
     stays last with a note.
 
-## EL-143 — A resume that needs the identical set is a restart in disguise
+## EL-143 — A typeface was promised to every visitor and delivered only to Macs (2026-10-08)
+
+- **Date:** 2026-10-08
+- **Status:** Resolved in code (branch `feature/site-typography`), not deployed
+- **Area:** Public site typography
+- **Observation:** `site.css` asked for Iowan Old Style, Palatino, Georgia,
+  Times in that order and shipped no font. Only macOS owns the first; a
+  Windows or Android visitor saw Georgia or Times, and the site's one
+  design decision was invisible to them. Worse, the hero promises "Source
+  characters preserved" while the letters on its own photograph — Ɛ, Ɔ,
+  ŋ — were left to whatever face the visitor's machine substituted.
+  Checking twenty open fonts with fontTools: every editorial serif a
+  designer reaches for (Source Serif 4, Literata, Fraunces, Newsreader,
+  Crimson Pro, Spectral, Lora, Vollkorn, Alegreya, PT Serif) and IBM Plex
+  Sans lack Ɛ/Ɔ outright. A first cut of the subsetting script then
+  dropped ɛ/ɔ itself: they live in Unicode's IPA Extensions block
+  (U+0250–02AF), not Latin Extended, and the range list left it out. The
+  script's own coverage check refused to write the file, which is the
+  only reason the gap was seen.
+- **Learning:** For this product a typeface is a correctness decision, not
+  a taste one: it must be chosen by checking the cmap for the exact
+  letters the manuscripts use, and the check must run on the file that
+  ships (the subset), not on the source font. Headless Chrome will not
+  open a window narrower than 500 px, so a 390 px "screenshot" is the
+  500 px layout clipped; phone widths must be rendered inside an iframe
+  of the true width or the result is an artefact, not a bug.
+- **Prevention / next check:** `scripts/make_site_fonts.py` refuses any
+  face missing Ɛ ɛ Ɔ ɔ Ŋ ŋ or the combining acute, grave and tilde;
+  `tests/test_site.py::TypefaceTests` guards that every declared face is
+  published beside its licence and that the body is set in it. The
+  Streamlit app's `BRAND_SERIF` (mdcs/styles.py) still has the original
+  stack and should follow (TASKS T-021 follow-up).
+
+## EL-144 — A resume that needs the identical set is a restart in disguise
 
 - **Date:** 2026-10-08
 - **Status:** Resolved in code (branch `feature/resume-and-title`); real browser and bucket unverified
@@ -4249,7 +4282,7 @@ close-up-check failure.
   browsers, a real R2 bucket, a manifest over 1,000 entries; a lost
   manifest write would make that visit's files look new on a later resume.
 
-## EL-144 — Two books under one name, because the title page was read as one heading
+## EL-145 — Two books under one name, because the title page was read as one heading
 
 - **Date:** 2026-10-08
 - **Status:** Resolved in code (branch `feature/resume-and-title`)

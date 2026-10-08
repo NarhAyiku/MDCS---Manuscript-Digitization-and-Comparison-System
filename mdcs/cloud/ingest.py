@@ -64,7 +64,7 @@ DEFAULT_UPLOAD_SLOTS = 1200
 
 #: How many slots past the last one used an "Add missing pages" panel is
 #: given for photographs that were never part of the original selection
-#: (EL-143). The forgiving panel puts each such file after every existing
+#: (EL-144). The forgiving panel puts each such file after every existing
 #: slot, so the pool has to reach past them.
 FILL_HEADROOM_SLOTS = 300
 
@@ -174,7 +174,7 @@ class UploadSession:
     done_ticket: objects.PresignedUpload | None = None
     #: Where this visit records what it was given to send — each chosen
     #: file's name, size, last-modified time and the slot it was placed in
-    #: (EL-143). One per visit, rewritten by the panel as a superset each
+    #: (EL-144). One per visit, rewritten by the panel as a superset each
     #: time it is used, so a later visit never overwrites an earlier one's.
     manifest_ticket: objects.PresignedUpload | None = None
     #: The slot this visit's first file goes to. Non-zero when the book
@@ -413,14 +413,14 @@ def _marker_counts(key: str) -> dict[str, int | None]:
 #: and are skipped by it, which is what lets them be added without touching
 #: the rule that decides whether a browser is still sending.
 #:
-#: ``manifest`` is the panel's record of one visit's selection (EL-143).
+#: ``manifest`` is the panel's record of one visit's selection (EL-144).
 #: Slots are stored as ``NNNN-upload`` keys, so before it existed the server
 #: knew a file only by its place and its size, never by its name — which is
 #: why finishing an interrupted upload had to ask for the identical full set
 #: again, first file to last, and refused anything else.
 #:
 #: ``waive`` is a person's decision to carry on without the files still
-#: missing (EL-143): the numbered places it names stop counting against the
+#: missing (EL-144): the numbered places it names stop counting against the
 #: book. Written by the server, never by the browser.
 MANIFEST_MARKER = "manifest"
 WAIVER_MARKER = "waive"
@@ -434,7 +434,7 @@ class UploadPromise:
     ``{"name", "size", "lastModified", "slot", "added"}``; ``waived`` is the
     numbered places a person chose to carry on without. Both are empty for
     a book uploaded before manifests existed, and everything that reads
-    them then behaves exactly as it did before (EL-143).
+    them then behaves exactly as it did before (EL-144).
     """
 
     manifest: tuple[dict[str, Any], ...] = ()
@@ -519,7 +519,7 @@ def carry_on_without_missing(book_id: str, upload_batch: str) -> int:
     """Let a book go on without the files its selection still lacks.
 
     The person's explicit choice, from the "Carry on without the N missing
-    pages" button (EL-143). Without it, a selection whose numbered places
+    pages" button (EL-144). Without it, a selection whose numbered places
     are not all filled is held back for ever — on purpose, because a book
     bound short and presented as finished is the failure EL-109 and EL-127
     exist to prevent. This records the places missing *now* as waived, in a
@@ -686,7 +686,7 @@ def open_upload_destinations(
     of them. It costs one listing, which is why it is not the default for
     the ordinary case of a browser that reloaded before sending anything.
 
-    **"Add missing pages" (EL-143).** When the book's uploads left
+    **"Add missing pages" (EL-144).** When the book's uploads left
     manifests, the fill payload also carries them (``manifest``) and the
     first slot after every one already used (``next_slot``), and the panel
     is forgiving instead of exacting: it takes *any* selection — the whole
@@ -790,7 +790,7 @@ def _added_source_keys(
     from mdcs.cloud.store_adapter import added_source_keys
 
     keys = added_source_keys(book)
-    # A file the panel itself recorded as added (EL-143) — an extra
+    # A file the panel itself recorded as added (EL-144) — an extra
     # photograph chosen alongside the folder in "Add missing pages", or a
     # file sent through "Add more pages to this book" — is added whether or
     # not the book had been planned yet: it was given a slot after every
@@ -1256,7 +1256,7 @@ def upload_selection_complete(
     only witness.
 
     ``promise`` adds what the manifests name and takes away what a person
-    chose to carry on without (EL-143). Without one, the rule is unchanged.
+    chose to carry on without (EL-144). Without one, the rule is unchanged.
     """
     promise = promise or UploadPromise()
     if expected is None and not promise.manifest:
@@ -1272,7 +1272,7 @@ def upload_selection_complete(
 def _missing_slots(
     filled: set[int], expected: int | None, promise: UploadPromise
 ) -> tuple[int, ...]:
-    """The promised places not yet filled, less the ones waived (EL-143).
+    """The promised places not yet filled, less the ones waived (EL-144).
 
     Promised is every slot below ``expected`` — the rule since EL-109 — and
     every slot a manifest names, which is the same set for any upload the
@@ -1306,7 +1306,7 @@ class UploadGaps:
     missing: tuple[int, ...] = ()
     live: bool = False
     #: Places a person chose to carry on without and that are still empty
-    #: (EL-143). Not in ``missing``: the book no longer waits for them, but
+    #: (EL-144). Not in ``missing``: the book no longer waits for them, but
     #: they can still be sent through "Add missing pages".
     waived: tuple[int, ...] = ()
     #: Whether the uploads left manifests, so "Add missing pages" can take
@@ -1429,7 +1429,7 @@ def advance_book(book_id: str) -> str:
         # no partial edition is presented as finished (EL-109).
         # A person's "Carry on without the missing pages" is honoured here
         # and nowhere looser: only the places it named stop counting
-        # (EL-143).
+        # (EL-144).
         selection_complete = upload_selection_complete(
             found, activity.expected, promise=upload_promise(book_id)
         )

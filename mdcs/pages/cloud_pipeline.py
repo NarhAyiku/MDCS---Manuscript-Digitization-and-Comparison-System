@@ -42,7 +42,7 @@ _OPEN_BOOK = "cloud_open_book_id"
 _UPLOAD_PAYLOAD = "cloud_upload_payload"
 #: Set while a person is finishing an upload that stopped part-way, from
 #: "Add missing pages": the folder chosen again in any shape, the stored
-#: files skipped, the missing ones sent to their own places (EL-143).
+#: files skipped, the missing ones sent to their own places (EL-144).
 _FILLING = "cloud_filling_{}"
 #: Set while this browser is adding files to a book that already has pages.
 #: Formatted with the book id, because two books open in two tabs must not
@@ -114,7 +114,7 @@ def _ensure_correction_columns() -> None:
         return
     try:
         db.ensure_correction_columns()
-        # And the column a book's own title is kept in (EL-144), by the same
+        # And the column a book's own title is kept in (EL-145), by the same
         # route: one idempotent statement, run once per process.
         db.ensure_title_columns()
     except Exception as exc:
@@ -318,7 +318,7 @@ def _interrupted_upload(
     but it still carries the number of files the person selected. That
     durable target is what prevents a partial book from being called finished
     after a long browser pause (EL-109). Places the person chose to carry on
-    without are not counted (EL-143).
+    without are not counted (EL-144).
     """
     gaps = _upload_gaps(book)
     if gaps is None or gaps.expected is None or not gaps.missing:
@@ -333,7 +333,7 @@ def _missing_label(count: int) -> str:
 
 
 def _render_add_missing_button(book: dict, *, help_text: str) -> None:
-    """The one way back into an interrupted upload (EL-143).
+    """The one way back into an interrupted upload (EL-144).
 
     The owner's words: click "Add missing pages", choose what you have, and
     the system skips what is there and sends what is not — so whoever is
@@ -351,7 +351,7 @@ def _render_add_missing_button(book: dict, *, help_text: str) -> None:
 
 
 def _render_carry_on(book: dict, gaps: ingest.UploadGaps | None) -> None:
-    """Let the book go on without the files that are still missing (EL-143).
+    """Let the book go on without the files that are still missing (EL-144).
 
     Offered only when some promised files are still not in storage and no
     browser is sending. It is the person's explicit choice, recorded in the
@@ -449,7 +449,7 @@ def _render_upload_step(
         st.markdown("### Add missing pages")
         if payload.get("manifest"):
             # Every visit recorded its files by name and size, so any
-            # selection can be matched file by file (EL-143).
+            # selection can be matched file by file (EL-144).
             uploader.render_uploader(
                 payload,
                 headline="Choose the folder again — all of it or only part",
@@ -668,7 +668,7 @@ def _render_incomplete_finished_book(
 
     Returns the gaps when the book is blocked. A book whose missing places
     were all waived by "Carry on without the missing pages" is not blocked,
-    but is still told it can add them (EL-143).
+    but is still told it can add them (EL-144).
     """
     gaps = _upload_gaps(book)
     filling = bool(st.session_state.get(_FILLING.format(book["id"])))
@@ -850,12 +850,12 @@ def _render_review(
     return bool(signed_off)
 
 
-#: The button that renames a book to what its title page says (EL-144).
+#: The button that renames a book to what its title page says (EL-145).
 USE_DETECTED_NAME = "Use this name"
 
 
 def _render_book_name(book: dict) -> None:
-    """Let a finished book be called what its title page calls it (EL-144).
+    """Let a finished book be called what its title page calls it (EL-145).
 
     The owner asked that the files download under the book's real name,
     read from the photographs, so nobody renames them by hand and gets a
@@ -1158,7 +1158,7 @@ def render(store=None) -> None:
     if filling and status not in {"failed", "complete", "awaiting_upload"}:
         # The missing files arrived and the book is being planned or read
         # again; the fill panel has done its work. A book still waiting for
-        # its upload keeps the panel "Add missing pages" opened (EL-143).
+        # its upload keeps the panel "Add missing pages" opened (EL-144).
         st.session_state.pop(_FILLING.format(book["id"]), None)
         filling = False
 

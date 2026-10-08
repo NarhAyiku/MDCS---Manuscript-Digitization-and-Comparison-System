@@ -1745,7 +1745,7 @@ class TheSevenHundredPageBookTests(IngestTestCase):
 
 
 class AddMissingPagesTests(IngestTestCase):
-    """EL-143: the owner's "Add missing pages" after the internet cuts out.
+    """EL-144: the owner's "Add missing pages" after the internet cuts out.
 
     Every visit records what it chose in a manifest; the server reads them
     all, says what is still missing, and lets a person carry on without it.

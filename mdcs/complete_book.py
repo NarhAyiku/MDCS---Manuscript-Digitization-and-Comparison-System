@@ -498,7 +498,7 @@ class BookDraft:
     toc_before_page_id: str | None = None
     #: What the book's own title page says it is — title, edition, volume
     #: and part, editors, publisher — read by ``mdcs.book_identity`` from
-    #: the reader's blocks (EL-144). ``title`` above stays the title as
+    #: the reader's blocks (EL-145). ``title`` above stays the title as
     #: printed (or as typed), because running heads and the cover text are
     #: matched against the page; ``display_title`` and ``full_name`` below
     #: are what a person sees inside the files and on the file itself.
@@ -529,7 +529,7 @@ class BookDraft:
         The display title followed by the edition, the volume and the part
         the title page printed. This is what the download is called, so
         Part I and Part II of one edition land in a folder under two names
-        (EL-144). Falls back to ``title`` when the pages gave nothing.
+        (EL-145). Falls back to ``title`` when the pages gave nothing.
         """
         identity = self.identity
         if self.title_typed or identity is None or not identity.found:
@@ -3002,7 +3002,7 @@ def build_book_draft(
 
     detected_title, detected_author = _detect_book_title(entries)
     # The title page read as a whole — edition, volume, part, editors,
-    # publisher — rather than the one longest heading (EL-144). Its people
+    # publisher — rather than the one longest heading (EL-145). Its people
     # are the author of record when nobody typed one: the older guess took
     # the first short non-heading line, which on a real title page was
     # "Second Edition".

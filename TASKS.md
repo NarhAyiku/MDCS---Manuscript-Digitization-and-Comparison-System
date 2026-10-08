@@ -126,3 +126,6 @@ DONE. Nothing here is approved for work until the owner says so.
 
 ### T-020 — Remaining publisher-grade items from the layout proposal
 - **Priority:** P2 · **Status:** BACKLOG — running-head vs title reclassification; heading classes; furniture mirroring (verso/recto, outer-edge folio); footnote rule from the photo; named Word styles; visual regression harness (line counts, box IoU, fill ratio, 20-page human-approved proof set). See scratchpad proposal `publisher_layout_proposal.md` — to be copied into docs/FACSIMILE_RESEARCH.md.
+
+### T-021 — Public site look and feel: typeface, scale, positioning (owner, 2026-10-08)
+- **Priority:** P1 · **Status:** IN PROGRESS on `feature/site-typography` — owner direction: keep the Ghanaian letters rendering for everyone, not only on a Mac; keep every word on the site as it is; colours stay. Charis SIL self-hosted (ADR-011); fluid type scale; serif body at a 66-character measure; hero text aligned to the top of the photograph; eyebrows, cards, pills and discs replaced by rules and hanging numerals. Nothing deployed; owner merges.

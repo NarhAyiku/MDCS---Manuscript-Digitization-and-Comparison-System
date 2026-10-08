@@ -533,7 +533,7 @@ globalThis.XMLHttpRequest = function () {
 
 def a_manifested_payload(slots: int = 8) -> dict:
     """A payload as "Add missing pages" builds one for a book whose upload
-    left a manifest (EL-143): four files promised, places 0 and 2 stored."""
+    left a manifest (EL-144): four files promised, places 0 and 2 stored."""
     payload = a_controlled_payload(slots)
     payload["control"]["manifest"] = {
         "key": "books/book-1/control/visit1.manifest",
@@ -555,7 +555,7 @@ def a_manifested_payload(slots: int = 8) -> dict:
 
 @unittest.skipIf(shutil.which("node") is None, "node is not installed")
 class AddMissingPagesPanelTests(unittest.TestCase):
-    """EL-143: any selection is matched file by file, by name and size."""
+    """EL-144: any selection is matched file by file, by name and size."""
 
     def _run(self, files: list[dict], payload: dict) -> dict:
         script = _panel_script(uploader.panel_html(payload))

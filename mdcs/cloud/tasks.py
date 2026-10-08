@@ -551,7 +551,7 @@ def finish_book(book_id: str) -> str:
     )
     db.set_book_status(book_id, status, error=error)
     if status == "complete":
-        # The finished book names itself from its title page (EL-144): a
+        # The finished book names itself from its title page (EL-145): a
         # blank title is replaced, a typed one gets the detected name kept
         # beside it for the page to offer. Naming is a courtesy on top of a
         # book that is already complete, so no failure here — a database

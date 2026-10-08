@@ -445,6 +445,8 @@ def render_page(page: Page, pages: list[Page], site: dict) -> str:
     <meta name="theme-color" content="#464836" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#171915" media="(prefers-color-scheme: dark)" />
 
+    <link rel="preload" href="/assets/fonts/CharisSIL-Regular.woff2"
+          as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/assets/site.css" />
     <script type="application/ld+json">
 {json_ld}

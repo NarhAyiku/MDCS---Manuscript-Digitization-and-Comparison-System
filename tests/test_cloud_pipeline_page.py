@@ -742,7 +742,7 @@ class CheckingTheUploadTests(InterruptedUploadTests):
 
 
 class AddMissingPagesPageTests(InterruptedUploadTests):
-    """EL-143: the owner's "Add missing pages" after the internet cuts out."""
+    """EL-144: the owner's "Add missing pages" after the internet cuts out."""
 
     def _awaiting(self, stored=(0, 1), expected: int = 4, manifest: bool = True) -> str:
         session = ingest.open_upload(title="Cut off")

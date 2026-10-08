@@ -333,7 +333,7 @@ class CloudBookStore(ProjectStore):
         # cut at 80 here turned a book's full name — title, edition, volume
         # and part run to 104 characters on the real Sourcebook — into
         # "... Second Edit", which then no longer matched the detected name
-        # it had been adopted from and lost the part (EL-144).
+        # it had been adopted from and lost the part (EL-145).
         clean_title = safe_display_name(title or db.UNTITLED_CLOUD_BOOK)
         #: What the owner called this book when they created it. It is the
         #: *last* word on the title, not the first: a title printed on the
@@ -500,7 +500,7 @@ def export_title(store: CloudBookStore, draft: Any) -> str:
     title page — when the owner left the title blank or already adopted
     that name; otherwise the name the owner typed, kept exactly. Inside the
     files the printed title governs either way (see :func:`book_draft`);
-    this decides only what the file is called in a folder (EL-144).
+    this decides only what the file is called in a folder (EL-145).
     """
     identity = getattr(draft, "identity", None)
     detected = draft.full_name if identity is not None and identity.found else ""
@@ -542,7 +542,7 @@ def detect_book_identity(book_id: str, *, sheets: int = IDENTITY_SHEETS) -> Any:
 
 
 def name_book_from_pages(book_id: str) -> tuple[str, str]:
-    """Let a finished book name itself from its title page (EL-144).
+    """Let a finished book name itself from its title page (EL-145).
 
     Returns ``(title now, detected full name)``. The detected name is
     recorded beside the book whatever happens, empty when the pages gave

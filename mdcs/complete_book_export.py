@@ -258,7 +258,7 @@ def _cover_image(path: Path, cover: str) -> io.BytesIO | None:
 #: the same name everywhere. Control characters go with them. Everything
 #: else — spaces, "&", the printed apostrophe, an em dash, a comma, a
 #: bracket — is kept, because the point of the name is that it reads like
-#: the book's own title page (EL-144).
+#: the book's own title page (EL-145).
 _UNSAFE_IN_FILENAME = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
 
 #: Where a very long name is cut. Windows paths are limited to 260
@@ -276,7 +276,7 @@ def book_filename(title: str, extension: str) -> str:
     into ``gyandoh-griffiths-sourcebook-of-the-constitutional-law-of-gh``
     and made Part I and Part II the same file. The owner asked for the
     actual names of the books so that nobody has to rename the files and
-    make mistakes (EL-144). So: capitals, spaces and punctuation stay;
+    make mistakes (EL-145). So: capitals, spaces and punctuation stay;
     only the characters no file system or browser will take are dropped;
     runs of space are collapsed; and a name longer than ``FILENAME_MAX``
     is cut at a word so it does not end mid-word.
@@ -692,7 +692,7 @@ def complete_book_docx_bytes(
     # The file's own properties — what Word's File > Info and a library
     # catalogue show — carry the book's name as its title page gives it:
     # the title in title case, the editors as the creator, and the full
-    # name with edition, volume and part as the subject (EL-144).
+    # name with edition, volume and part as the subject (EL-145).
     document.core_properties.title = draft.display_title
     if draft.author:
         document.core_properties.author = draft.author
