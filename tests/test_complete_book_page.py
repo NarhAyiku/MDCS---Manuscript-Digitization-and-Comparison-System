@@ -190,39 +190,27 @@ class EbookReadingStartTests(unittest.TestCase):
 
 
 class ReadingLocationDefaultTests(unittest.TestCase):
-    """A deployment that can read in the cloud opens on the cloud.
+    """A deployment that can read in the cloud reads in the cloud, only.
 
-    The studio and the cloud produce the same e-book, so the choice is only
-    ever about where the work happens — and a person who has not touched the
-    radio cannot tell from the page which one they are on. That makes the
-    default the whole of the decision for most books.
+    The studio and the cloud produce the same e-book, so the choice was only
+    ever about where the work happens; the owner removed it (2026-10-08) so
+    nobody could pick the slow route by accident, and so that "this server"
+    could not be mistaken for the visitor's own computer.
     """
 
-    def test_the_cloud_is_the_opening_choice_when_it_is_configured(self) -> None:
+    def test_the_cloud_is_the_only_route_when_it_is_configured(self) -> None:
+        """No radio: the owner removed the choice (2026-10-08)."""
+
         from mdcs import shell_ebook
 
-        recorded: dict = {}
-
-        def radio(label, options, **kwargs):
-            recorded["label"] = label
-            recorded["options"] = tuple(options)
-            recorded["index"] = kwargs.get("index")
-            return tuple(options)[kwargs.get("index", 0)]
+        def radio(*args, **kwargs):  # pragma: no cover - must never run
+            raise AssertionError("a configured deployment drew the old radio")
 
         fake_st = SimpleNamespace(sidebar=SimpleNamespace(radio=radio))
         with patch.object(shell_ebook, "st", fake_st), patch(
             "mdcs.cloud.cloud_pipeline_configured", return_value=True
         ):
             self.assertEqual(shell_ebook._select_view(), shell_ebook._VIEW_CLOUD)
-
-        self.assertEqual(
-            recorded["options"],
-            (shell_ebook._VIEW_STUDIO, shell_ebook._VIEW_CLOUD),
-        )
-        self.assertEqual(
-            recorded["index"],
-            recorded["options"].index(shell_ebook._VIEW_CLOUD),
-        )
 
     def test_without_the_cloud_there_is_no_choice_to_make(self) -> None:
         from mdcs import shell_ebook

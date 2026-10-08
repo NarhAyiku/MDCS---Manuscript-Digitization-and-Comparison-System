@@ -1116,32 +1116,18 @@ class StudioIsUnchangedTests(unittest.TestCase):
             "an unconfigured deployment must see no new control",
         )
 
-    def test_with_a_bucket_the_studio_offers_the_other_way(self) -> None:
+    def test_with_a_bucket_the_cloud_is_the_only_way(self) -> None:
+        """The radio that offered "On this server" is gone (owner, 2026-10-08):
+        a deployment with a bucket, a database and workers reads in the
+        cloud, and nothing in the sidebar offers the slow route."""
+
         app = self._app(CLOUD_ENVIRONMENT)
         self.assertEqual(list(app.exception), [])
-        self.assertIn(
+        self.assertNotIn(
             "Where should this book be read?",
             [radio.label for radio in app.radio],
         )
-        # And opens on it. A deployment has a bucket, a database and workers
-        # because someone configured them; the studio's one-container reading
-        # is what they were bought to replace. Nothing on the page announces
-        # which view is showing, so a studio default meant a long book could
-        # be well into the slow path before the radio was noticed.
         self.assertEqual(app.title[0].value, "Cloud reading")
-
-    def test_the_studio_is_still_one_click_away(self) -> None:
-        # Both runs stay inside the environment: a second run outside it is a
-        # differently configured deployment, not the same person clicking.
-        with self._environment(CLOUD_ENVIRONMENT):
-            app = AppTest.from_file(APP_SCRIPT, default_timeout=60)
-            app.query_params["app"] = "ebook"
-            app.run()
-            self.assertEqual(app.title[0].value, "Cloud reading")
-
-            app.radio[0].set_value("studio").run()
-            self.assertEqual(list(app.exception), [])
-            self.assertEqual(app.title[0].value, "E-Book Studio")
 
 
 if __name__ == "__main__":  # pragma: no cover

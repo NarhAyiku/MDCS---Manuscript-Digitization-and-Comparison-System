@@ -45,55 +45,28 @@ def _brand() -> None:
 
 #: The two ways this product can take a book in. They are not two
 #: products: the same e-books come out of either. One does the work on this
-#: server, the other sends the files straight to storage and reads the pages
-#: on separate workers.
+#: server, a few pages at a time with the tab open; the other sends the
+#: files straight to storage and reads the pages many at once on separate
+#: workers, and carries on when the tab is closed.
 _VIEW_STUDIO = "studio"
 _VIEW_CLOUD = "cloud"
-_VIEW_LABELS = {
-    _VIEW_STUDIO: "On this server",
-    _VIEW_CLOUD: "In the cloud",
-}
-
-
-#: The order the two choices are offered in. The cloud comes second so the
-#: familiar studio stays where people who know it expect to find it, but it
-#: is what a configured deployment starts on — see ``_select_view``.
-_VIEW_ORDER = (_VIEW_STUDIO, _VIEW_CLOUD)
 
 
 def _select_view() -> str:
-    """Ask which way of working the person wants, when there is a choice.
+    """Which way of working this deployment reads books. Never a question.
 
-    Where the cloud pipeline is not configured there is no choice and no
-    control: the studio is drawn exactly as it always was, and a deployment
-    that never sets a bucket sees nothing new anywhere.
-
-    Where it *is* configured, the cloud is the opening position. A deployment
-    only has a bucket, a database and workers because someone went to the
-    trouble of giving it them, and the studio's one-container reading is the
-    thing they were bought to replace. Defaulting to the studio meant a long
-    book could be halfway through the slow path before anyone noticed the
-    radio, and nothing about that view announces which one it is. Streamlit
-    honours ``ebook_view`` in session state ahead of ``index``, so this
-    chooses the starting point only and never overrides a person's own pick.
+    A deployment with a bucket, a database and workers has them because the
+    one-container reading was too slow for a book; the cloud is its only
+    route. The radio that used to offer both was removed on the owner's
+    word (2026-10-08): it had asked "Where should this book be read?" with
+    the answers "On this server" and "In the cloud", and on the hosted site
+    "this server" read as the visitor's own computer, which it never was.
+    A deployment without a bucket still has only the studio, drawn exactly
+    as it always was.
     """
     from mdcs.cloud import cloud_pipeline_configured
 
-    if not cloud_pipeline_configured():
-        return _VIEW_STUDIO
-    return st.sidebar.radio(
-        "Where should this book be read?",
-        _VIEW_ORDER,
-        index=_VIEW_ORDER.index(_VIEW_CLOUD),
-        format_func=lambda key: _VIEW_LABELS[key],
-        key="ebook_view",
-        help=(
-            "In the cloud the files go straight to storage and the pages are "
-            "read many at once, and you can close the tab while it happens. "
-            "On this server they are uploaded through the app instead and "
-            "read a few at a time."
-        ),
-    )
+    return _VIEW_CLOUD if cloud_pipeline_configured() else _VIEW_STUDIO
 
 
 def _render_studio_sidebar(store: ProjectStore) -> list[dict]:
@@ -239,8 +212,6 @@ def render(store: ProjectStore) -> None:
     st.sidebar.divider()
 
     view = _select_view()
-    if view == _VIEW_CLOUD:
-        st.sidebar.divider()
 
     # The studio's book list belongs to the studio's own storage. The cloud
     # view lists its own books on its own page, and showing both at once
