@@ -101,6 +101,28 @@ approval. Open questions are at the end.
   about 250 KB of fonts, cached afterwards. The Streamlit app's
   `BRAND_SERIF` is unchanged and can follow in a small later change.
 
+## ADR-012 — The public site and the application share one address, served by one container (owner, 2026-10-08)
+- **Decision:** `mdcs.onrender.com/` is the public site and `/app/` is the
+  application. One container runs Caddy on the platform port, serving the
+  committed static pages and proxying `/app/` to Streamlit on loopback
+  under `--server.baseUrlPath=app`. The separate `mdcs-site` service is
+  retired.
+- **Reason:** the owner's direction — one product, one address; the hero
+  buttons must lead straight to sign-in with the product chosen. Render
+  cannot route one hostname to two services.
+- **Alternatives considered:** renaming the services so the site takes the
+  bare hostname (still two hostnames; breaks the session cookie, the R2
+  CORS origin and Supabase's redirect settings); dropping the static site
+  for Streamlit's own landing (loses crawlable pages and puts 2 MB of
+  JavaScript before the first word); enumerating Streamlit's routes in the
+  proxy instead of a base path (fragile across Streamlit upgrades).
+- **Consequence:** the application moves from `/` to `/app/`. Old links to
+  `/?app=…` and sign-in returns to the root are redirected into `/app/`.
+  `MDCS_PUBLIC_URL` and Supabase's Site URL should name `/app/`. Local
+  development is unchanged (`streamlit run app.py` at `/`). The image
+  carries a second process; `deploy/start.sh` ends the container when
+  either exits so the platform restarts the pair.
+
 ---
 
 ## Open — need owner decision

@@ -14,7 +14,7 @@ services:
     # starter only if books are always added as a single PDF.
     plan: standard
     region: frankfurt
-    healthCheckPath: /_stcore/health
+    healthCheckPath: /app/_stcore/health
 
     # A mounted disk keeps page images, transcriptions, and exports across
     # deploys and restarts. It also pins the service to a single instance,
@@ -79,11 +79,12 @@ services:
       # Providers in Supabase first, or the button leads to an error page.
       # The public URL is where Google and reset emails send the browser
       # back to; a Google sign-in cannot complete without it, because the
-      # verifier waits under an id carried in that address.
+      # verifier waits under an id carried in that address. The application
+      # lives under /app/ (see the note on the public site below).
       - key: MDCS_OAUTH_PROVIDERS
         value: google
       - key: MDCS_PUBLIC_URL
-        value: https://mdcs.onrender.com
+        value: https://mdcs.onrender.com/app/
 
       # --- Cloud pipeline (optional) ---------------------------------------
       # Set the bucket and the database together to move uploads and page
@@ -152,39 +153,10 @@ services:
   # ---------------------------------------------------------------------
   # The public site.
   #
-  # A second, free, static service rather than pages served by the
-  # application. Two reasons, both of which a visitor can feel:
-  #
-  #  * The application's HTML shell is filled in by JavaScript after the
-  #    page loads, so a crawler, a chat link preview, or a slow connection
-  #    sees an empty document. Static HTML has its title, description and
-  #    social card in the source.
-  #  * Reaching the workspace costs roughly 2.1 MB of JavaScript before
-  #    anything is drawn. Somebody deciding whether MDCS is for them
-  #    should not have to download an application to read a paragraph;
-  #    these pages ship no JavaScript at all.
-  #
-  # The output in site/ is committed, and tests/test_site.py fails if it
-  # drifts from site_src/, so no build step runs here. To rebuild after
-  # editing site_src/: python3 scripts/build_site.py
-  - type: web
-    name: mdcs-site
-    runtime: static
-    staticPublishPath: ./site
-    # Render serves 404.html for an address that matches no file. Verify
-    # this after the first deploy: a soft 200 on a wrong URL is exactly
-    # the behaviour this service exists to replace.
-    routes:
-      - type: rewrite
-        source: /index.html
-        destination: /
-    headers:
-      - path: /*
-        name: X-Content-Type-Options
-        value: nosniff
-      - path: /*
-        name: Referrer-Policy
-        value: strict-origin-when-cross-origin
-      - path: /assets/*
-        name: Cache-Control
-        value: public, max-age=31536000, immutable
+  # Served by the service above, from the same container, at the same
+  # address: Caddy answers on the port, serves the committed static pages
+  # in site/ at /, and forwards /app/ to Streamlit (deploy/Caddyfile). It
+  # was a second, static service until 2026-10-08; one hostname for one
+  # product is why it is not any more. The pages are still static HTML
+  # with no JavaScript, still crawlable, still built by
+  # scripts/build_site.py and committed, so nothing here builds them.

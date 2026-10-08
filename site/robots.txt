@@ -4,5 +4,6 @@
 User-agent: *
 Allow: /
 Disallow: /404.html
+Disallow: /app/
 
 Sitemap: https://mdcs.onrender.com/sitemap.xml
