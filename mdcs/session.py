@@ -167,16 +167,3 @@ def clear_batch_session(product: str) -> None:
         st.session_state.pop(key, None)
 
 
-def leave_for_home() -> None:
-    """Return to the product chooser, forgetting both products' state.
-
-    The chooser is the only crossing point between the two products: there
-    is no control anywhere that takes a person from one straight into the
-    other. Leaving is therefore always an exit, never a switch.
-    """
-    clear_all_product_state()
-    clear_batch_session(PRODUCT_MANUSCRIPT)
-    clear_batch_session(PRODUCT_EBOOK)
-    clear_product_from_url()
-    st.session_state["workspace_entered"] = False
-    st.session_state.pop("app_mode", None)

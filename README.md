@@ -124,7 +124,6 @@ supplies them.
 | `MDCS_OAUTH_PROVIDERS` | Social providers to offer at sign-in, in order (`google`, or `google,apple`). Empty by default: a provider named here but not enabled in the Supabase dashboard sends people to an error page. |
 | `MDCS_PUBLIC_URL` | The address browsers reach this deployment on. Used as the return address for provider sign-in and password-reset links. Unset falls back to the Supabase project's Site URL, which is right for a single deployment and wrong once there are two. |
 | `MDCS_PROJECT_DIR` | Where page images, transcriptions, and exports live. Defaults to `manuscript_project`. |
-| `MDCS_SKIP_LANDING` | `1` opens straight into the workspace. |
 | `MDCS_LOAD_DOTENV` | `0` stops the app reading a local `.env`; set this on a hosted deployment. |
 | `MDCS_OBJECT_STORE_BUCKET`, `MDCS_OBJECT_STORE_ENDPOINT`, `MDCS_OBJECT_STORE_REGION`, `MDCS_OBJECT_STORE_ACCESS_KEY_ID`, `MDCS_OBJECT_STORE_SECRET_ACCESS_KEY` | The S3-compatible bucket the cloud pipeline uploads to. Set the endpoint for Cloudflare R2 or MinIO; leave it unset and set the region for Amazon S3. The bucket needs a CORS rule allowing `PUT` from the app's origin. |
 | `MDCS_DATABASE_URL` | Postgres for the cloud pipeline's book and page records. Run `mdcs/cloud/schema.sql` against it once. Together with a bucket, this is what turns the pipeline on. |
@@ -362,7 +361,6 @@ mdcs/                   Application package
   reading.py            Shared page-reading pipeline
   book_reading.py       AI page reading for the E-Book Studio
   background_reading.py Detached batch runs that survive reruns
-  landing.py            Landing pages and brand entry
   auth.py               Supabase sign-in gate for the workspace
   cloud/                Optional offloaded pipeline (bucket, database, Modal)
     objects.py          Pre-signed uploads and streamed downloads

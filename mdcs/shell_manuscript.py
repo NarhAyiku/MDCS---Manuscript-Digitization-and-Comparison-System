@@ -18,7 +18,8 @@ from mdcs import batch_admin
 from mdcs.auth import render_account_controls
 from mdcs.core import PRODUCT_MANUSCRIPT, ProjectDataError, ProjectStore
 from mdcs.pages import compare_review, export_page, import_review, overview
-from mdcs.session import clear_batch_session, leave_for_home
+from mdcs.home_link import home_link
+from mdcs.session import clear_batch_session
 
 NAVIGATION = (
     "Overview",
@@ -54,17 +55,13 @@ def render(store: ProjectStore) -> None:
     """Draw the whole manuscript product for this run."""
     _brand()
 
-    if st.sidebar.button(
-        "← MDCS home",
-        key="manuscript_leave_for_home",
-        width="stretch",
-        help=(
-            "Leave the Manuscript Workspace and go back to the MDCS home "
-            "page, where the two products are listed."
-        ),
-    ):
-        leave_for_home()
-        st.rerun()
+    st.sidebar.html(
+        home_link(
+            "← MDCS home",
+            title="Leave the Manuscript Workspace for the MDCS home page, "
+            "where the two products are listed.",
+        )
+    )
     st.sidebar.divider()
 
     # This product only ever sees its own batches. It keeps at least one, so

@@ -29,7 +29,7 @@ class EbookStudioTests(unittest.TestCase):
     def setUp(self) -> None:
         self.env_patcher = patch.dict(
             os.environ,
-            {"MDCS_LOAD_DOTENV": "0", "MDCS_SKIP_LANDING": "1"},
+            {"MDCS_LOAD_DOTENV": "0"},
         )
         self.env_patcher.start()
         self.project_directory = tempfile.TemporaryDirectory()
@@ -59,7 +59,7 @@ class EbookStudioTests(unittest.TestCase):
         sidebar_keys = {button.key for button in app.sidebar.button}
         self.assertNotIn("open_ebook_studio", sidebar_keys)
         self.assertNotIn("ebook_back_to_manuscripts", sidebar_keys)
-        self.assertIn("ebook_leave_for_home", sidebar_keys)
+        self.assertNotIn("ebook_leave_for_home", sidebar_keys)
 
     def test_manuscript_url_has_no_ebook_switch(self) -> None:
         app = self._app("manuscript")
@@ -68,17 +68,16 @@ class EbookStudioTests(unittest.TestCase):
         self.assertEqual(app.query_params.get("app"), ["manuscript"])
         sidebar_keys = {button.key for button in app.sidebar.button}
         self.assertNotIn("open_ebook_studio", sidebar_keys)
-        self.assertIn("manuscript_leave_for_home", sidebar_keys)
+        self.assertNotIn("manuscript_leave_for_home", sidebar_keys)
 
-    def test_leaving_a_product_returns_to_the_home_chooser(self) -> None:
-        with patch.dict(os.environ, {"MDCS_SKIP_LANDING": "0"}):
-            app = self._app("ebook")
-            app.sidebar.button(key="ebook_leave_for_home").click()
-            app.run()
+    def test_the_application_has_no_chooser_of_its_own(self) -> None:
+        """The public home page is the chooser; an address naming no product
+        opens the first product's workspace rather than a second landing."""
 
+        app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
         self.assertEqual(list(app.exception), [])
-        self.assertEqual(app.title[0].value, "Choose your path")
-        self.assertNotIn("app", app.query_params)
+        self.assertEqual(app.title[0].value, "Overview")
+        self.assertNotIn("Choose your path", [t.value for t in app.title])
 
     def test_starting_an_ebook_creates_its_own_described_batch(self) -> None:
         app = self._app()

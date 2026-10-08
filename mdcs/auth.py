@@ -2,8 +2,7 @@
 
 MDCS holds page photographs and unpublished transcriptions, so a hosted
 deployment must not be readable by anyone who finds the URL. This module is
-that gate. It sits between the public landing pages and the workspace, which
-is where ``mdcs.landing`` always intended authentication to slot in.
+that gate. It sits between the public pages and the workspace.
 
 Supabase supplies the accounts; MDCS stores no passwords and never sees one
 beyond passing it straight to Supabase. The signed-in session lives in
@@ -54,6 +53,7 @@ import streamlit as st
 
 from mdcs import auth_sessions
 from mdcs.config import FALSE_VALUES
+from mdcs.home_link import home_link
 from mdcs.styles import BRAND_SERIF, brand_logo_uri
 
 
@@ -753,20 +753,6 @@ def _apply_auth_styles() -> None:
     )
 
 
-def _go_home() -> None:
-    """Leave the gate for the landing page.
-
-    Runs as an on_click callback so the state is already set when the script
-    body next runs, matching how every landing button behaves.
-    """
-
-    from mdcs.session import leave_for_home
-
-    st.session_state.pop(_PANEL, None)
-    st.session_state.pop(_NOTICE, None)
-    leave_for_home()
-
-
 def _show_notice() -> None:
     notice = st.session_state.pop(_NOTICE, None)
     if not notice:
@@ -908,11 +894,7 @@ def _render_sign_in() -> None:
 
     _, middle, _ = st.columns([1, 1.35, 1])
     with middle:
-        st.button(
-            "← Back to MDCS home",
-            key="mdcs_auth_home",
-            on_click=_go_home,
-        )
+        st.html(home_link("← Back to MDCS home", sidebar=False))
 
         logo_mark = '<span class="mdcs-auth__mark"></span>'
         st.markdown(

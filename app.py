@@ -31,7 +31,6 @@ from mdcs.config import load_project_environment
 from mdcs.connection_notice import render_connection_notice
 from mdcs.core import PRODUCT_EBOOK, PRODUCT_MANUSCRIPT, PRODUCTS
 from mdcs.core import ProjectDataError, ProjectStore
-from mdcs.landing import render_landing, should_show_landing
 from mdcs.session import (
     read_product_from_url,
     read_stage_from_url,
@@ -89,20 +88,14 @@ if pending_navigation in shell_manuscript.NAVIGATION:
     st.session_state["navigation"] = pending_navigation
 
 # --- Which product is this? -------------------------------------------------
-# The landing's two doors set pending_app_mode. Otherwise the address bar
-# decides, so each product has its own link, survives a reload, and can be
-# bookmarked. A mode kept only in session state would be invisible, and an
-# invisible mode is what lets somebody act on the wrong product.
-pending_app_mode = st.session_state.pop("pending_app_mode", None)
-if pending_app_mode in PRODUCTS:
-    st.session_state["app_mode"] = pending_app_mode
-else:
-    from_url = read_product_from_url()
-    if from_url is not None:
-        st.session_state["app_mode"] = from_url
-        # A link straight to a product is a deliberate entry, so it skips the
-        # chooser rather than bouncing through it.
-        st.session_state["workspace_entered"] = True
+# The address bar decides, so each product has its own link, survives a
+# reload, and can be bookmarked. A mode kept only in session state would be
+# invisible, and an invisible mode is what lets somebody act on the wrong
+# product. The public home page is where a product is chosen; the
+# application no longer carries a chooser of its own.
+from_url = read_product_from_url()
+if from_url is not None:
+    st.session_state["app_mode"] = from_url
 
 product = st.session_state["app_mode"]
 if product not in PRODUCTS:
@@ -117,19 +110,13 @@ apply_theme(bool(st.session_state["dark_mode"]))
 render_connection_notice()
 
 # A browser coming back from Google, or from a password-recovery email,
-# arrives at the site root carrying a one-time code. That round trip has to be
-# finished before the landing check, or somebody who has just approved Google
-# is dropped onto a marketing page as though nothing happened.
-returning_from_auth = auth_configured() and handle_auth_return()
+# arrives at the site root carrying a one-time code, and the proxy hands that
+# request to the application. The round trip is finished here, before the
+# gate decides what to show.
+if auth_configured():
+    handle_auth_return()
 
-# New visitors see the three-panel landing (Choose a path, See the process,
-# Try the review) before any workspace chrome. It is also the home chooser
-# both products exit to, and the only place the two are named together.
-if should_show_landing() and not returning_from_auth:
-    render_landing()
-    st.stop()
-
-# Past the landing, the workspace is private. With Supabase configured this
+# The workspace is private. With Supabase configured this
 # asks for an account; MDCS_REQUIRE_AUTH=1 makes a missing configuration a
 # closed door rather than an open one, which is what a hosted deployment
 # needs. An unconfigured local run is unaffected.

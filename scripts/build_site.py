@@ -447,6 +447,17 @@ def render_page(page: Page, pages: list[Page], site: dict) -> str:
 
     <link rel="preload" href="/assets/fonts/CharisSIL-Regular.woff2"
           as="font" type="font/woff2" crossorigin />
+    <script>
+      /* The appearance this visitor chose here, applied before the first
+         paint so the page never flashes the other one. Without a choice
+         the stylesheet follows the system setting. */
+      try {{
+        var chosen = localStorage.getItem("mdcs-theme");
+        if (chosen === "dark" || chosen === "light") {{
+          document.documentElement.setAttribute("data-theme", chosen);
+        }}
+      }} catch (error) {{}}
+    </script>
     <link rel="stylesheet" href="/assets/site.css" />
     <script type="application/ld+json">
 {json_ld}
@@ -466,7 +477,12 @@ def render_page(page: Page, pages: list[Page], site: dict) -> str:
           {render_nav(page, pages)}
         </ul>
       </nav>
-      <a class="cta" href="{site['app_origin']}/?app=choose">Open MDCS</a>
+      <button class="theme" type="button" aria-pressed="false"
+              aria-label="Switch between light and dark appearance">
+        <svg class="theme__sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>
+        <svg class="theme__moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>
+      </button>
+      <a class="cta" href="{site['app_origin']}/?app=manuscript">Open MDCS</a>
     </header>
 {render_breadcrumbs(page)}
     <main id="main">
@@ -493,6 +509,30 @@ def render_page(page: Page, pages: list[Page], site: dict) -> str:
       <cite>A Grammar of the Asante and Fante Language called Tshi
       (Chwee, Twi)</cite>, Basel 1875 — public domain.</p>
     </footer>
+    <script>
+      /* The light/dark switch in the masthead. The choice is kept in this
+         browser only; nothing is sent anywhere. */
+      (function () {{
+        var button = document.querySelector(".theme");
+        if (!button) return;
+        var root = document.documentElement;
+        function isDark() {{
+          var chosen = root.getAttribute("data-theme");
+          if (chosen) return chosen === "dark";
+          return window.matchMedia("(prefers-color-scheme: dark)").matches;
+        }}
+        function reflect() {{
+          button.setAttribute("aria-pressed", isDark() ? "true" : "false");
+        }}
+        button.addEventListener("click", function () {{
+          var next = isDark() ? "light" : "dark";
+          root.setAttribute("data-theme", next);
+          try {{ localStorage.setItem("mdcs-theme", next); }} catch (error) {{}}
+          reflect();
+        }});
+        reflect();
+      }})();
+    </script>
   </body>
 </html>
 """
