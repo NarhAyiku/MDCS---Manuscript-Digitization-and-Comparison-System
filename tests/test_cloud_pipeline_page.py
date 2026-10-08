@@ -1227,5 +1227,102 @@ class StudioIsUnchangedTests(unittest.TestCase):
         ]
 
 
+
+class FidelityTests(ConfiguredTests):
+    """Every finished page beside its photograph, scored (mdcs.fidelity)."""
+
+    def a_read_book_with_a_photograph(self) -> str:
+        import io
+
+        from PIL import Image, ImageDraw
+
+        from mdcs.cloud import db as cloud_db
+        from mdcs.layout import LayoutBlock, LayoutDocument
+
+        book_id = self.database.create_book(title="Kasa Bi")
+        self.database.create_page_stubs(
+            book_id,
+            [cloud_db.PageStub(page_number=1, source_key="k", source_index=0)],
+        )
+        # A photograph with twenty lines of "type" on it.
+        image = Image.new("RGB", (800, 1100), (248, 246, 240))
+        draw = ImageDraw.Draw(image)
+        for index in range(20):
+            y = 130 + index * 20
+            draw.rectangle((110, y, 690, y + 11), fill=(28, 26, 22))
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        self.store.put_bytes("photos/p1.png", buffer.getvalue())
+        document = LayoutDocument(
+            page_id=f"{book_id}-p00001",
+            source_sha256="0" * 64,
+            extraction_id="extraction-1",
+            provider="openai",
+            model="gpt-5.6-terra",
+            created_at="2026-08-30T00:00:00+00:00",
+            blocks=[
+                LayoutBlock(
+                    id="b1",
+                    kind="body_paragraph",
+                    order=0,
+                    text="Nkyerɛkyerɛmu a ɛdi kan. " * 12,
+                )
+            ],
+        )
+        self.database.write_page_result(
+            book_id=book_id,
+            page_number=1,
+            text="Nkyerɛkyerɛmu a ɛdi kan. " * 12,
+            document=document.model_dump(mode="json"),
+            image_key="photos/p1.png",
+            provider="openai",
+            model="gpt-5.6-terra",
+            word_count=60,
+        )
+        self.database.set_book_status(book_id, "complete", total_pages=1)
+        return book_id
+
+    def test_the_check_waits_for_the_prepared_files(self) -> None:
+        book_id = self.a_read_book_with_a_photograph()
+        app = AppTest.from_function(page_script, default_timeout=60)
+        app.session_state["cloud_open_book_id"] = book_id
+        app.run()
+        self.assertEqual(list(app.exception), [])
+        self.assertNotIn(
+            "Check every page against its photograph",
+            [button.label for button in app.button],
+        )
+        captions = " ".join(caption.value for caption in app.caption)
+        self.assertIn("Prepare the book-ready files first", captions)
+
+    def test_every_page_is_measured_and_shown_beside_its_photograph(self) -> None:
+        book_id = self.a_read_book_with_a_photograph()
+        app = AppTest.from_function(page_script, default_timeout=120)
+        app.session_state["cloud_open_book_id"] = book_id
+        app.run()
+        app.button(key=f"cloud_build_docx_{book_id}").click().run()
+        self.assertEqual(list(app.exception), [])
+        prepared = app.session_state["cloud_prepared_book_files"]
+        self.assertIn(f"{book_id}-p00001", prepared["pdf_pages"])
+
+        app.button(key="cloud_fidelity_run").click().run()
+        self.assertEqual(list(app.exception), [])
+
+        stored = self.database.page_fidelity(book_id)
+        self.assertEqual(sorted(stored), [1])
+        payload = stored[1]
+        self.assertIn("score", payload)
+        self.assertEqual(payload["image_key"], "photos/p1.png")
+        self.assertEqual(payload["photo"]["line_count"], 20)
+        self.assertGreaterEqual(payload["finished"]["line_count"], 1)
+        self.assertTrue(payload["notes"])
+
+        captions = " ".join(caption.value for caption in app.caption)
+        self.assertIn("1 pages measured", captions)
+        self.assertIn("The photograph", captions)
+        self.assertIn("The finished page", captions)
+        self.assertEqual(len(app.selectbox(key="cloud_fidelity_page").options), 1)
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
