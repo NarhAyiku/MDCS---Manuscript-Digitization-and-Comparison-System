@@ -132,6 +132,38 @@ approval. Open questions are at the end.
   — is what this is, made safe by the test that reads them from the
   package rather than from memory. `/app/` bookmarks are redirected.
 
+## ADR-014 — Motion on the public site, and versioned asset addresses (owner, 2026-10-08)
+- **Decision:** the site gains motion, limited to `transform` and `opacity`,
+  with its easings and durations as tokens on `:root`. One load moment on
+  the hero; scroll reveals added by the end-of-body script; a masthead
+  shadow once scrolled; hover and press states; a sun/moon rotation and a
+  colour fade on the theme switch; `prefers-reduced-motion: reduce` removes
+  all movement and keeps the colour fades. Alongside it, the builder
+  appends `?v=<10-hex sha1 of the file>` to the stylesheet and font-preload
+  addresses, and Caddy sends `Cache-Control: no-cache` for HTML pages;
+  `/assets/*` stays `immutable`. The home page is also cut to about half
+  its words, without the comparison table and the "clear boundary"
+  section.
+- **Reason:** the owner asked for a site that feels designed and that says
+  less ("too much talking"). The cache change is a defect fix: the
+  stylesheet was served `immutable` for a year under an unchanging name, so
+  a browser kept the old one across deploys, which is why the owner's theme
+  switch "did not work" (the stylesheet it had predated the switch).
+- **Alternatives considered:** an animation library (rejected: the site
+  downloads no JavaScript, and this is a few lines of script); animating
+  with classes written in the HTML instead of from the script (rejected:
+  content would be invisible without JavaScript); fingerprinted file names
+  instead of a version query (viable; the query keeps paths stable for
+  tests and links); a short `max-age` instead of `no-cache` for HTML
+  (rejected: a deploy should show at once).
+- **Consequence:** the site still downloads no JavaScript; its two inline
+  scripts are the head script (stored appearance before first paint) and
+  the end-of-body script (theme switch, `is-ready`, scroll reveal, masthead
+  shadow). With JavaScript off every page is fully visible. Every deploy
+  shows at once, at the cost of revalidating each HTML page on each visit.
+  A changed asset must change its address, which the version query does
+  for the stylesheet and fonts.
+
 ---
 
 ## Open — need owner decision

@@ -32,7 +32,7 @@
     <meta name="theme-color" content="#464836" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#171915" media="(prefers-color-scheme: dark)" />
 
-    <link rel="preload" href="/assets/fonts/CharisSIL-Regular.woff2"
+    <link rel="preload" href="/assets/fonts/CharisSIL-Regular.woff2?v=5eb08528c8"
           as="font" type="font/woff2" crossorigin />
     <script>
       /* The appearance this visitor chose here, applied before the first
@@ -45,7 +45,7 @@
         }
       } catch (error) {}
     </script>
-    <link rel="stylesheet" href="/assets/site.css" />
+    <link rel="stylesheet" href="/assets/site.css?v=c85a96d1f0" />
     <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -274,6 +274,42 @@
           reflect();
         });
         reflect();
+        /* Motion: allow colour transitions after first paint, reveal sections
+           as they scroll in, and mark the masthead once the page has moved.
+           Without script, or with reduced motion, everything just shows. */
+        window.requestAnimationFrame(function () {
+          window.requestAnimationFrame(function () {
+            root.classList.add("is-ready");
+          });
+        });
+        var items = document.querySelectorAll(
+          "main > section, .door, .card, .steps li, .faq-item, .index");
+        var counts = new Map();
+        var reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        var observer = null;
+        if (!reduced && "IntersectionObserver" in window) {
+          observer = new IntersectionObserver(function (entries) {
+            entries.forEach(function (entry) {
+              if (!entry.isIntersecting) return;
+              entry.target.classList.add("is-visible");
+              observer.unobserve(entry.target);
+            });
+          }, { threshold: 0.12, rootMargin: "0px 0px -8% 0px" });
+        }
+        Array.prototype.forEach.call(items, function (el) {
+          var index = counts.get(el.parentNode) || 0;
+          counts.set(el.parentNode, index + 1);
+          el.classList.add("reveal");
+          el.style.setProperty("--i", String(index));
+          if (observer) observer.observe(el);
+          else el.classList.add("is-visible");
+        });
+        var masthead = document.querySelector(".masthead");
+        function scrolled() {
+          if (masthead) masthead.classList.toggle("is-scrolled", window.scrollY > 8);
+        }
+        window.addEventListener("scroll", scrolled, { passive: true });
+        scrolled();
       })();
     </script>
   </body>
