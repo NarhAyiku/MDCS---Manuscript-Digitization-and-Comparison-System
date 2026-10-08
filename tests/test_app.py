@@ -43,9 +43,7 @@ class StreamlitSmokeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.dotenv_patcher = patch.dict(
             os.environ,
-            # These workspace tests start past the landing pages; the landing
-            # itself is exercised in tests/test_landing.py.
-            {"MDCS_LOAD_DOTENV": "0", "MDCS_SKIP_LANDING": "1"},
+            {"MDCS_LOAD_DOTENV": "0"},
         )
         self.dotenv_patcher.start()
 

@@ -175,15 +175,19 @@ class RenderedPageTests(unittest.TestCase):
             with self.subTest(question=question[:40]):
                 self.assertIn(html.escape(question, quote=False), markup)
 
-    def test_no_page_ships_javascript(self) -> None:
+    def test_no_page_downloads_javascript(self) -> None:
+        """The only scripts are the two short inline ones for the appearance
+        switch, and the JSON-LD block, which is data. Nothing is fetched."""
+
         for path, markup in self.html.items():
             scripts = re.findall(r"<script\b[^>]*>", markup)
             with self.subTest(page=path.name):
-                # The only script tag is the JSON-LD block, which is data.
-                self.assertTrue(
-                    all('type="application/ld+json"' in tag for tag in scripts),
-                    f"{path.name} loads executable script: {scripts}",
+                self.assertFalse(
+                    any("src=" in tag for tag in scripts),
+                    f"{path.name} downloads a script: {scripts}",
                 )
+                inline = [tag for tag in scripts if "application/ld+json" not in tag]
+                self.assertEqual(len(inline), 2, scripts)
 
 
 class TypefaceTests(unittest.TestCase):
@@ -271,7 +275,7 @@ class OneOriginTests(unittest.TestCase):
         for path in sorted(self.site.rglob("*.html")):
             with self.subTest(page=path.name):
                 markup = path.read_text(encoding="utf-8")
-                self.assertIn('class="cta" href="https://mdcs.onrender.com/?app=choose"', markup)
+                self.assertIn('class="cta" href="https://mdcs.onrender.com/?app=manuscript"', markup)
                 self.assertNotIn("/app/", markup)
 
     def test_a_link_into_the_application_is_a_link_to_the_root(self) -> None:
@@ -342,7 +346,7 @@ class OneOriginTests(unittest.TestCase):
         self.assertIn("handle @app_at_root {\n\t\treverse_proxy 127.0.0.1:8501", self.caddyfile)
         self.assertIn("root * /app/site", self.caddyfile)
         # Yesterday's /app/ bookmarks still open the application.
-        self.assertIn("redir @old_app /?app=choose 302", self.caddyfile)
+        self.assertIn("redir @old_app /?app=manuscript 302", self.caddyfile)
         # A wrong address is a real 404.
         self.assertIn("rewrite * /404.html", self.caddyfile)
         self.assertIn("status 404", self.caddyfile)
@@ -446,6 +450,39 @@ class HomeCarriesTheLandingTests(unittest.TestCase):
                 self.assertIn(f'type="radio" name="{radio.split("-")[0]}" id="{radio}"', self.home)
                 self.assertIn(answer, self.home)
                 self.assertIn(f"#{radio}:checked ~ ", self.css)
+
+
+class AppearanceSwitchTests(unittest.TestCase):
+    """A light/dark switch on every page, remembered in this browser only."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.site = ROOT / "site"
+        cls.pages = {p: p.read_text(encoding="utf-8") for p in cls.site.rglob("*.html")}
+        cls.css = (cls.site / "assets" / "site.css").read_text(encoding="utf-8")
+
+    def test_every_page_has_the_switch_and_both_scripts(self) -> None:
+        for path, markup in self.pages.items():
+            with self.subTest(page=path.name):
+                self.assertIn('<button class="theme" type="button" aria-pressed="false"', markup)
+                # Applied in the head, before the stylesheet, so no flash.
+                head = markup.split("</head>", 1)[0]
+                self.assertIn('localStorage.getItem("mdcs-theme")', head)
+                self.assertLess(head.index('getItem("mdcs-theme")'), head.index('href="/assets/site.css"'))
+                self.assertIn('localStorage.setItem("mdcs-theme", next)', markup)
+
+    def test_a_choice_wins_over_the_system_setting_both_ways(self) -> None:
+        self.assertIn(':root:not([data-theme="light"]) {', self.css)
+        self.assertIn(':root[data-theme="dark"] {', self.css)
+        self.assertIn(':root[data-theme="light"] { color-scheme: light; }', self.css)
+        # No colour lives only inside the dark blocks.
+        for token in ("--paper", "--ink", "--rule", "--brand", "--on-brand", "--theme-sun", "--theme-moon"):
+            with self.subTest(token=token):
+                self.assertRegex(self.css, re.compile(r"^:root \{[^}]*" + re.escape(token) + ":", re.M))
+
+    def test_the_switch_shows_the_other_appearances_glyph(self) -> None:
+        self.assertIn(".theme__sun { display: var(--theme-sun); }", self.css)
+        self.assertIn(".theme__moon { display: var(--theme-moon); }", self.css)
 
 
 class AppShellTests(unittest.TestCase):

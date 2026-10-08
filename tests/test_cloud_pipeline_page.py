@@ -1093,7 +1093,6 @@ class StudioIsUnchangedTests(unittest.TestCase):
             os.environ,
             {
                 "MDCS_LOAD_DOTENV": "0",
-                "MDCS_SKIP_LANDING": "1",
                 "MDCS_PROJECT_DIR": self.project.name,
                 **environment,
             },

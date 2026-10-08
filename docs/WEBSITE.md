@@ -8,14 +8,16 @@ point.
 | What it is | Six static pages | The Streamlit workspace |
 | Where | `https://mdcs.onrender.com/` and the five other pages | `https://mdcs.onrender.com/?app=…`, the same address |
 | Served by | Caddy, from `site/`, inside the `mdcs` container | Streamlit, beside it, proxied by Caddy |
-| JavaScript a visitor downloads | none | roughly 2.1 MB before anything is drawn |
+| JavaScript a visitor downloads | none (two short inline scripts drive the light/dark switch) | roughly 2.1 MB before anything is drawn |
 | Who may read it | anyone, including crawlers | account holders only (`noindex`, `robots.txt`) |
 | Built from | `site_src/`, by `scripts/build_site.py` | the repository, by the Dockerfile |
 
 The two hero buttons on the home page lead straight into the application
 with the product chosen (`/?app=manuscript`, `/?app=ebook`), which is the
 sign-in page for a visitor without a session and the workspace for one with
-it. "Open MDCS" is `/?app=choose`, the application's own chooser.
+it. "Open MDCS" is `/?app=manuscript`. The application has no chooser of
+its own any more: this page is the one landing, and the application's
+"home" links come back here.
 
 ## Why they are separate processes
 
@@ -43,6 +45,15 @@ everything else is a public page or a 404. The forwarded list is explicit,
 so `tests/test_site.py` reads the prefixes from the installed Streamlit and
 fails if an upgrade adds one. `/app/` bookmarks from that day are
 redirected. Render's health check is `/_stcore/health`.
+
+## The light/dark switch
+
+The masthead carries a switch between the light and dark appearance. Until
+it is used the stylesheet follows the system setting; a choice is kept in
+`localStorage` under `mdcs-theme`, in that browser only, and applied by a
+script in the head before the first paint so a page never flashes the
+other appearance. These are the site's only scripts; nothing is downloaded,
+and `tests/test_site.py` refuses a `<script src=…>`.
 
 ## Changing the site
 

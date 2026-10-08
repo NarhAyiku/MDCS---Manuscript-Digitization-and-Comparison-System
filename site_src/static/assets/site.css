@@ -50,6 +50,11 @@
   --ink: #20221e;
   --ink-soft: #56594c;
   --rule: #d8dad2;
+  /* Text on a brand-filled control, and which glyph the appearance switch
+   * shows: the sun while the page is light, the moon while it is dark. */
+  --on-brand: #f7f7f2;
+  --theme-sun: block;
+  --theme-moon: none;
 
   /* Charter-family metrics first, then the faces a machine is likeliest to
    * own while the woff2 arrives. Georgia is the honest fallback: it is on
@@ -88,8 +93,12 @@
   --radius-image: 2px;
 }
 
+/* The dark appearance, twice over: once for a system set to dark when the
+ * visitor has not chosen here (data-theme unset), once for a choice of dark
+ * made with the masthead switch, which must win over a light system. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --paper: #171915;
     --paper-2: #22251f;
     --card: #1e211a;
@@ -98,8 +107,26 @@
     --rule: #3a3d31;
     --brand: #a6ac80;
     --brand-deep: #22251f;
+    --on-brand: #171915;
+    --theme-sun: none;
+    --theme-moon: block;
   }
 }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #171915;
+  --paper-2: #22251f;
+  --card: #1e211a;
+  --ink: #f2f3ed;
+  --ink-soft: #b9bcae;
+  --rule: #3a3d31;
+  --brand: #a6ac80;
+  --brand-deep: #22251f;
+  --on-brand: #171915;
+  --theme-sun: none;
+  --theme-moon: block;
+}
+:root[data-theme="light"] { color-scheme: light; }
 
 *,
 *::before,
@@ -165,7 +192,7 @@ img { max-width: 100%; height: auto; display: block; }
   left: -9999px;
   top: 0;
   background: var(--brand);
-  color: #f7f7f2;
+  color: var(--on-brand);
   padding: 0.7rem 1.1rem;
   z-index: 50;
   font-family: var(--sans);
@@ -234,7 +261,7 @@ img { max-width: 100%; height: auto; display: block; }
 .button {
   display: inline-block;
   background: var(--brand);
-  color: #f7f7f2;
+  color: var(--on-brand);
   padding: 0.62rem 1.2rem;
   border-radius: var(--radius-control);
   text-decoration: none;
@@ -247,11 +274,6 @@ img { max-width: 100%; height: auto; display: block; }
 .cta:hover,
 .button:hover { background: var(--brand-deep); }
 
-@media (prefers-color-scheme: dark) {
-  .cta,
-  .button { color: #171915; }
-}
-
 .button--gold { background: var(--gold); color: #2c2e22; }
 .button--gold:hover { background: color-mix(in srgb, var(--gold) 84%, #000); }
 .button--quiet {
@@ -263,6 +285,32 @@ img { max-width: 100%; height: auto; display: block; }
 
 /* Below this the brand, six links and the button no longer fit on one
  * row without the links breaking; the navigation takes a row of its own. */
+/* The appearance switch: one small round control beside "Open MDCS". */
+.theme {
+  flex: 0 0 auto;
+  width: 2.2rem;
+  height: 2.2rem;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  background: transparent;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+.theme:hover { color: var(--ink); border-color: var(--ink-soft); }
+.theme svg {
+  width: 1.15rem;
+  height: 1.15rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+.theme__sun { display: var(--theme-sun); }
+.theme__moon { display: var(--theme-moon); }
+
 @media (max-width: 1080px) {
   .masthead { flex-wrap: wrap; gap: 0.75rem 1rem; }
   .masthead nav { order: 3; width: 100%; margin-inline-start: 0; }
