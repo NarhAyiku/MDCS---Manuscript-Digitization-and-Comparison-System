@@ -2,15 +2,15 @@
 # Start the application and the proxy that fronts it, as one service.
 #
 # Caddy listens on the port Render hands the container and serves the public
-# pages itself; the application runs beside it on 127.0.0.1:8501 under the
-# path /app, where Caddy forwards to it (deploy/Caddyfile). The two live and
-# die together: when either exits, the other is stopped and the container
+# pages itself; the application runs beside it on 127.0.0.1:8501 at its own
+# root, and Caddy forwards to it whatever is the application's (its reserved
+# prefixes, and the root when the query names a product — deploy/Caddyfile).
+# The two live and die together: when either exits, the other is stopped and the container
 # ends with that exit status, so the platform restarts the pair rather than
 # leaving a proxy with nothing behind it, or an application nobody can reach.
 #
 # The Streamlit flags are the ones the Dockerfile used to pass directly;
-# only the address (loopback, since Caddy is the only client) and the base
-# path are new. disconnectedSessionTTL is how long a session outlives its
+# only the address is new (loopback, since Caddy is the only client). disconnectedSessionTTL is how long a session outlives its
 # websocket (EL-111): two hours covers an upload's worth of outages.
 
 set -euo pipefail
@@ -19,7 +19,6 @@ cd /app
 streamlit run app.py \
   --server.port=8501 \
   --server.address=127.0.0.1 \
-  --server.baseUrlPath=app \
   --server.headless=true \
   --server.runOnSave=false \
   --server.disconnectedSessionTTL=7200 &

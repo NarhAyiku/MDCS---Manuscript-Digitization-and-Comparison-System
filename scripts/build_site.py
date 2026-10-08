@@ -466,7 +466,7 @@ def render_page(page: Page, pages: list[Page], site: dict) -> str:
           {render_nav(page, pages)}
         </ul>
       </nav>
-      <a class="cta" href="{site['app_origin']}/">Open MDCS</a>
+      <a class="cta" href="{site['app_origin']}/?app=choose">Open MDCS</a>
     </header>
 {render_breadcrumbs(page)}
     <main id="main">
@@ -527,7 +527,8 @@ def render_robots(site: dict) -> str:
 User-agent: *
 Allow: /
 Disallow: /404.html
-Disallow: /app/
+Disallow: /*?app=
+Disallow: /_stcore/
 
 Sitemap: {site['origin']}/sitemap.xml
 """
@@ -610,11 +611,12 @@ def _plain(markup: str) -> str:
 
 
 def app_path(site: dict) -> str:
-    """The application's path on the site's own origin, or "" if elsewhere.
+    """The application's path on the site's own origin, or "" if none.
 
-    With the application served from the same container under ``/app``, a
-    page may link straight into it, and those links are checked against this
-    prefix rather than against the list of pages.
+    Empty when the application answers at the site's own root (the current
+    arrangement: a link into it is ``/?app=…``, and ``/`` is a known page)
+    or on another host. Non-empty only if it is ever moved under a prefix
+    again, in which case links under that prefix are accepted here.
     """
 
     origin = site["origin"].rstrip("/")

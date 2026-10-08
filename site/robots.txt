@@ -4,6 +4,7 @@
 User-agent: *
 Allow: /
 Disallow: /404.html
-Disallow: /app/
+Disallow: /*?app=
+Disallow: /_stcore/
 
 Sitemap: https://mdcs.onrender.com/sitemap.xml

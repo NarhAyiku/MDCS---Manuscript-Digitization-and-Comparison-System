@@ -24,6 +24,6 @@ flattened to English.
 
 ## Notes
 
-- The application itself is at https://mdcs.onrender.com/app/ and requires an account.
+- The application itself is at https://mdcs.onrender.com/ and requires an account.
 - MDCS is software, not a local business: it has no premises, no
   opening hours and no walk-in service.

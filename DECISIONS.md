@@ -122,6 +122,15 @@ approval. Open questions are at the end.
   development is unchanged (`streamlit run app.py` at `/`). The image
   carries a second process; `deploy/start.sh` ends the container when
   either exits so the platform restarts the pair.
+- **Amended the same day (owner: "I need /app/ and / in one place"):** no
+  prefix. Streamlit runs at its own root; the proxy forwards Streamlit's
+  reserved prefixes (`/_stcore/`, `/media/`, `/component/`, `/static/`,
+  read from the installed Streamlit by a test) and the root when the query
+  names a product or carries a sign-in code; everything else is a public
+  page. `MDCS_PUBLIC_URL` and the Supabase Site URL are the bare address
+  again. The alternative rejected earlier — enumerating Streamlit's routes
+  — is what this is, made safe by the test that reads them from the
+  package rather than from memory. `/app/` bookmarks are redirected.
 
 ---
 

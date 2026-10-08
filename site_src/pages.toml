@@ -13,10 +13,10 @@
 # line (or set MDCS_SITE_ORIGIN) on the day the custom domain is pointed
 # here; nothing else needs editing.
 origin = "https://mdcs.onrender.com"
-# Where the Streamlit application itself answers: the same origin, under
-# /app/, served by the same container (deploy/Caddyfile). Links on the
-# pages that lead into the application are written against this path.
-app_origin = "https://mdcs.onrender.com/app"
+# Where the Streamlit application itself answers: the same address as the
+# site, served by the same container (deploy/Caddyfile). A link into the
+# application is the root with a product in the query (/?app=manuscript).
+app_origin = "https://mdcs.onrender.com"
 name = "MDCS"
 full_name = "Manuscript Digitization & Comparison System"
 locale = "en"

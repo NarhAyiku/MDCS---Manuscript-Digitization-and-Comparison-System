@@ -14,7 +14,7 @@ services:
     # starter only if books are always added as a single PDF.
     plan: standard
     region: frankfurt
-    healthCheckPath: /app/_stcore/health
+    healthCheckPath: /_stcore/health
 
     # A mounted disk keeps page images, transcriptions, and exports across
     # deploys and restarts. It also pins the service to a single instance,
@@ -86,9 +86,9 @@ services:
       # The public URL is where Google and reset emails send the browser
       # back to; a Google sign-in cannot complete without it, because the
       # verifier waits under an id carried in that address. The application
-      # lives under /app/ (see the note on the public site below).
+      # answers at the root (see the note on the public site below).
       - key: MDCS_PUBLIC_URL
-        value: https://mdcs.onrender.com/app/
+        value: https://mdcs.onrender.com
 
       # --- Cloud pipeline (optional) ---------------------------------------
       # Set the bucket and the database together to move uploads and page
@@ -159,8 +159,9 @@ services:
   #
   # Served by the service above, from the same container, at the same
   # address: Caddy answers on the port, serves the committed static pages
-  # in site/ at /, and forwards /app/ to Streamlit (deploy/Caddyfile). It
-  # was a second, static service until 2026-10-08; one hostname for one
-  # product is why it is not any more. The pages are still static HTML
+  # in site/, and forwards the application's own requests — its reserved
+  # prefixes, and the root when the query names a product — to Streamlit
+  # (deploy/Caddyfile). It was a second, static service until 2026-10-08;
+  # one address for one product is why it is not any more. The pages are still static HTML
   # with no JavaScript, still crawlable, still built by
   # scripts/build_site.py and committed, so nothing here builds them.

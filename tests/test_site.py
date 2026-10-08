@@ -240,15 +240,16 @@ class TypefaceTests(unittest.TestCase):
 
 
 class OneOriginTests(unittest.TestCase):
-    """The site and the application share one address.
+    """The site and the application share one address, with no path between.
 
-    Caddy serves ``site/`` at ``/`` and forwards ``/app/`` to Streamlit from
-    inside the one container (deploy/Caddyfile, deploy/start.sh). The proxy
-    cannot run in a unit test, so what is guarded is the wiring that the
-    live checks in docs/WEBSITE.md then confirm: the pages link into
-    ``/app/``, the builder accepts those links, the proxy and start script
-    say what the docs say they do, and the blueprint no longer names a
-    second service.
+    Caddy serves ``site/`` and forwards the application's own requests to
+    Streamlit from inside the one container (deploy/Caddyfile,
+    deploy/start.sh): Streamlit's reserved prefixes, the two files its page
+    loads from the root, and the root itself when the query names a product
+    or carries a sign-in code. The proxy cannot run in a unit test, so what
+    is guarded is the wiring the live checks in docs/WEBSITE.md then
+    confirm — and, because the forwarded list is explicit, that it still
+    covers every route the installed Streamlit reserves.
     """
 
     @classmethod
@@ -259,59 +260,92 @@ class OneOriginTests(unittest.TestCase):
         cls.start = (ROOT / "deploy" / "start.sh").read_text(encoding="utf-8")
         cls.blueprint = (ROOT / "render.yaml").read_text(encoding="utf-8")
         cls.dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        match = re.search(r"^\s*@streamlit path (.+)$", cls.caddyfile, re.M)
+        cls.forwarded = match.group(1).split() if match else []
 
     def test_the_two_doors_open_on_the_sign_in_with_the_product_chosen(self) -> None:
-        self.assertIn('href="/app/?app=manuscript">Preserve a manuscript<', self.home)
-        self.assertIn('href="/app/?app=ebook">Rebuild a printed book<', self.home)
+        self.assertIn('href="/?app=manuscript">Preserve a manuscript<', self.home)
+        self.assertIn('href="/?app=ebook">Rebuild a printed book<', self.home)
 
-    def test_every_page_opens_the_application_under_app(self) -> None:
+    def test_every_page_opens_the_application_at_the_same_address(self) -> None:
         for path in sorted(self.site.rglob("*.html")):
             with self.subTest(page=path.name):
                 markup = path.read_text(encoding="utf-8")
-                self.assertIn('class="cta" href="https://mdcs.onrender.com/app/"', markup)
+                self.assertIn('class="cta" href="https://mdcs.onrender.com/?app=choose"', markup)
+                self.assertNotIn("/app/", markup)
 
-    def test_the_builder_accepts_a_link_into_the_application(self) -> None:
-        site = {"origin": "https://mdcs.example", "app_origin": "https://mdcs.example/app"}
-        self.assertEqual(build_site.app_path(site), "/app")
-        pages = build_site.load_pages({"page": [SiteBuildTests._entry()]})
-        pages[0].body = (
-            '<h1>Only one</h1><a href="/app/?app=ebook">in</a>'
-            '<a href="/elsewhere/">out</a>'
+    def test_a_link_into_the_application_is_a_link_to_the_root(self) -> None:
+        site = {"origin": "https://mdcs.example", "app_origin": "https://mdcs.example"}
+        self.assertEqual(build_site.app_path(site), "")
+        # The home page has to exist for "/" to be a known target, as it
+        # does on the real site.
+        home = SiteBuildTests._entry()
+        home.update(
+            slug="",
+            file="home.html",
+            title="Another title that is comfortably long enough to pass",
+            description=(
+                "Another description written to sit inside the length a "
+                "search result will display without being cut short."
+            ),
         )
-        reader = build_site._BodyReader()
-        reader.feed(pages[0].body)
-        reader.close()
-        pages[0].fragment = reader.result
-        problems = build_site.validate(pages, set(), "/app")
+        pages = build_site.load_pages({"page": [home, SiteBuildTests._entry()]})
+        pages[1].body = (
+            '<h1>Only one</h1><a href="/?app=ebook">in</a><a href="/elsewhere/">out</a>'
+        )
+        for page in pages:
+            reader = build_site._BodyReader()
+            reader.feed(page.body)
+            reader.close()
+            page.fragment = reader.result
+        problems = build_site.validate(pages, set())
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("/elsewhere/", problems[0])
 
-    def test_an_application_on_another_host_has_no_path_here(self) -> None:
-        site = {"origin": "https://mdcs.example", "app_origin": "https://app.mdcs.example"}
-        self.assertEqual(build_site.app_path(site), "")
-
     def test_crawlers_are_kept_out_of_the_application(self) -> None:
         robots = (self.site / "robots.txt").read_text(encoding="utf-8")
-        self.assertIn("Disallow: /app/", robots)
+        self.assertIn("Disallow: /*?app=", robots)
+        self.assertIn("Disallow: /_stcore/", robots)
 
-    def test_the_proxy_serves_the_site_and_forwards_the_application(self) -> None:
-        self.assertIn("root * /app/site", self.caddyfile)
-        self.assertIn("@app path /app/*", self.caddyfile)
-        self.assertIn("reverse_proxy 127.0.0.1:8501", self.caddyfile)
-        self.assertIn("redir /app /app/ 308", self.caddyfile)
-        # Both health paths, so a check configured before the move passes.
-        self.assertIn("handle /_stcore/health", self.caddyfile)
-        self.assertIn("rewrite * /app/_stcore/health", self.caddyfile)
-        # Old product links and sign-in returns at the root go to the app.
+    def test_the_proxy_forwards_every_route_streamlit_reserves(self) -> None:
+        """Read the prefixes from the installed Streamlit, not from memory."""
+
+        from streamlit.web.server.starlette import starlette_routes as routes
+
+        reserved = {
+            getattr(routes, name)
+            for name in dir(routes)
+            if name.startswith("BASE_ROUTE_") and "/" not in getattr(routes, name)
+        }
+        self.assertGreaterEqual(len(reserved), 4, reserved)
+        for prefix in sorted(reserved):
+            with self.subTest(prefix=prefix):
+                self.assertIn(f"/{prefix}/*", self.forwarded)
+
+    def test_the_proxy_forwards_what_streamlits_page_loads_from_the_root(self) -> None:
+        import streamlit
+
+        index = (Path(streamlit.__file__).parent / "static" / "index.html").read_text(
+            encoding="utf-8"
+        )
+        for ref in set(re.findall(r'(?:src|href)="\./([^"/]+)"', index)):
+            with self.subTest(file=ref):
+                self.assertIn(f"/{ref}", self.forwarded)
+
+    def test_the_root_is_the_application_only_when_the_query_says_so(self) -> None:
+        self.assertIn("@app_at_root", self.caddyfile)
         for key in ("app", "code", "mdcs_auth", "token_hash"):
             self.assertIn("{query.%s}" % key, self.caddyfile)
-        self.assertIn("redir @app_at_root /app/?{query} 302", self.caddyfile)
+        self.assertIn("handle @app_at_root {\n\t\treverse_proxy 127.0.0.1:8501", self.caddyfile)
+        self.assertIn("root * /app/site", self.caddyfile)
+        # Yesterday's /app/ bookmarks still open the application.
+        self.assertIn("redir @old_app /?app=choose 302", self.caddyfile)
         # A wrong address is a real 404.
         self.assertIn("rewrite * /404.html", self.caddyfile)
         self.assertIn("status 404", self.caddyfile)
 
-    def test_streamlit_runs_under_app_on_loopback_behind_the_proxy(self) -> None:
-        self.assertIn("--server.baseUrlPath=app", self.start)
+    def test_streamlit_runs_at_its_root_on_loopback_behind_the_proxy(self) -> None:
+        self.assertNotIn("baseUrlPath", self.start)
         self.assertIn("--server.port=8501", self.start)
         self.assertIn("--server.address=127.0.0.1", self.start)
         self.assertIn("--server.disconnectedSessionTTL=7200", self.start)
@@ -328,11 +362,12 @@ class OneOriginTests(unittest.TestCase):
         self.assertNotIn("site", ignored)
         self.assertIn("RUN test -f site/index.html", self.dockerfile)
 
-    def test_the_blueprint_has_one_service_and_checks_health_under_app(self) -> None:
+    def test_the_blueprint_has_one_service_and_checks_health_at_the_root(self) -> None:
         services = re.findall(r"^  - type: (\w+)\n    name: (\S+)", self.blueprint, re.M)
         self.assertEqual(services, [("web", "mdcs")])
-        self.assertIn("healthCheckPath: /app/_stcore/health", self.blueprint)
-        self.assertIn("value: https://mdcs.onrender.com/app/", self.blueprint)
+        self.assertIn("healthCheckPath: /_stcore/health", self.blueprint)
+        self.assertIn("value: https://mdcs.onrender.com\n", self.blueprint)
+        self.assertNotIn("/app/", self.blueprint)
 
 
 class AppShellTests(unittest.TestCase):
