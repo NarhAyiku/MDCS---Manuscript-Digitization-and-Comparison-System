@@ -97,6 +97,16 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-075 — 2026-10-08 15:24 GMT — Claude — session-end
+
+- **Repository:** `docs/page-fidelity` at `cfb2f12` ("Merge pull request #31 from NarhAyiku/feature/page-fidelity"), working tree 4 modified
+- **Done:**
+  - Owner (twice, with a photograph of sourcebook page 1,078 Boampong v. Aboagye): why pay for an AI whose output does not look like the picture uploaded. Plan 'prove the book against its photographs' approved ('go'); first deliverable built on feature/page-fidelity and deployed under the standing 'deploy when you finish, don't wait on me'. mdcs/fidelity.py: a page image measured as a row projection of ink (line count, text block top/bottom/left/right, ink density, line pitch) with paper estimated per tile and ink page-wide so a shaded phone photograph measures like a clean scan; a PDF page rendered at 1.5x (pypdfium2) and measured the same way; compare() scores the pair out of 100 with plain-English notes (lines 4/line cap 30, block top/bottom, margins, density, footnotes, emphasis, running head, folio) and flags below 70; summarise() for a book.
+  - complete_book_pdf_bytes(page_map=) records which PDF page holds each source page (Anchor carries page_id). CloudBookFiles.pdf_pages; store_adapter.page_number_of, _structure_pairs (reading vs entry), cloud_book_fidelity (photograph from R2, finished page from the PDF, result saved on the page row). db: fidelity jsonb + fidelity_at columns, ensure_fidelity_columns, save_page_fidelity, page_fidelity; schema.sql declares both in the mdcs_pages listing and in an alter block (EL-152: the schema guard reads only the listing). Cloud page: after Prepare, 'Check every page against its photograph' with a progress bar, caption with average and pages below 70, selectbox, photograph beside finished page with score and notes.
+- **Verified:** set -o pipefail; .venv/bin/python -m pytest tests -q -p no:warnings -> 1,451 passed, 211 subtests (new: tests/test_fidelity.py 14, tests/test_store_fidelity.py 3, FidelityTests in test_cloud_pipeline_page.py 2). pyflakes clean on touched files. PR #31 merged cfb2f12, Render live 15:23 GMT; /, /?app=ebook, /_stcore/health all 200. Not yet exercised on a real book live: the first 'Check every page' on the sourcebook is the proof of the measure against real photographs.
+- **Open / next:** Plan steps still to do: fix what the scores expose on the sourcebook (T-020: running head drawn as a title, verso/recto mirroring, footnote rule, heading classes), then a 20-page proof set for the owner; optionally measure photographs at read time on Modal. The check runs in the web process over every page (R2 fetch + render per page): on a 1,100-page book expect minutes, watch memory. Owner-only unchanged: delete the mdcs-site service and MDCS_OAUTH_PROVIDERS in Render; Google provider in Supabase if wanted.
+- **Records updated:** BUILD_STATUS step 34 and last-verified line; TASKS T-030; DECISIONS ADR-016; ERROR_LEARNING EL-152 and last-reviewed line; this entry.
+
 ## S-074 — 2026-10-08 15:05 GMT — Claude — session-end
 
 - **Repository:** `docs/box-and-order-live` at `25298e0` ("Merge pull request #29 from NarhAyiku/fix/reading-order-repair"), working tree clean
