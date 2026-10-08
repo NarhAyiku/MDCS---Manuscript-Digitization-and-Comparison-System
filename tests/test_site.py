@@ -373,6 +373,81 @@ class OneOriginTests(unittest.TestCase):
         self.assertNotIn("/app/", self.blueprint)
 
 
+class HomeCarriesTheLandingTests(unittest.TestCase):
+    """The public home page holds everything the application's landing has.
+
+    The owner wants one landing, not two, so the four panels of
+    mdcs/landing.py — the chooser, the comparison, the boundary, the
+    process, the trials, the shortcuts — live on the home page, in the
+    landing's own words. The trials work without JavaScript: native
+    controls whose state the stylesheet reads.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.home = (ROOT / "site" / "index.html").read_text(encoding="utf-8")
+        cls.css = (ROOT / "site" / "assets" / "site.css").read_text(encoding="utf-8")
+
+    def test_the_index_names_the_landings_three_parts_in_order(self) -> None:
+        index = re.search(r'<nav class="index".*?</nav>', self.home, re.S).group(0)
+        self.assertEqual(
+            re.findall(r'href="#(\w+)">([^<]+)<', index),
+            [("choose", "Choose a path"), ("process", "See the process"), ("try", "Try the review")],
+        )
+        for anchor in ("choose", "process", "try"):
+            self.assertIn(f'<section id="{anchor}">', self.home)
+
+    def test_the_comparison_is_the_landings_six_rows(self) -> None:
+        rows = re.findall(r'<th scope="row">([^<]+)</th>', self.home)
+        self.assertEqual(
+            rows,
+            ["Best for", "Primary goal", "Human review", "Main outputs", "Use this when", "What leaves this machine"],
+        )
+
+    def test_the_boundary_section_keeps_the_akan_letters(self) -> None:
+        self.assertIn("<strong>Ɔ/O, ɛ/e, and ŋ/n</strong>", self.home)
+        self.assertIn("What each product protects on its own", self.home)
+
+    def test_every_door_opens_the_application_with_its_product(self) -> None:
+        for label, href in (
+            ("Open the Manuscript Workspace", "/?app=manuscript"),
+            ("Open the E-Book Studio", "/?app=ebook"),
+            ("Start manuscript work", "/?app=manuscript"),
+            ("Start an e-book", "/?app=ebook"),
+            ("Enter MDCS", "/?app=manuscript"),
+        ):
+            with self.subTest(button=label):
+                self.assertIn(f'href="{href}">{label}<', self.home)
+
+    def test_the_shortcuts_name_a_stage_the_application_understands(self) -> None:
+        from mdcs.session import STAGE_LINKS
+
+        found = dict(re.findall(r'href="/\?app=manuscript&amp;go=(\w+)">([^<]+)<', self.home))
+        self.assertEqual(
+            found, {"import": "Import pages", "compare": "Compare with the book", "export": "Download copies"}
+        )
+        self.assertEqual(set(found), set(STAGE_LINKS))
+
+    def test_the_trials_work_from_native_controls_and_the_stylesheet(self) -> None:
+        # The drafted line: a text field whose pattern refuses the stray zero.
+        self.assertRegex(
+            self.home, r'value="The scribe wr0te each line with care\."\s+pattern="\[\^0\]\*"'
+        )
+        self.assertIn(".try .line:invalid ~ .hint { display: block; }", self.css)
+        self.assertIn(".try .line:valid ~ .fixed { display: block; }", self.css)
+        # Two decisions, each a pair of radios whose answer is a later sibling.
+        for radio, answer in (
+            ("wording-manuscript", "The lamp was lit at dusk."),
+            ("wording-book", "The lamp was lighted at dusk."),
+            ("order-printed", "Correct. E-Book Studio follows"),
+            ("order-upload", "That is upload order."),
+        ):
+            with self.subTest(radio=radio):
+                self.assertIn(f'type="radio" name="{radio.split("-")[0]}" id="{radio}"', self.home)
+                self.assertIn(answer, self.home)
+                self.assertIn(f"#{radio}:checked ~ ", self.css)
+
+
 class AppShellTests(unittest.TestCase):
     """The application's HTML shell, rewritten at image-build time."""
 
