@@ -301,6 +301,82 @@ class LayoutModelTests(unittest.TestCase):
         self.assertIsNone(document.blocks[0].verification_note)
 
 
+class BoundingBoxTests(unittest.TestCase):
+    """A rectangle that overruns the page is trimmed, never fatal.
+
+    Refusing it cost a page of a real book: page 280 of a 1,104-page volume
+    came back with a footnote box four hundredths of a page below the
+    bottom edge, the whole extraction was thrown away over it, and because
+    a book with a gap in it is a draft, the other 1,103 pages were held
+    back too (EL-150).
+    """
+
+    #: The box exactly as the reader returned it for that page.
+    PAGE_280 = {"x": 0.216, "y": 0.97, "width": 0.623, "height": 0.068}
+
+    def test_the_page_that_was_lost_is_read_now(self) -> None:
+        """The regression, at the level the failure actually happened: a
+        whole page, not a rectangle on its own."""
+
+        value = sample_extraction().model_dump(mode="json")
+        value["body_paragraphs"][0]["bounding_box"] = dict(self.PAGE_280)
+
+        page = ManuscriptPageExtraction.model_validate(value)
+
+        self.assertIn("ɔ́dɔ", page.body_paragraphs[0].text)
+        box = page.body_paragraphs[0].bounding_box
+        self.assertAlmostEqual(box.y + box.height, 1.0, places=9)
+        self.assertAlmostEqual(box.height, 0.03, places=9)
+
+    def test_everything_but_the_overrun_is_left_alone(self) -> None:
+        """Trimming is not redrawing: only the side that overran moves."""
+
+        box = BoundingBox(**self.PAGE_280)
+        self.assertEqual((box.x, box.y, box.width), (0.216, 0.97, 0.623))
+
+    def test_a_box_that_fits_is_untouched(self) -> None:
+        for case in (
+            {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0},
+            {"x": 0.2, "y": 0.3, "width": 0.4, "height": 0.4},
+        ):
+            with self.subTest(**case):
+                box = BoundingBox(**case)
+                self.assertEqual(box.width, case["width"])
+                self.assertEqual(box.height, case["height"])
+
+    def test_the_right_edge_is_trimmed_like_the_bottom(self) -> None:
+        box = BoundingBox(x=0.8, y=0.1, width=0.5, height=0.2)
+        self.assertAlmostEqual(box.width, 0.2, places=9)
+        self.assertEqual(box.height, 0.2)
+
+    def test_a_box_trimmed_away_is_nothing_rather_than_dust(self) -> None:
+        """Subtracting floats leaves 5.5e-17 where nought belongs, and the
+        facsimile planner skips a box only when a side is ``<= 0``. Dust
+        would send it to set a paragraph in a rectangle a quintillionth of
+        a page tall."""
+
+        box = BoundingBox(x=1.0, y=1.0, width=0.2, height=0.2)
+        self.assertEqual(box.width, 0.0)
+        self.assertEqual(box.height, 0.0)
+
+    def test_a_box_is_never_the_reason_a_reading_is_refused(self) -> None:
+        """Whatever the reader says about the rectangle, the words stay."""
+
+        for case in (
+            {"x": 0.9, "y": 0.9, "width": 1.0, "height": 1.0},
+            {"x": 0.0, "y": 0.999, "width": 0.5, "height": 0.5},
+            dict(self.PAGE_280),
+        ):
+            with self.subTest(**case):
+                value = sample_extraction().model_dump(mode="json")
+                value["body_paragraphs"][0]["bounding_box"] = dict(case)
+                page = ManuscriptPageExtraction.model_validate(value)
+                box = page.body_paragraphs[0].bounding_box
+                self.assertLessEqual(box.x + box.width, 1.0)
+                self.assertLessEqual(box.y + box.height, 1.0)
+                self.assertIn("ɔ́dɔ", page.body_paragraphs[0].text)
+
+
 class LayoutPersistenceTests(unittest.TestCase):
     def test_invalid_model_copy_cannot_replace_saved_layout(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

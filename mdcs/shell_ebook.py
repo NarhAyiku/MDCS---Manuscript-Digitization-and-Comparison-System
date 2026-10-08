@@ -216,9 +216,19 @@ def render(store: ProjectStore) -> None:
     # The studio's book list belongs to the studio's own storage. The cloud
     # view lists its own books on its own page, and showing both at once
     # would be two lists of different books under one heading.
-    books = _render_studio_sidebar(store) if view == _VIEW_STUDIO else []
+    #
+    # The rule below closes the list off, so it is drawn with the list and
+    # not on its own. Drawn unconditionally it fenced an empty band of
+    # sidebar in the cloud view — two lines with nothing between them,
+    # which reads as something that failed to load rather than as nothing
+    # to show. That band moved rather than appeared when the "where should
+    # this be read" radio was removed, and it was the radio that had been
+    # hiding it.
+    books: list[dict] = []
+    if view == _VIEW_STUDIO:
+        books = _render_studio_sidebar(store)
+        st.sidebar.divider()
 
-    st.sidebar.divider()
     appearance.render_control(what="studio")
     st.sidebar.divider()
     if view == _VIEW_STUDIO:

@@ -147,3 +147,7 @@ DONE. Nothing here is approved for work until the owner says so.
 
 ### T-027 — One reading route: the cloud, no 'where' question (owner, 2026-10-08)
 - **Priority:** P1 · **Status:** DONE — live 14:42 GMT at `bf409d1` (PR #25; BUILD_STATUS step 31).
+
+### T-028 — One rectangle past the page edge lost a page and kept the book a draft (owner, 2026-10-08)
+- **Priority:** P0 · **Status:** DONE in code on `fix/page-box-overflow` (PR #28), merged on the owner's word. Page 280 of Volume Two (Part II) (book `2782009f`) failed on `BoundingBox` validation, not on its photograph; one unread page makes the whole 1,104-page edition a draft. `BoundingBox` now trims to the page edge; the cloud sidebar's empty band and four bracketed-plural sentences fixed alongside. 1,427 tests pass, new regression tests fail without each fix. **Still to do after the merge and deploy:** re-read page 280 (~4¢) so the volume stops being a draft. **Not done:** ~12 more `page(s)` sentences in `mdcs/complete_book.py`'s assembler notices, which show in the same ledger — named in the PR, left for a change of their own.
+

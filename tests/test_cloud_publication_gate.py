@@ -343,7 +343,9 @@ class FilenameTests(GateCase):
         book_id = self.a_book(pages=3, failed=(2,), status="failed")
         app = self.open(book_id)
         notes = self.notes(app)
-        self.assertIn("1 page(s) have no reading at all", notes)
+        # One page, said as one: the sentence counts now.
+        self.assertIn("1 page has no reading at all", notes)
+        self.assertIn("Until it is read", notes)
         self.assertIn("named as one", notes)
         self.assertIn(
             "keep these files a draft",

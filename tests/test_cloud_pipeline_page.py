@@ -430,9 +430,9 @@ class AddingToABookTests(DownloadTests):
             )
         app = self.open_at(book_id)
         self.assertTrue(app.warning, "nothing said the book was short")
-        self.assertIn("2 file(s)", app.warning[0].value)
+        self.assertIn("2 files you sent", app.warning[0].value)
         self.assertIn(
-            "Add those 2 page(s) to the book",
+            "Add those 2 pages to the book",
             [button.label for button in app.button],
         )
 
@@ -884,6 +884,63 @@ class PartialExportTests(DownloadTests):
         self.assertIn("fonts-dejavu", app.error[0].value)
 
 
+class SentencesThatCountTests(DownloadTests):
+    """What the page says when there is exactly one of something.
+
+    The owner's 1,104-page volume lost a single page and the page told
+    them "1 page(s) could not be read. They stay in the book" — two lines
+    above a block that had been pluralising properly all along.
+    """
+
+    def a_book_with_one_lost_page(self) -> str:
+        book_id = self.a_read_book()
+        from mdcs.cloud import db as cloud_db
+
+        self.database.create_page_stubs(
+            book_id,
+            [cloud_db.PageStub(page_number=2, source_key="k2", source_index=1)],
+        )
+        self.database.write_page_failure(
+            book_id=book_id,
+            page_number=2,
+            error="The online page reconstruction request failed.",
+        )
+        self.database.set_book_status(book_id, "complete", total_pages=2)
+        return book_id
+
+    def captions_of(self, app) -> str:
+        return "\n".join(
+            element.value for element in app.caption if element.value
+        )
+
+    def test_one_lost_page_is_spoken_of_as_one(self) -> None:
+        app = AppTest.from_function(page_script, default_timeout=60)
+        app.session_state["cloud_open_book_id"] = self.a_book_with_one_lost_page()
+        app.run()
+        self.assertEqual(list(app.exception), [])
+
+        said = self.captions_of(app)
+        self.assertIn("1 page could not be read.", said)
+        self.assertIn("It stays in the book as a marked gap", said)
+
+    def test_this_page_never_speaks_in_bracketed_plurals(self) -> None:
+        """`page(s)` is the shape of a sentence that was not written for the
+        number it is about to be given.
+
+        Scoped to what this page says in its own voice. The bullets under
+        "Before you download" are the assembler's notices, written in
+        `mdcs.complete_book`, which still has about a dozen of these — a
+        separate change, in a file this one does not touch.
+        """
+
+        app = AppTest.from_function(page_script, default_timeout=60)
+        app.session_state["cloud_open_book_id"] = self.a_book_with_one_lost_page()
+        app.run()
+        for element in list(app.caption) + list(app.warning):
+            self.assertNotIn("page(s)", element.value or "")
+            self.assertNotIn("file(s)", element.value or "")
+
+
 class WhoseBooksAreListedTests(ConfiguredTests):
     """A visitor with no usable identity must be shown nothing, not everything.
 
@@ -1128,6 +1185,46 @@ class StudioIsUnchangedTests(unittest.TestCase):
             [radio.label for radio in app.radio],
         )
         self.assertEqual(app.title[0].value, "Cloud reading")
+
+    def test_the_cloud_sidebar_has_no_empty_band_in_it(self) -> None:
+        """Two rules with nothing between them read as something that failed
+        to load, not as nothing to show.
+
+        There is nothing between them because this view has nothing to put
+        there: it draws no book list — its books are listed on its own page
+        — and, since the owner had the "where should this be read" radio
+        removed, no radio either.
+        """
+
+        app = self._app(CLOUD_ENVIRONMENT)
+        self.assertEqual(list(app.exception), [])
+        self.assertEqual(
+            self.empty_bands(app), [], f"{self.sidebar_shape(app)}"
+        )
+
+    def test_the_studio_sidebar_has_none_either(self) -> None:
+        """A deployment with no bucket sees the studio, which does have a
+        list to divide off."""
+
+        app = self._app({})
+        self.assertEqual(list(app.exception), [])
+        self.assertEqual(
+            self.empty_bands(app), [], f"{self.sidebar_shape(app)}"
+        )
+
+    def sidebar_shape(self, app) -> str:
+        return " ".join(type(element).__name__ for element in app.sidebar)
+
+    def empty_bands(self, app) -> list:
+        """Where one divider is followed immediately by another."""
+
+        kinds = [type(element).__name__ for element in app.sidebar]
+        self.assertIn("Divider", kinds, "the sidebar stopped dividing itself")
+        return [
+            index
+            for index, (first, second) in enumerate(zip(kinds, kinds[1:]))
+            if first == "Divider" and second == "Divider"
+        ]
 
 
 if __name__ == "__main__":  # pragma: no cover

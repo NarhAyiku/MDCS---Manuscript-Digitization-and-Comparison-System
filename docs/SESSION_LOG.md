@@ -97,6 +97,16 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-073 — 2026-10-08 14:51 GMT — Claude — session-end
+
+- **Repository:** `fix/page-box-overflow` at `8882fa1` ("Record the lost page and what it cost"), working tree clean
+- **Done:**
+  - Owner showed the Cloud reading page for Volume Two (Part II) and asked what was wrong. Three things were. (1) The headline: page 280 (0279-upload) is a gap in the book not because of its photograph but because of mdcs/layout.py. The reader returned a footnote box x=0.216 y=0.97 w=0.623 h=0.068; 0.97+0.068=1.038 against BoundingBox's limit of 1.000001, so pydantic failed the whole ManuscriptPageExtraction and every paragraph of a page that had been read perfectly well was discarded. attempts=1 and a retry would have been refused the same way. The cost was never one page: review.failed_pages makes the book a draft and names the files as one, so one rectangle held back the finished edition of all 1,104 pages. Fixed by trimming the box to the page edge instead of raising, which is already what mdcs.vlm does when it crops and what the facsimile planner assumes (it skips a box with no area); _trimmed snaps a side trimmed to nothing to exactly 0.0 because float subtraction leaves 5.5e-17 and the planner's guard is <= 0. (2) The cloud sidebar drew the divider that closes off a book list plus the divider that opens the appearance control, with no list between them in cloud view — an empty band. (3) Four sentences said '1 page(s) ... They stay'; they now agree with their number.
+  - Corrected my own first reading before reporting it: I took the review warning (473 sections across 451 pages) for near-total flagging, which would have been alarming on a 452-page book. The book is 1,104 pages — 652 clean, 431 with exactly one unclear word, 18 with two, 2 with three, so 41% of pages carry one mark. Ordinary, and said so. The 'Checking the book before it is offered…' spinner is also not a hang: it is the real assembly, documented at about a minute per 750 sheets.
+- **Verified:** Full suite on the branch: 1,427 passed, 211 subtests, 0 failed (.venv/bin/python -m pytest tests -q). Each new test was run against the unfixed code first and fails there — box trimming, singular wording and the sidebar band all go red without their fix. Two existing tests asserted the old strings ('1 page(s) have no reading at all', '2 file(s)') and were updated. pyflakes clean on all six changed files. The trim was checked against page 280's real numbers: height 0.068 -> 0.03, x/y/width untouched, exact fits unchanged, a box starting at the page edge collapses to exactly 0.0. Evidence for the diagnosis came from read-only queries against the live database (page status counts, the full error text, the unclear-count distribution).
+- **Open / next:** PR #28 open on fix/page-box-overflow, four commits, NOT merged and NOT deployed — the owner merges. After the merge and deploy: re-read page 280 of book 2782009f (~4c) so the volume stops being a draft; it cannot succeed before then because the old validator would refuse the same answer again. Not done and named in the PR: about a dozen more page(s) sentences in mdcs/complete_book.py's assembler notices, which show in the same pre-download ledger and want their own change; also two file(s) strings in cloud_pipeline's upload panel, left alone because a peer window holds that area. Built in a worktree at scratchpad/wt-box: the shared checkout had feature/review-triage checked out by another window, so no branch was switched under it.
+- **Records updated:** ERROR_LEARNING: EL-150 added plus the last-reviewed line. BUILD_STATUS: step 31. TASKS: T-027. All four committed on the branch, so they travel with the PR rather than landing on main.
+
 ## S-072 — 2026-10-08 14:43 GMT — Claude — session-end
 
 - **Repository:** `docs/one-route-live` at `bf409d1` ("Merge pull request from NarhAyiku/fix/one-reading-route"), working tree 2 modified
@@ -104,6 +114,7 @@ the entry.
 - **Verified:** Suite 1404 passed, 206 subtests, 0 failed (gated). Live at bf409d1: /?app=ebook 200, health 200. mdcs_sessions newest row: created 14:23:20, last_seen 14:24:22 (restored).
 - **Open / next:** Owner-only, still outstanding: delete the mdcs-site Render service; delete MDCS_OAUTH_PROVIDERS from the service. Owner to pick the next fidelity item from T-020 (recommended: a visual check scoring a finished page against its photograph). Follow-ups unchanged: app BRAND_SERIF to Charis; Google Ads deferred.
 - **Records updated:** BUILD_STATUS step 30 (proof obtained) and step 31; TASKS T-026 proven, T-027; SESSION_LOG this entry.
+
 
 ## S-071 — 2026-10-08 14:20 GMT — Claude — session-end
 
