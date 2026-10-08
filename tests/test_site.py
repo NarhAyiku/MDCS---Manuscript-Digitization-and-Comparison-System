@@ -290,6 +290,9 @@ class OneOriginTests(unittest.TestCase):
             ),
         )
         pages = build_site.load_pages({"page": [home, SiteBuildTests._entry()]})
+        # load_pages read the real home.html, whose links name pages this
+        # two-page set does not have; the test is about the second page.
+        pages[0].body = "<h1>Home</h1>"
         pages[1].body = (
             '<h1>Only one</h1><a href="/?app=ebook">in</a><a href="/elsewhere/">out</a>'
         )
