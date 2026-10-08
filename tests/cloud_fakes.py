@@ -147,6 +147,19 @@ class FakeDatabase:
     def ensure_correction_columns(self) -> None:
         self.schema_checks += 1
 
+    def ensure_title_columns(self) -> None:
+        self.title_checks = getattr(self, "title_checks", 0) + 1
+
+    def set_book_title(self, book_id: str, title: str) -> None:
+        self.books[book_id]["title"] = title.strip() or "Untitled book"
+        self.books[book_id]["updated_at"] = datetime.now(timezone.utc)
+
+    def set_detected_title(self, book_id: str, title: str) -> None:
+        self.books[book_id]["detected_title"] = title.strip()
+
+    def detected_title(self, book_id: str) -> str | None:
+        return self.books[book_id].get("detected_title")
+
     # -- books -----------------------------------------------------------
 
     def create_book(
@@ -541,6 +554,7 @@ class FakeDatabase:
     BookProgress = real_db.BookProgress
     BOOK_STATUSES = real_db.BOOK_STATUSES
     PAGE_STATUSES = real_db.PAGE_STATUSES
+    UNTITLED_CLOUD_BOOK = real_db.UNTITLED_CLOUD_BOOK
 
     def database_configured(self) -> bool:
         return True

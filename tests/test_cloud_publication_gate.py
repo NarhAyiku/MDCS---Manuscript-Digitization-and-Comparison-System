@@ -315,6 +315,11 @@ class SignOffTests(GateCase):
 
 
 class FilenameTests(GateCase):
+    # These books are created as "Kasa Bi" and their pages carry no title
+    # page, so the typed name is the file name. Until 2026-10-08 it was
+    # slugged to "kasa-bi"; the owner asked for the books' actual names on
+    # the files (EL-144), so the name is now kept as typed, spaces and
+    # capitals included. The -draft rule (EL-123) is unchanged.
     def test_the_files_are_a_draft_until_signed_off_and_the_edition_after(
         self,
     ) -> None:
@@ -322,16 +327,16 @@ class FilenameTests(GateCase):
         app = self.open(book_id)
         self.assertEqual(
             self.names_offered(lambda: self.prepare(app)),
-            ["kasa-bi-draft.docx", "kasa-bi-draft.pdf"],
+            ["Kasa Bi-draft.docx", "Kasa Bi-draft.pdf"],
         )
         self.assertEqual(
             self.names_offered(lambda: self.sign_off(app, book_id)),
-            ["kasa-bi.docx", "kasa-bi.pdf"],
+            ["Kasa Bi.docx", "Kasa Bi.pdf"],
         )
         # And back, if the tick is taken away.
         self.assertEqual(
             self.names_offered(lambda: self.sign_off(app, book_id, False)),
-            ["kasa-bi-draft.docx", "kasa-bi-draft.pdf"],
+            ["Kasa Bi-draft.docx", "Kasa Bi-draft.pdf"],
         )
 
     def test_a_book_with_an_unread_page_is_only_ever_a_draft(self) -> None:
@@ -347,7 +352,7 @@ class FilenameTests(GateCase):
         self.prepare(app)
         self.assertEqual(
             self.names_offered(lambda: self.sign_off(app, book_id)),
-            ["kasa-bi-draft.docx", "kasa-bi-draft.pdf"],
+            ["Kasa Bi-draft.docx", "Kasa Bi-draft.pdf"],
         )
         downloads = self.downloads(app)
         self.assertTrue(downloads)
@@ -362,11 +367,11 @@ class AdapterUnitTests(unittest.TestCase):
     def test_the_draft_suffix_goes_on_before_the_extension(self) -> None:
         self.assertEqual(
             store_adapter.export_filename("Kasa Bi", "docx", signed_off=False),
-            "kasa-bi-draft.docx",
+            "Kasa Bi-draft.docx",
         )
         self.assertEqual(
             store_adapter.export_filename("Kasa Bi", "pdf", signed_off=True),
-            "kasa-bi.pdf",
+            "Kasa Bi.pdf",
         )
 
     def test_a_long_title_cannot_squeeze_the_suffix_out(self) -> None:

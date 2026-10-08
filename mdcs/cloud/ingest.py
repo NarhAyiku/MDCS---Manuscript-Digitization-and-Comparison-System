@@ -62,6 +62,12 @@ INSPECTOR_SCRIPT = APP_ROOT / "scripts" / "mdcs_inspect_upload.py"
 #: 550 bytes of JSON per slot and under 90.
 DEFAULT_UPLOAD_SLOTS = 1200
 
+#: How many slots past the last one used an "Add missing pages" panel is
+#: given for photographs that were never part of the original selection
+#: (EL-144). The forgiving panel puts each such file after every existing
+#: slot, so the pool has to reach past them.
+FILL_HEADROOM_SLOTS = 300
+
 #: The ceiling on that pool, whatever a caller asks for. At this size the
 #: payload is a few hundred kilobytes, which is the point where inlining it
 #: into the page stops being free.
@@ -166,6 +172,11 @@ class UploadSession:
     #: other destination.
     active_ticket: objects.PresignedUpload | None = None
     done_ticket: objects.PresignedUpload | None = None
+    #: Where this visit records what it was given to send — each chosen
+    #: file's name, size, last-modified time and the slot it was placed in
+    #: (EL-144). One per visit, rewritten by the panel as a superset each
+    #: time it is used, so a later visit never overwrites an earlier one's.
+    manifest_ticket: objects.PresignedUpload | None = None
     #: The slot this visit's first file goes to. Non-zero when the book
     #: already holds files from an earlier visit.
     first_slot: int = 0
@@ -210,6 +221,10 @@ class UploadSession:
                 "active": _ticket_payload(self.active_ticket),
                 "done": _ticket_payload(self.done_ticket),
             }
+            if self.manifest_ticket is not None:
+                payload["control"]["manifest"] = _ticket_payload(
+                    self.manifest_ticket
+                )
         return payload
 
 
@@ -393,6 +408,147 @@ def _marker_counts(key: str) -> dict[str, int | None]:
     }
 
 
+#: The marker kinds that are not heartbeats. ``upload_activity`` reads only
+#: ``active`` and ``done``; these two sit beside them in the control prefix
+#: and are skipped by it, which is what lets them be added without touching
+#: the rule that decides whether a browser is still sending.
+#:
+#: ``manifest`` is the panel's record of one visit's selection (EL-144).
+#: Slots are stored as ``NNNN-upload`` keys, so before it existed the server
+#: knew a file only by its place and its size, never by its name — which is
+#: why finishing an interrupted upload had to ask for the identical full set
+#: again, first file to last, and refused anything else.
+#:
+#: ``waive`` is a person's decision to carry on without the files still
+#: missing (EL-144): the numbered places it names stop counting against the
+#: book. Written by the server, never by the browser.
+MANIFEST_MARKER = "manifest"
+WAIVER_MARKER = "waive"
+
+
+@dataclass(frozen=True)
+class UploadPromise:
+    """Everything the control prefix says a book's selection should hold.
+
+    ``manifest`` is every file any visit recorded choosing, each as
+    ``{"name", "size", "lastModified", "slot", "added"}``; ``waived`` is the
+    numbered places a person chose to carry on without. Both are empty for
+    a book uploaded before manifests existed, and everything that reads
+    them then behaves exactly as it did before (EL-144).
+    """
+
+    manifest: tuple[dict[str, Any], ...] = ()
+    waived: frozenset[int] = frozenset()
+
+    @property
+    def slots(self) -> frozenset[int]:
+        return frozenset(int(entry["slot"]) for entry in self.manifest)
+
+    @property
+    def added_slots(self) -> frozenset[int]:
+        return frozenset(
+            int(entry["slot"]) for entry in self.manifest if entry.get("added")
+        )
+
+
+def upload_promise(book_id: str) -> UploadPromise:
+    """Read every manifest and waiver this book's uploads have left.
+
+    The same shape as :func:`upload_activity`: one listing of the control
+    prefix, then a small GET for each object of interest. Any failure —
+    an unreachable bucket, an object that is not the JSON it should be —
+    yields what it could read and nothing invented, so a book never looks
+    *more* complete because a manifest could not be fetched: the upload
+    markers' ``expected`` still guards it.
+    """
+    try:
+        markers = objects.list_objects(objects.control_prefix(book_id))
+    except Exception:
+        return UploadPromise()
+    manifest: list[dict[str, Any]] = []
+    waived: set[int] = set()
+    for marker in markers:
+        kind = marker.key.rsplit("/", 1)[-1].rpartition(".")[2]
+        if kind not in {MANIFEST_MARKER, WAIVER_MARKER}:
+            continue
+        body = _marker_body(marker.key)
+        if kind == WAIVER_MARKER:
+            for slot in body.get("slots") or []:
+                if isinstance(slot, int) and slot >= 0:
+                    waived.add(slot)
+            continue
+        for entry in body.get("files") or []:
+            if not isinstance(entry, dict):
+                continue
+            slot = entry.get("slot")
+            size = entry.get("size")
+            if not isinstance(slot, int) or slot < 0:
+                continue
+            manifest.append(
+                {
+                    "name": str(entry.get("name") or ""),
+                    "size": int(size) if isinstance(size, (int, float)) else 0,
+                    "lastModified": (
+                        int(entry["lastModified"])
+                        if isinstance(entry.get("lastModified"), (int, float))
+                        else 0
+                    ),
+                    "slot": slot,
+                    "added": bool(entry.get("added")),
+                }
+            )
+    return UploadPromise(manifest=tuple(manifest), waived=frozenset(waived))
+
+
+def _marker_body(key: str) -> dict[str, Any]:
+    """A control object's JSON body, or an empty dict when it has none."""
+    try:
+        raw = objects.get_bytes(key)
+    except Exception:
+        return {}
+    if not raw:
+        return {}
+    try:
+        body = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def carry_on_without_missing(book_id: str, upload_batch: str) -> int:
+    """Let a book go on without the files its selection still lacks.
+
+    The person's explicit choice, from the "Carry on without the N missing
+    pages" button (EL-144). Without it, a selection whose numbered places
+    are not all filled is held back for ever — on purpose, because a book
+    bound short and presented as finished is the failure EL-109 and EL-127
+    exist to prevent. This records the places missing *now* as waived, in a
+    control object of its own, so that rule is not loosened for anything
+    else: a file that fails later is still waited for. The gap notices
+    (EL-131/142) name the missing printed pages once the book is read, and
+    a waived place that is sent later is picked up like any late arrival.
+
+    Returns how many places were waived.
+    """
+    gaps = upload_gaps(book_id, upload_batch)
+    if not gaps.missing:
+        return 0
+    key = objects.upload_marker_key(
+        book_id, f"carry-on-{uuid.uuid4().hex[:12]}", WAIVER_MARKER
+    )
+    objects.put_bytes(
+        key,
+        json.dumps(
+            {
+                "slots": list(gaps.missing),
+                "at": datetime.now(timezone.utc).isoformat(),
+            }
+        ).encode("utf-8"),
+        content_type="application/json",
+    )
+    return len(gaps.missing)
+
+
 @dataclass(frozen=True)
 class InspectionResult:
     """What one run of the inspection task established."""
@@ -468,6 +624,10 @@ def _mint_session(
             objects.upload_marker_key(book_id, visit, "done"),
             content_type=UPLOAD_CONTENT_TYPE,
         ),
+        manifest_ticket=objects.presigned_upload(
+            objects.upload_marker_key(book_id, visit, MANIFEST_MARKER),
+            content_type=UPLOAD_CONTENT_TYPE,
+        ),
         first_slot=start,
     )
 
@@ -525,6 +685,19 @@ def open_upload_destinations(
     bucket, so the new files land after the existing pages instead of on top
     of them. It costs one listing, which is why it is not the default for
     the ordinary case of a browser that reloaded before sending anything.
+
+    **"Add missing pages" (EL-144).** When the book's uploads left
+    manifests, the fill payload also carries them (``manifest``) and the
+    first slot after every one already used (``next_slot``), and the panel
+    is forgiving instead of exacting: it takes *any* selection — the whole
+    folder, part of it, the folder plus extra photographs — and decides per
+    file by name and size whether it is already stored (skipped), promised
+    but missing (sent to its own slot) or new (given a slot after every
+    existing one and marked added, so assembly places it by its printed
+    page number, EL-142). A book uploaded before manifests existed has none,
+    and keeps the position-based fill above exactly as it was: without the
+    names, a file's position in the identical set is the only thing that
+    says where it belongs.
     """
     if fill:
         found = discover_uploads(book_id, upload_batch)
@@ -534,13 +707,27 @@ def open_upload_destinations(
             if objects.slot_of(item.key) >= 0
         }
         expected = upload_activity(book_id).expected
-        pool = max(int(slot_count), int(expected or 0), max(stored, default=-1) + 1)
+        promise = upload_promise(book_id)
+        next_slot = max(
+            int(expected or 0),
+            max(stored, default=-1) + 1,
+            max(promise.slots, default=-1) + 1,
+        )
+        # Room for the extra photographs a forgiving selection may bring,
+        # after every slot already used. A book with no manifest gets the
+        # position-based fill, which takes only the identical set, so its
+        # pool is sized exactly as before.
+        headroom = FILL_HEADROOM_SLOTS if promise.manifest else 0
+        pool = max(int(slot_count), next_slot + headroom)
         payload = _mint_session(book_id, upload_batch, pool, first_slot=0).as_payload()
         payload["fill"] = True
         payload["stored"] = stored
         payload["expected"] = expected
+        payload["manifest"] = list(promise.manifest)
+        payload["next_slot"] = next_slot
+        payload["waived"] = sorted(promise.waived)
         return payload
-    return _mint_session(
+    payload = _mint_session(
         book_id,
         upload_batch,
         slot_count,
@@ -548,6 +735,11 @@ def open_upload_destinations(
             next_free_slot(book_id, upload_batch) if continuing else 0
         ),
     ).as_payload()
+    if continuing:
+        # The panel records these files as added in its manifest, so a later
+        # "Add missing pages" knows them and places them by folio (EL-142).
+        payload["continuing"] = True
+    return payload
 
 
 def discover_uploads(
@@ -598,6 +790,17 @@ def _added_source_keys(
     from mdcs.cloud.store_adapter import added_source_keys
 
     keys = added_source_keys(book)
+    # A file the panel itself recorded as added (EL-144) — an extra
+    # photograph chosen alongside the folder in "Add missing pages", or a
+    # file sent through "Add more pages to this book" — is added whether or
+    # not the book had been planned yet: it was given a slot after every
+    # file of the original selection, and only its printed page number can
+    # say where it belongs.
+    added_slots = upload_promise(book_id).added_slots
+    if added_slots:
+        keys.update(
+            item.key for item in found if objects.slot_of(item.key) in added_slots
+        )
     if not planned:
         return keys
     boundary = max(
@@ -1036,7 +1239,10 @@ def uploads_have_settled(
 
 
 def upload_selection_complete(
-    found: Sequence[objects.StoredObject], expected: int | None
+    found: Sequence[objects.StoredObject],
+    expected: int | None,
+    *,
+    promise: UploadPromise | None = None,
 ) -> bool:
     """Whether every numbered place in a browser selection reached storage.
 
@@ -1048,18 +1254,34 @@ def upload_selection_complete(
     ``expected=None`` is a markerless upload made by the older panel. There
     is no promised target to enforce for it, so the settle timer remains its
     only witness.
+
+    ``promise`` adds what the manifests name and takes away what a person
+    chose to carry on without (EL-144). Without one, the rule is unchanged.
     """
-    if expected is None:
-        return True
-    target = max(0, int(expected))
-    if target == 0:
+    promise = promise or UploadPromise()
+    if expected is None and not promise.manifest:
         return True
     slots = {
         objects.slot_of(item.key)
         for item in found
         if objects.slot_of(item.key) >= 0 and item.size > 0
     }
-    return all(slot in slots for slot in range(target))
+    return not _missing_slots(slots, expected, promise)
+
+
+def _missing_slots(
+    filled: set[int], expected: int | None, promise: UploadPromise
+) -> tuple[int, ...]:
+    """The promised places not yet filled, less the ones waived (EL-144).
+
+    Promised is every slot below ``expected`` — the rule since EL-109 — and
+    every slot a manifest names, which is the same set for any upload the
+    new panel made and a stricter one if a manifest outlives a marker.
+    """
+    required = set(range(max(0, int(expected or 0)))) | set(promise.slots)
+    return tuple(
+        sorted(slot for slot in required - filled if slot not in promise.waived)
+    )
 
 
 @dataclass(frozen=True)
@@ -1083,6 +1305,13 @@ class UploadGaps:
     stored: int
     missing: tuple[int, ...] = ()
     live: bool = False
+    #: Places a person chose to carry on without and that are still empty
+    #: (EL-144). Not in ``missing``: the book no longer waits for them, but
+    #: they can still be sent through "Add missing pages".
+    waived: tuple[int, ...] = ()
+    #: Whether the uploads left manifests, so "Add missing pages" can take
+    #: any selection rather than only the identical full set.
+    manifested: bool = False
 
     @property
     def complete(self) -> bool:
@@ -1097,21 +1326,25 @@ def upload_gaps(book_id: str, upload_batch: str) -> UploadGaps:
     upload, and a cached answer would be the one thing it must not give.
     """
     activity = upload_activity(book_id)
+    promise = upload_promise(book_id)
     found = discover_uploads(book_id, upload_batch)
     filled = {
         objects.slot_of(item.key)
         for item in found
         if objects.slot_of(item.key) >= 0 and item.size > 0
     }
-    if activity.expected is None:
+    if activity.expected is None and not promise.manifest:
         return UploadGaps(expected=None, stored=len(filled), live=activity.live)
-    target = max(0, int(activity.expected))
-    missing = tuple(slot for slot in range(target) if slot not in filled)
+    target = max(int(activity.expected or 0), max(promise.slots, default=-1) + 1)
+    missing = _missing_slots(filled, target, promise)
+    waived = tuple(sorted(promise.waived - filled))
     return UploadGaps(
         expected=target,
         stored=len(filled),
         missing=missing,
         live=activity.live,
+        waived=waived,
+        manifested=bool(promise.manifest),
     )
 
 
@@ -1194,7 +1427,12 @@ def advance_book(book_id: str) -> str:
         # slots then present into another partial book. If a target is known,
         # every target slot must exist; otherwise the book stays resumable and
         # no partial edition is presented as finished (EL-109).
-        selection_complete = upload_selection_complete(found, activity.expected)
+        # A person's "Carry on without the missing pages" is honoured here
+        # and nowhere looser: only the places it named stop counting
+        # (EL-144).
+        selection_complete = upload_selection_complete(
+            found, activity.expected, promise=upload_promise(book_id)
+        )
         if not selection_complete:
             return "upload-interrupted"
         # When the browser told us the selection size, complete numbered-slot
@@ -1388,6 +1626,12 @@ __all__ = [
     "open_upload_destinations",
     "upload_gaps",
     "UploadGaps",
+    "upload_promise",
+    "UploadPromise",
+    "carry_on_without_missing",
+    "FILL_HEADROOM_SLOTS",
+    "MANIFEST_MARKER",
+    "WAIVER_MARKER",
     "describe_slots",
     "refusal_sentence",
     "start_inspection",

@@ -1742,3 +1742,172 @@ class TheSevenHundredPageBookTests(IngestTestCase):
         self.assertEqual(
             self.database.book_progress(self.book_id).pending, 37
         )
+
+
+class AddMissingPagesTests(IngestTestCase):
+    """EL-144: the owner's "Add missing pages" after the internet cuts out.
+
+    Every visit records what it chose in a manifest; the server reads them
+    all, says what is still missing, and lets a person carry on without it.
+    """
+
+    added_keys = LateArrivalTests.added_keys
+
+    def a_manifest(self, session, visit: str, files: list[tuple]) -> None:
+        self.store.put(
+            objects.upload_marker_key(
+                session.book_id, visit, ingest.MANIFEST_MARKER
+            ),
+            json.dumps(
+                {
+                    "visit": visit,
+                    "files": [
+                        {
+                            "name": name,
+                            "size": size,
+                            "lastModified": 1,
+                            "slot": slot,
+                            "added": added,
+                        }
+                        for name, size, slot, added in files
+                    ],
+                }
+            ).encode("utf-8"),
+            age_seconds=600.0,
+        )
+
+    def a_marker(self, session, kind: str, expected: int, stored: int) -> None:
+        self.store.put(
+            objects.upload_marker_key(session.book_id, "v1", kind),
+            json.dumps(
+                {"expected": expected, "stored": stored, "failed": expected - stored}
+            ).encode("utf-8"),
+            age_seconds=600.0,
+        )
+
+    def test_every_visit_is_handed_a_manifest_destination_of_its_own(self) -> None:
+        session = self.a_book()
+        key = session.as_payload()["control"]["manifest"]["key"]
+        self.assertTrue(key.startswith(objects.control_prefix(session.book_id)))
+        self.assertTrue(key.endswith(".manifest"))
+        again = ingest.open_upload_destinations(
+            session.book_id, session.upload_batch, slot_count=2
+        )
+        self.assertNotEqual(key, again["control"]["manifest"]["key"])
+
+    def test_manifests_from_several_visits_are_all_read(self) -> None:
+        session = self.a_book()
+        self.a_manifest(session, "v1", [("a.jpg", 3, 0, False), ("b.jpg", 3, 1, False)])
+        self.a_manifest(session, "v2", [("extra.jpg", 5, 2, True)])
+        promise = ingest.upload_promise(session.book_id)
+        self.assertEqual(
+            sorted(entry["name"] for entry in promise.manifest),
+            ["a.jpg", "b.jpg", "extra.jpg"],
+        )
+        self.assertEqual(promise.slots, {0, 1, 2})
+        self.assertEqual(promise.added_slots, {2})
+        # A manifest is not a heartbeat: it never makes an upload look live
+        # or finished.
+        self.assertFalse(ingest.upload_activity(session.book_id).known)
+
+    def test_the_fill_payload_carries_the_manifests_and_room_for_new_files(
+        self,
+    ) -> None:
+        session = self.a_book()
+        for slot in (0, 2):
+            self.upload(session, slot, a_photograph())
+        self.a_marker(session, "done", 4, 2)
+        self.a_manifest(
+            session, "v1", [(n, 3, s, False) for s, n in enumerate("abcd")]
+        )
+        payload = ingest.open_upload_destinations(
+            session.book_id, session.upload_batch, slot_count=4, fill=True
+        )
+        self.assertEqual(len(payload["manifest"]), 4)
+        self.assertEqual(payload["next_slot"], 4)
+        self.assertEqual(payload["waived"], [])
+        self.assertEqual(
+            len(_expand_pool(payload["pool"])), 4 + ingest.FILL_HEADROOM_SLOTS
+        )
+
+    def test_a_book_from_before_manifests_keeps_the_position_fill(self) -> None:
+        session = self.a_book()
+        for slot in (0, 2):
+            self.upload(session, slot, a_photograph())
+        self.a_marker(session, "done", 4, 2)
+        payload = ingest.open_upload_destinations(
+            session.book_id, session.upload_batch, slot_count=4, fill=True
+        )
+        self.assertEqual(payload["manifest"], [])
+        self.assertEqual(len(_expand_pool(payload["pool"])), 4)
+        self.assertEqual(
+            ingest.upload_gaps(session.book_id, session.upload_batch).missing,
+            (1, 3),
+        )
+
+    def test_a_manifested_place_beyond_the_marker_is_still_waited_for(
+        self,
+    ) -> None:
+        # An extra photograph recorded in a manifest whose PUT never landed.
+        session = self.a_book()
+        for slot in range(4):
+            self.upload(session, slot, a_photograph())
+        self.a_marker(session, "done", 4, 4)
+        self.a_manifest(session, "v2", [("extra.jpg", 5, 4, True)])
+        with patch.object(ingest, "start_inspection") as inspection:
+            self.assertEqual(
+                ingest.advance_book(session.book_id), "upload-interrupted"
+            )
+        inspection.assert_not_called()
+        self.assertEqual(
+            ingest.upload_gaps(session.book_id, session.upload_batch).missing,
+            (4,),
+        )
+
+    def test_carrying_on_lets_a_short_book_proceed(self) -> None:
+        session = self.a_book()
+        for slot in (0, 1, 3):
+            self.upload(session, slot, a_photograph())
+        self.a_marker(session, "done", 4, 3)
+        with patch.object(ingest, "start_inspection") as inspection:
+            self.assertEqual(
+                ingest.advance_book(session.book_id), "upload-interrupted"
+            )
+            self.assertEqual(
+                ingest.carry_on_without_missing(
+                    session.book_id, session.upload_batch
+                ),
+                1,
+            )
+            gaps = ingest.upload_gaps(session.book_id, session.upload_batch)
+            self.assertEqual((gaps.missing, gaps.waived), ((), (2,)))
+            self.assertTrue(gaps.complete)
+            self.assertEqual(ingest.advance_book(session.book_id), "inspecting")
+        inspection.assert_called_once_with(session.book_id)
+
+    def test_carrying_on_waives_only_what_was_missing_then(self) -> None:
+        session = self.a_book()
+        for slot in (0, 1, 3):
+            self.upload(session, slot, a_photograph())
+        self.a_marker(session, "done", 4, 3)
+        ingest.carry_on_without_missing(session.book_id, session.upload_batch)
+        # A later selection that fails part-way is waited for as before.
+        self.a_manifest(session, "v2", [("late.jpg", 5, 4, True)])
+        gaps = ingest.upload_gaps(session.book_id, session.upload_batch)
+        self.assertEqual(gaps.missing, (4,))
+
+    def test_an_extra_photograph_is_added_even_before_the_book_was_planned(
+        self,
+    ) -> None:
+        # Chosen alongside the folder in "Add missing pages": it has no
+        # place of its own, so assembly must place it by folio (EL-142).
+        session = self.a_book()
+        self.a_marker(session, "done", 3, 3)
+        self.a_manifest(
+            session,
+            "v1",
+            [("a.jpg", 3, 0, False), ("b.jpg", 3, 1, False), ("x.jpg", 3, 2, True)],
+        )
+        keys = [self.upload(session, slot, a_photograph()) for slot in range(3)]
+        self.inspect(session.book_id)
+        self.assertEqual(self.added_keys(session.book_id), [keys[2]])

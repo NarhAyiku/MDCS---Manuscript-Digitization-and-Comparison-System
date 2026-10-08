@@ -584,7 +584,7 @@ class InterruptedUploadTests(DownloadTests):
         app.run()
         self.assertEqual(list(app.exception), [])
         labels = [button.label for button in app.button]
-        self.assertIn("Finish this upload", labels)
+        self.assertIn("Add missing pages", labels)
         self.assertNotIn("Add more pages to this book", labels)
         captions = " ".join(item.value for item in app.caption)
         self.assertNotIn("Starting clean is necessary", captions)
@@ -596,7 +596,7 @@ class InterruptedUploadTests(DownloadTests):
         self.assertEqual(payload["expected"], 4)
         self.assertEqual(sorted(payload["stored"]), [0, 1])
         headings = " ".join(item.value for item in app.markdown)
-        self.assertIn("Finish this upload", headings)
+        self.assertIn("Add missing pages", headings)
 
     def test_a_live_marker_cannot_make_a_partial_terminal_book_exportable(
         self,
@@ -700,7 +700,7 @@ class CheckingTheUploadTests(InterruptedUploadTests):
         )
         self.assertEqual(list(app.exception), [])
         captions = " ".join(item.value for item in app.caption)
-        self.assertIn("choose the whole set again in the panel above", captions)
+        self.assertIn("press “Add missing pages”", captions)
         self.assertNotIn(
             "Send the 1 missing file(s)", [b.label for b in app.button]
         )
@@ -739,6 +739,125 @@ class CheckingTheUploadTests(InterruptedUploadTests):
         self.assertEqual(list(app.exception), [])
         self.assertEqual(self.database.get_book(book_id)["status"], before["status"])
         self.assertEqual(set(self.store.contents), set(stored))
+
+
+class AddMissingPagesPageTests(InterruptedUploadTests):
+    """EL-144: the owner's "Add missing pages" after the internet cuts out."""
+
+    def _awaiting(self, stored=(0, 1), expected: int = 4, manifest: bool = True) -> str:
+        session = ingest.open_upload(title="Cut off")
+        for slot in stored:
+            self.store.put(
+                objects.source_key(session.book_id, session.upload_batch, slot),
+                b"page",
+                age_seconds=600.0,
+            )
+        self._mark_interrupted(
+            session.book_id, expected=expected, stored=len(stored)
+        )
+        if manifest:
+            self.store.put(
+                objects.upload_marker_key(session.book_id, "stopped", "manifest"),
+                json.dumps(
+                    {
+                        "files": [
+                            {"name": f"p{slot}.jpg", "size": 4, "slot": slot}
+                            for slot in range(expected)
+                        ]
+                    }
+                ).encode("utf-8"),
+                age_seconds=600.0,
+            )
+        return session.book_id
+
+    def _open(self, book_id: str) -> AppTest:
+        app = AppTest.from_function(page_script, default_timeout=60)
+        app.session_state["cloud_open_book_id"] = book_id
+        app.run()
+        self.assertEqual(list(app.exception), [])
+        return app
+
+    def test_an_interrupted_book_offers_add_missing_pages(self) -> None:
+        book_id = self._awaiting()
+        app = self._open(book_id)
+        labels = [button.label for button in app.button]
+        self.assertIn("Add missing pages", labels)
+        self.assertIn("Carry on without the 2 missing pages", labels)
+
+    def test_the_panel_opens_with_forgiving_copy(self) -> None:
+        book_id = self._awaiting()
+        app = self._open(book_id)
+        app.button(key=f"cloud_finish_{book_id}").click().run()
+        self.assertEqual(list(app.exception), [])
+        payload = app.session_state["cloud_upload_payload"]
+        self.assertTrue(payload["fill"])
+        self.assertEqual(len(payload["manifest"]), 4)
+        self.assertIn(
+            "Add missing pages", " ".join(item.value for item in app.markdown)
+        )
+        captions = " ".join(item.value for item in app.caption)
+        self.assertIn("recognised by their name and size", captions)
+        self.assertIn(
+            "Carry on without the 2 missing pages",
+            [button.label for button in app.button],
+        )
+
+    def test_a_book_from_before_manifests_keeps_the_exacting_copy(self) -> None:
+        book_id = self._awaiting(manifest=False)
+        app = self._open(book_id)
+        app.button(key=f"cloud_finish_{book_id}").click().run()
+        self.assertEqual(list(app.exception), [])
+        captions = " ".join(item.value for item in app.caption)
+        self.assertIn("before the system kept a list of file names", captions)
+
+    def test_no_carry_on_when_nothing_is_missing(self) -> None:
+        book_id = self._awaiting(stored=range(4))
+        app = self._open(book_id)
+        labels = [button.label for button in app.button]
+        self.assertFalse(any(label.startswith("Carry on") for label in labels))
+        self.assertNotIn("Add missing pages", labels)
+
+    def test_carrying_on_lets_the_book_go_on(self) -> None:
+        book_id = self._awaiting()
+        app = self._open(book_id)
+        # The page's poll may claim the book for inspection, which must not
+        # start a real process from a test.
+        with patch.object(ingest, "start_inspection") as inspection:
+            app.button(key=f"cloud_carry_on_{book_id}").click().run()
+            self.assertEqual(list(app.exception), [])
+            if self.database.get_book(book_id)["status"] == "awaiting_upload":
+                self.assertEqual(ingest.advance_book(book_id), "inspecting")
+        inspection.assert_called_once_with(book_id)
+        gaps = ingest.upload_gaps(
+            book_id, str(self.database.get_book(book_id)["upload_batch"])
+        )
+        self.assertEqual((gaps.missing, gaps.waived), ((), (2, 3)))
+        self.assertNotIn(
+            "Add missing pages", [button.label for button in app.button]
+        )
+
+    def test_a_finished_book_carried_on_is_not_blocked_but_can_add_them(
+        self,
+    ) -> None:
+        book_id = self.a_read_book()
+        book = self.database.get_book(book_id)
+        for slot in range(2):
+            self.store.put(
+                objects.source_key(book_id, str(book["upload_batch"]), slot),
+                b"page",
+                age_seconds=600.0,
+            )
+        self._mark_interrupted(book_id)
+        ingest.carry_on_without_missing(book_id, str(book["upload_batch"]))
+        app = self._open(book_id)
+        self.assertNotIn("partial book", " ".join(item.value for item in app.error))
+        self.assertIn(
+            "carried on without 2 missing pages",
+            " ".join(item.value for item in app.info),
+        )
+        labels = [button.label for button in app.button]
+        self.assertIn("Add missing pages", labels)
+        self.assertFalse(any(label.startswith("Carry on") for label in labels))
 
 
 class PartialExportTests(DownloadTests):
