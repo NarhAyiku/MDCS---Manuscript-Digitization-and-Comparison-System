@@ -77,6 +77,10 @@ create table if not exists mdcs_pages (
     correction      jsonb,
     corrected_text  text,
     corrected_at    timestamptz,
+    -- The finished page measured against this photograph (mdcs.fidelity):
+    -- score, both sides' measures and notes; `fidelity_at` is when.
+    fidelity        jsonb,
+    fidelity_at     timestamptz,
     provider        text,
     model           text,
     word_count      integer,
@@ -105,6 +109,13 @@ alter table mdcs_pages
     add column if not exists correction     jsonb,
     add column if not exists corrected_text text,
     add column if not exists corrected_at   timestamptz;
+
+-- Each finished page's comparison with its photograph (mdcs.fidelity):
+-- a score, the measures of both sides and the notes, written when the
+-- book's pages are checked. The app adds these on first use as well.
+alter table mdcs_pages
+    add column if not exists fidelity    jsonb,
+    add column if not exists fidelity_at timestamptz;
 
 -- The name a book's own title page gives it, kept beside the title the
 -- owner typed (EL-144). The application runs this once per process too

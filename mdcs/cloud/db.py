@@ -103,6 +103,15 @@ alter table mdcs_books
     add column if not exists detected_title text
 """
 
+#: Where a finished page's comparison with its photograph is kept
+#: (``mdcs.fidelity``): one JSON document per page, written when the
+#: book's pages are checked, read by the viewer and by the book list.
+PAGE_FIDELITY_DDL = """
+alter table mdcs_pages
+    add column if not exists fidelity    jsonb,
+    add column if not exists fidelity_at timestamptz
+"""
+
 #: The title a book is given when the person left the box blank. Named so
 #: the code that decides whether to adopt the title page's name can
 #: recognise the placeholder instead of matching a string in three places.
@@ -402,6 +411,49 @@ def ensure_correction_columns() -> None:
 def ensure_title_columns() -> None:
     """Add the detected-title column to a database that predates it."""
     _execute(BOOK_TITLE_DDL)
+
+
+def ensure_fidelity_columns() -> None:
+    """Add the page-fidelity columns to a database that predates them."""
+    _execute(PAGE_FIDELITY_DDL)
+
+
+def save_page_fidelity(book_id: str, page_number: int, payload: dict) -> None:
+    """Keep one page's comparison with its photograph."""
+    _execute(
+        """
+        update mdcs_pages
+           set fidelity = %s::jsonb,
+               fidelity_at = now()
+         where book_id = %s and page_number = %s
+        """,
+        (json.dumps(payload), book_id, int(page_number)),
+    )
+
+
+def page_fidelity(book_id: str) -> dict[int, dict]:
+    """Every checked page of a book: page number → its comparison."""
+    rows = _execute(
+        """
+        select page_number, fidelity
+          from mdcs_pages
+         where book_id = %s and fidelity is not null
+         order by page_number
+        """,
+        (book_id,),
+        fetch="all",
+    )
+    result: dict[int, dict] = {}
+    for row in rows:
+        payload = row.get("fidelity")
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except ValueError:
+                continue
+        if isinstance(payload, dict):
+            result[int(row["page_number"])] = payload
+    return result
 
 
 def set_book_title(book_id: str, title: str) -> None:

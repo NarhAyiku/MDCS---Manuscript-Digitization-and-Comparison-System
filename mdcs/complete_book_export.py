@@ -1372,8 +1372,14 @@ def complete_book_pdf_bytes(
     include_images: bool = False,
     image_path_for: ImagePathResolver | None = None,
     cover: str = COVER_COLOUR,
+    page_map: dict[str, int] | None = None,
 ) -> bytes:
-    """The PDF edition; the parameters mean what they mean for Word."""
+    """The PDF edition; the parameters mean what they mean for Word.
+
+    ``page_map``, when given, is filled with each included page's id and
+    the zero-based PDF page it was set on, so a finished page can be
+    rendered and measured against its photograph.
+    """
     _check_cover_option(cover)
     try:
         from reportlab.lib import colors
@@ -1805,19 +1811,35 @@ def complete_book_pdf_bytes(
             state["header"] = self.spec.header
 
     class Anchor(Flowable):
-        """A named destination, and optionally a bookmark in the outline."""
+        """A named destination, and optionally a bookmark in the outline.
 
-        def __init__(self, key: str, title: str | None = None, level: int = 0):
+        A page's own anchor also records which PDF page it landed on, in
+        ``page_map`` (page id → zero-based PDF page), which is how the
+        finished page is found again to be measured against its photograph
+        (``mdcs.fidelity``).
+        """
+
+        def __init__(
+            self,
+            key: str,
+            title: str | None = None,
+            level: int = 0,
+            *,
+            page_id: str | None = None,
+        ):
             Flowable.__init__(self)
             self.key = key
             self.title = title
             self.level = level
+            self.page_id = page_id
 
         def wrap(self, available_width, available_height):
             return (0, 0)
 
         def draw(self):
             self.canv.bookmarkPage(self.key)
+            if self.page_id is not None and page_map is not None:
+                page_map[self.page_id] = self.canv.getPageNumber() - 1
             if self.title:
                 self.canv.addOutlineEntry(
                     self.title, self.key, level=self.level, closed=False
@@ -2152,7 +2174,7 @@ def complete_book_pdf_bytes(
         return flowables
 
     def render_page(entry: BookPageEntry) -> list:
-        flowables: list = [Anchor(f"pg-{entry.page_id}")]
+        flowables: list = [Anchor(f"pg-{entry.page_id}", page_id=entry.page_id)]
         if not entry.has_reading:
             flowables.append(
                 Paragraph(escaped(_unread_placeholder(entry)), footnote_style)
