@@ -46,7 +46,20 @@ so `tests/test_site.py` reads the prefixes from the installed Streamlit and
 fails if an upgrade adds one. `/app/` bookmarks from that day are
 redirected. Render's health check is `/_stcore/health`.
 
-## The light/dark switch
+## The appearance: System, Light or Dark
+
+The masthead control offers three settings, and so does the sidebar inside
+the application. *System* follows the machine's own setting as it changes
+through the day; *Light* and *Dark* hold one appearance whatever the machine
+does. The choice is a cookie, `mdcs-theme`, that the pages read in their
+head script and the application reads through `st.context.cookies`
+(`mdcs/appearance.py`), so a choice made on either side holds on the other.
+It replaced a two-way switch that the application did not share: a dark
+choice on the home page was lost the moment the workspace opened, because
+the application seeded its own switch from the browser's current
+preference.
+
+## The light/dark switch (history)
 
 The masthead carries a switch between the light and dark appearance. Until
 it is used the stylesheet follows the system setting; a choice is kept in

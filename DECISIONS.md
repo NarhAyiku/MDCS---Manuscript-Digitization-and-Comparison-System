@@ -182,6 +182,27 @@ approval. Open questions are at the end.
   A changed asset must change its address, which the version query does
   for the stylesheet and fonts.
 
+## ADR-015 — One appearance for site and application: System, Light or Dark, in a cookie (owner, 2026-10-08)
+- **Decision:** the appearance is a three-way choice — System (follow the
+  machine), Light, Dark — offered in the masthead of the public pages and
+  in the application's sidebar, and kept in one cookie (`mdcs-theme`,
+  path `/`, a year) that both read. The application derives its darkness
+  from the mode on every run; the pages apply it before first paint.
+- **Reason:** the owner chose Dark on the site and the workspace opened
+  light: the application seeded its own two-way switch from the browser's
+  current preference and knew nothing of the site's choice. The owner also
+  asked to be able to hold one appearance regardless of what the machine's
+  setting does through the day.
+- **Alternatives considered:** `localStorage` alone (the server cannot
+  read it; the application would need a component round trip on every
+  load); a URL parameter (lost on the next link); keeping two switches in
+  sync by hand (what failed).
+- **Consequence:** `mdcs/appearance.py` owns the cookie, the modes and the
+  sidebar control; the application writes the cookie through a zero-height
+  component frame, as the sign-in cookie is written. Under System the
+  pages follow the machine live through CSS; the application follows it on
+  its next run.
+
 ---
 
 ## Open — need owner decision

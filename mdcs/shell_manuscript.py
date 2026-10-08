@@ -18,6 +18,7 @@ from mdcs import batch_admin
 from mdcs.auth import render_account_controls
 from mdcs.core import PRODUCT_MANUSCRIPT, ProjectDataError, ProjectStore
 from mdcs.pages import compare_review, export_page, import_review, overview
+from mdcs import appearance
 from mdcs.home_link import home_link
 from mdcs.session import clear_batch_session
 
@@ -202,17 +203,7 @@ def render(store: ProjectStore) -> None:
         label_visibility="collapsed",
     )
     st.sidebar.divider()
-    st.sidebar.toggle(
-        "Dark mode",
-        key="dark_mode",
-        help=(
-            "Switch between a light and dark workspace. Manuscript images "
-            "are never changed."
-        ),
-    )
-    st.sidebar.caption(
-        f"{'Dark' if st.session_state['dark_mode'] else 'Light'} appearance"
-    )
+    appearance.render_control(what="workspace")
     st.sidebar.divider()
     pages = store.pages()
     reviewed_count = sum(bool(page.get("source_checked")) for page in pages)

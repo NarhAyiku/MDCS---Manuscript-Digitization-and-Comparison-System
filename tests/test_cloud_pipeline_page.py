@@ -1110,7 +1110,8 @@ class StudioIsUnchangedTests(unittest.TestCase):
         self.assertEqual(list(app.exception), [])
         self.assertEqual(app.title[0].value, "E-Book Studio")
         self.assertEqual(
-            [radio.label for radio in app.radio],
+            # The appearance control is the sidebar's own; the page adds none.
+            [radio.label for radio in app.radio if radio.key != "theme_mode"],
             [],
             "an unconfigured deployment must see no new control",
         )

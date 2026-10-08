@@ -35,17 +35,23 @@
     <link rel="preload" href="/assets/fonts/CharisSIL-Regular.woff2?v=5eb08528c8"
           as="font" type="font/woff2" crossorigin />
     <script>
-      /* The appearance this visitor chose here, applied before the first
-         paint so the page never flashes the other one. Without a choice
-         the stylesheet follows the system setting. */
+      /* The appearance this visitor chose — here or in the application,
+         which shares the cookie — applied before the first paint so the
+         page never flashes the other one. "System", or no choice, leaves
+         the stylesheet following the machine's setting. */
       try {
-        var chosen = localStorage.getItem("mdcs-theme");
+        var found = document.cookie.match(/(?:^|; )mdcs-theme=(system|light|dark)/);
+        var chosen = found ? found[1] : null;
+        if (!chosen) {
+          var older = localStorage.getItem("mdcs-theme");
+          if (older === "dark" || older === "light") { chosen = older; }
+        }
         if (chosen === "dark" || chosen === "light") {
           document.documentElement.setAttribute("data-theme", chosen);
         }
       } catch (error) {}
     </script>
-    <link rel="stylesheet" href="/assets/site.css?v=c85a96d1f0" />
+    <link rel="stylesheet" href="/assets/site.css?v=817203f6c8" />
     <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -97,11 +103,18 @@
           <li><a href="/privacy/">Privacy</a></li>
         </ul>
       </nav>
-      <button class="theme" type="button" aria-pressed="false"
-              aria-label="Switch between light and dark appearance">
-        <svg class="theme__sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>
-        <svg class="theme__moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>
-      </button>
+      <label class="theme" title="Appearance: System follows this machine; Light and Dark hold one appearance">
+        <span class="theme__glyph" aria-hidden="true">
+          <svg class="theme__sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>
+          <svg class="theme__moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>
+        </span>
+        <span class="visually-hidden">Appearance</span>
+        <select class="theme__pick">
+          <option value="system">System</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </label>
       <a class="cta" href="https://mdcs.onrender.com/?app=manuscript">Open MDCS</a>
     </header>
 
@@ -331,27 +344,37 @@
       (Chwee, Twi)</cite>, Basel 1875 — public domain.</p>
     </footer>
     <script>
-      /* The light/dark switch in the masthead. The choice is kept in this
-         browser only; nothing is sent anywhere. */
+      /* The appearance control in the masthead: System, Light or Dark. The
+         choice is a cookie this site and the application both read; nothing
+         is sent anywhere else. */
       (function () {
-        var button = document.querySelector(".theme");
-        if (!button) return;
         var root = document.documentElement;
-        function isDark() {
-          var chosen = root.getAttribute("data-theme");
-          if (chosen) return chosen === "dark";
-          return window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var pick = document.querySelector(".theme__pick");
+        function stored() {
+          var found = document.cookie.match(/(?:^|; )mdcs-theme=(system|light|dark)/);
+          if (found) return found[1];
+          try {
+            var older = localStorage.getItem("mdcs-theme");
+            if (older === "dark" || older === "light") return older;
+          } catch (error) {}
+          return "system";
         }
-        function reflect() {
-          button.setAttribute("aria-pressed", isDark() ? "true" : "false");
+        function apply(mode) {
+          if (mode === "dark" || mode === "light") root.setAttribute("data-theme", mode);
+          else root.removeAttribute("data-theme");
         }
-        button.addEventListener("click", function () {
-          var next = isDark() ? "light" : "dark";
-          root.setAttribute("data-theme", next);
-          try { localStorage.setItem("mdcs-theme", next); } catch (error) {}
-          reflect();
-        });
-        reflect();
+        function remember(mode) {
+          var secure = location.protocol === "https:" ? "; secure" : "";
+          document.cookie = "mdcs-theme=" + mode + "; path=/; max-age=31536000; samesite=lax" + secure;
+          try { localStorage.setItem("mdcs-theme", mode); } catch (error) {}
+        }
+        if (pick) {
+          pick.value = stored();
+          pick.addEventListener("change", function () {
+            apply(pick.value);
+            remember(pick.value);
+          });
+        }
         /* Motion: allow colour transitions after first paint, reveal sections
            as they scroll in, and mark the masthead once the page has moved.
            Without script, or with reduced motion, everything just shows. */
