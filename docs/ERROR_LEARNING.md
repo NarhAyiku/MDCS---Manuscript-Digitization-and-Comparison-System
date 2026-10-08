@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
+Last reviewed: **2026-10-08 (Africa/Accra)** — EL-146 and EL-147 added (render.yaml is live configuration; a binary copied from another image carried a capability Render refuses); **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -4304,3 +4304,61 @@ close-up-check failure.
   truncated the adopted name — lifted; the naming step on completion is
   fenced so it can never fail a finished book. The additive `detected_title`
   column is created on first use (`ensure_title_columns`).
+
+## EL-146 — A value written into render.yaml "for later" went live (2026-10-08)
+
+- **Date:** 2026-10-08
+- **Status:** Resolved in `render.yaml`; the live variable still has to be
+  deleted in the Render dashboard if the blueprint sync leaves it (the
+  assistant's API delete was refused by its permission layer); the Supabase
+  step is the owner's
+- **Area:** Deployment configuration, sign-in
+- **Observation:** On 2026-09-30 `MDCS_OAUTH_PROVIDERS=google` was added to
+  `render.yaml` with instructions for the owner to enable Google in
+  Supabase afterwards. Render's blueprint sync copies every non-secret
+  value in that file to the service, so the setting was live before the
+  provider existed. `mdcs/auth.py` builds the Google authorize URL
+  client-side, so the sign-in page showed "Continue with Google" and the
+  button led to Supabase's "provider is not enabled" page. Found on
+  2026-10-08 by reading the service's variables back after an unrelated
+  blueprint change; `/auth/v1/settings` still reported `google: false`.
+- **Learning:** `render.yaml` is the live configuration of the service, not
+  an example file: a value belongs there only once everything it depends on
+  exists. The module's own docstring said as much ("a provider named here
+  but not enabled in the Supabase dashboard sends people to an error page")
+  and was not heeded. After any blueprint change, read the service's
+  variables back (`GET /v1/services/{id}/env-vars`) and compare with what
+  the running code expects.
+- **Prevention / next check:** the line is commented out with the
+  condition for restoring it. The gate could also ask Supabase's settings
+  endpoint once per process and hide a provider that is not enabled, which
+  would make this class of mismatch invisible to visitors; not done here.
+
+## EL-147 — A binary copied from another image carried a capability the runtime refuses (2026-10-08)
+
+- **Date:** 2026-10-08
+- **Status:** Resolved in the Dockerfile (this change); the deploy that
+  proves it is recorded in BUILD_STATUS step 24
+- **Area:** Container image, deployment
+- **Observation:** The one-origin image (`fc3dcea`) took Caddy with
+  `COPY --from=caddy:2.8.4 /usr/bin/caddy /usr/bin/caddy`. The build
+  passed, including `RUN caddy validate`, and the deploy then failed at
+  start: `deploy/start.sh: line 28: /usr/bin/caddy: Operation not
+  permitted`, exit 126, twice, then Render kept the previous image running
+  (`update_failed`, 01:23 GMT). `execve` answers EPERM, not EACCES, for a
+  file that is executable but carries a set-uid bit or a file capability
+  the runtime cannot honour; the official Caddy image grants its binary
+  `cap_net_bind_service`, and `COPY --from` keeps the attribute. BuildKit
+  runs `RUN` as root with full capabilities, which is why validation
+  worked; Render's runtime does not.
+- **Learning:** A build step proving a binary runs is not proof it runs in
+  production: the runtime's sandbox is a different executor from the
+  builder. Take third-party binaries as the pinned release file with its
+  digest checked, never as a file lifted from another image whose recipe
+  may have decorated it. When a deploy fails at start with exit 126 and
+  "Operation not permitted", look for capabilities or set-uid before
+  anything else.
+- **Prevention / next check:** the Dockerfile now downloads the release
+  tarball, checks its SHA-256 against the published digest, extracts the
+  bare file and runs `caddy version`. The failure mode was the one planned
+  for — a failed health check leaves the old version live — and that held.

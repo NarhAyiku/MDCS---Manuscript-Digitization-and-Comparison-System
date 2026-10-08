@@ -75,14 +75,18 @@ services:
       - key: MDCS_REQUIRE_AUTH
         value: "1"
 
-      # "Continue with Google". Enable Google under Authentication ->
-      # Providers in Supabase first, or the button leads to an error page.
+      # "Continue with Google". Left out until Google is enabled under
+      # Authentication -> Providers in Supabase: this file is the live
+      # configuration, not a template (Render syncs every non-secret value
+      # here to the service), and the one time the line was present ahead
+      # of the Supabase step the sign-in page offered a button that led to
+      # an error page (EL-146). When Google is enabled, add:
+      #   - key: MDCS_OAUTH_PROVIDERS
+      #     value: google
       # The public URL is where Google and reset emails send the browser
       # back to; a Google sign-in cannot complete without it, because the
       # verifier waits under an id carried in that address. The application
       # lives under /app/ (see the note on the public site below).
-      - key: MDCS_OAUTH_PROVIDERS
-        value: google
       - key: MDCS_PUBLIC_URL
         value: https://mdcs.onrender.com/app/
 
