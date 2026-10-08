@@ -50,6 +50,8 @@ from typing import Any, Mapping
 
 import streamlit as st
 
+from mdcs.browser_script import run_in_browser
+
 
 #: The cookie's name in the browser. Namespaced so a deployment sharing a
 #: hostname with something else cannot collide with it.
@@ -253,18 +255,10 @@ def sync_browser() -> None:
         .replace("__MAX_AGE__", json.dumps(LIFETIME_SECONDS if action == "set" else 0))
         .replace("__SECURE__", "true" if _secure_cookie() else "false")
     )
-    try:
-        embed = getattr(st, "iframe", None)
-        if embed is not None:
-            embed(script, height=0)
-        else:
-            import streamlit.components.v1 as components
-
-            components.html(script, height=0)
-    except Exception:
-        # The instruction is already gone from the queue, and a retry on the
-        # next run would be a retry of something that cannot work here.
-        pass
+    # Not wrapped in a bare except: the previous version swallowed the one
+    # error that mattered for a month (EL-149). If the frame cannot be drawn
+    # the page shows the error, which is what a broken sign-in deserves.
+    run_in_browser(script)
 
 
 __all__ = [

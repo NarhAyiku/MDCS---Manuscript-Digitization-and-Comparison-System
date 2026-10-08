@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import json
 
-import streamlit as st
+from mdcs.browser_script import run_in_browser
 
 #: Streamlit's own connection wording, in the three forms it can take. Matching
 #: on these keeps the rewrite off every other dialog. They are checked as
@@ -169,21 +169,14 @@ def _script() -> str:
 
 
 def _embed(script: str) -> None:
-    """Put the script on the page, through whichever API this Streamlit has.
+    """Put the script on the page, the one way that is known to work.
 
-    ``st.iframe`` is the current way to embed raw HTML; ``components.v1.html``
-    is its predecessor and is scheduled for removal. Older installs still only
-    have the latter, so both are tried rather than pinning a Streamlit version
-    for a cosmetic notice.
+    This used to prefer ``st.iframe`` and fall back to ``components.v1.html``;
+    ``st.iframe`` refuses a zero height, so the notice was never installed
+    on a Streamlit that had it (EL-149).
     """
 
-    embed = getattr(st, "iframe", None)
-    if embed is not None:
-        embed(script, height=0)
-        return
-    import streamlit.components.v1 as components
-
-    components.html(script, height=0)
+    run_in_browser(script)
 
 
 def render_connection_notice() -> None:
