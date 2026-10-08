@@ -1,18 +1,24 @@
-# One address for the site and the application.
+# One address for the site and the application, with no path between them.
 #
-# Render cannot route one hostname to two services, and a public site that
-# lives at a different address from the application it fronts reads as two
-# products. So the container that runs the application also serves the
-# public pages, and this file is how the two share mdcs.onrender.com:
+# Render cannot route one hostname to two services, and the owner wants one
+# address, not two and not a prefix. So the container that runs the
+# application also serves the public pages, and this file decides, request
+# by request, which of the two a visitor is asking for:
 #
-#   /                 the public pages in site/, static files, no JavaScript
-#   /app/             the Streamlit application, proxied to 127.0.0.1:8501
+#   /                      the public home page — unless the query names a
+#                          product (?app=…) or carries a sign-in code, in
+#                          which case it is the application
+#   /how-it-works/ …       the other public pages, static files, no JavaScript
+#   /_stcore/ /media/
+#   /component/ /static/   the application's own routes, proxied to Streamlit
+#   /favicon.png           the two files the application's page loads from
+#   /manifest.json         the root
 #
-# Streamlit is started with --server.baseUrlPath=app (deploy/start.sh), so
-# everything it serves — its page, its scripts, its websocket, its health
-# endpoint — is under /app/ and one rule below carries all of it. Nothing
-# about the application's own routes has to be listed here, which is what
-# keeps a Streamlit upgrade from quietly breaking the front door.
+# The four prefixes are the ones Streamlit reserves for itself
+# (BASE_ROUTE_* in streamlit.web.server.starlette.starlette_routes), and
+# tests/test_site.py reads them from the installed Streamlit and fails if an
+# upgrade adds one this file does not forward. Everything else is a public
+# page or a 404.
 {
 	admin off
 	auto_https off
@@ -23,31 +29,32 @@
 
 	# --- the application --------------------------------------------------
 
-	redir /app /app/ 308
-
-	@app path /app/*
-	handle @app {
+	@streamlit path /_stcore/* /media/* /component/* /static/* /favicon.png /manifest.json
+	handle @streamlit {
 		reverse_proxy 127.0.0.1:8501
 	}
 
-	# Render's health check as render.yaml names it is under /app/ and is
-	# carried by the rule above. This answers the old path too, so a
-	# deployment whose check was configured before the move still passes.
-	handle /_stcore/health {
-		rewrite * /app/_stcore/health
-		reverse_proxy 127.0.0.1:8501
-	}
-
-	# Links that still arrive at the root meaning the application: a product
-	# chosen in the address bar (/?app=ebook, bookmarked before the move),
-	# and the browser coming back from Google or from a password-reset email
-	# with a one-time code, which Supabase sends to the site root when its
-	# Site URL has not been changed. All of them belong to the application.
+	# The root means the application when it names a product
+	# (/?app=manuscript, /?app=ebook, /?app=choose for the chooser) or when
+	# the browser comes back from Google or a password-reset email with a
+	# one-time code.
 	@app_at_root {
 		path /
 		expression {query.app} != "" || {query.code} != "" || {query.mdcs_auth} != "" || {query.token_hash} != ""
 	}
-	redir @app_at_root /app/?{query} 302
+	handle @app_at_root {
+		reverse_proxy 127.0.0.1:8501
+	}
+
+	# The application lived under /app/ for ten hours on 2026-10-08; a
+	# bookmark from then still opens it.
+	@old_app_with_query {
+		path /app /app/
+		expression {query} != ""
+	}
+	redir @old_app_with_query /?{query} 302
+	@old_app path /app /app/
+	redir @old_app /?app=choose 302
 
 	# --- the public pages -------------------------------------------------
 

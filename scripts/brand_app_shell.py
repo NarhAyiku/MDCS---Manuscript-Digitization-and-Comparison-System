@@ -143,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     repo_root = Path(__file__).resolve().parent.parent
-    origin = os.environ.get("MDCS_SITE_APP_ORIGIN", "https://mdcs.onrender.com/app")
+    origin = os.environ.get("MDCS_SITE_APP_ORIGIN", "https://mdcs.onrender.com")
     origin = origin.rstrip("/")
 
     path = shell_path()
