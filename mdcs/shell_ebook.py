@@ -239,12 +239,15 @@ def render(store: ProjectStore) -> None:
     st.sidebar.divider()
 
     view = _select_view()
-    if view == _VIEW_CLOUD:
-        st.sidebar.divider()
 
     # The studio's book list belongs to the studio's own storage. The cloud
     # view lists its own books on its own page, and showing both at once
     # would be two lists of different books under one heading.
+    #
+    # No rule of its own above this: the cloud view draws no list, so a
+    # divider here and the divider below it fenced off an empty band of
+    # sidebar — two lines with nothing between them, which reads as
+    # something that failed to load rather than as nothing to show.
     books = _render_studio_sidebar(store) if view == _VIEW_STUDIO else []
 
     st.sidebar.divider()
