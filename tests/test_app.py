@@ -52,6 +52,34 @@ class StreamlitSmokeTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.dotenv_patcher.stop()
 
+    def test_a_shortcut_in_the_address_opens_that_stage_once(self) -> None:
+        """The home page's "Manuscript shortcuts" link as /?app=manuscript&go=export."""
+
+        with tempfile.TemporaryDirectory() as project_directory:
+            with patch.dict(os.environ, {"MDCS_PROJECT_DIR": project_directory}):
+                app = AppTest.from_file(APP_SCRIPT, default_timeout=30)
+                app.query_params["app"] = "manuscript"
+                app.query_params["go"] = "export"
+                app.run()
+                self.assertEqual(list(app.exception), [])
+                self.assertEqual(app.title[0].value, "Export")
+                # Taken out of the address once read, so the sidebar is free
+                # again on the next run.
+                self.assertNotIn("go", app.query_params)
+                app.sidebar.radio[0].set_value("Overview")
+                app.run()
+                self.assertEqual(app.title[0].value, "Overview")
+
+    def test_a_shortcut_naming_no_stage_is_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as project_directory:
+            with patch.dict(os.environ, {"MDCS_PROJECT_DIR": project_directory}):
+                app = AppTest.from_file(APP_SCRIPT, default_timeout=30)
+                app.query_params["go"] = "nowhere"
+                app.run()
+                self.assertEqual(list(app.exception), [])
+                self.assertEqual(app.title[0].value, "Overview")
+                self.assertNotIn("go", app.query_params)
+
     def test_all_empty_project_sections_render_without_exceptions(self) -> None:
         with tempfile.TemporaryDirectory() as project_directory:
             with patch.dict(

@@ -71,6 +71,39 @@ def clear_all_product_state() -> None:
     st.session_state[_NAMESPACE_KEY] = {}
 
 
+#: The review stages the public home page's "Manuscript shortcuts" link to,
+#: as ``/?app=manuscript&go=export``: the short name in the address, and the
+#: sidebar entry it opens (mdcs.shell_manuscript.NAVIGATION).
+STAGE_KEY = "go"
+STAGE_LINKS = {
+    "import": "Import & Review",
+    "compare": "Compare & Review",
+    "export": "Export",
+}
+
+
+def read_stage_from_url() -> str | None:
+    """The review stage a link asked for, taken out of the address.
+
+    Read once and removed: left in place, every rerun would pin the sidebar
+    to that stage and nobody could leave it. A value that names no stage is
+    removed too and ignored.
+    """
+    try:
+        requested = st.query_params.get(STAGE_KEY)
+    except Exception:  # pragma: no cover - no browser context
+        return None
+    if requested is None:
+        return None
+    if isinstance(requested, list):
+        requested = requested[0] if requested else None
+    try:
+        del st.query_params[STAGE_KEY]
+    except Exception:  # pragma: no cover - no browser context
+        pass
+    return STAGE_LINKS.get(requested)
+
+
 def read_product_from_url() -> str | None:
     """The product named in the address bar, if it names a real one."""
     try:

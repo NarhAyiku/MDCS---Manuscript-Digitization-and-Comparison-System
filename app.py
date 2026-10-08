@@ -34,6 +34,7 @@ from mdcs.core import ProjectDataError, ProjectStore
 from mdcs.landing import render_landing, should_show_landing
 from mdcs.session import (
     read_product_from_url,
+    read_stage_from_url,
     write_product_to_url,
 )
 from mdcs.styles import apply_theme
@@ -71,6 +72,14 @@ state_defaults = {
 for key, value in state_defaults.items():
     if key not in st.session_state:
         st.session_state[key] = value
+
+# The public home page's "Manuscript shortcuts" name a stage in the address
+# (/?app=manuscript&go=export). It is taken up here, before the gate, so the
+# first run after sign-in opens that stage; the address is cleaned as it is
+# read, or every rerun would re-apply it.
+requested_stage = read_stage_from_url()
+if requested_stage is not None:
+    st.session_state["pending_navigation"] = requested_stage
 
 pending_navigation = st.session_state.pop("pending_navigation", None)
 if pending_navigation in shell_manuscript.NAVIGATION:
