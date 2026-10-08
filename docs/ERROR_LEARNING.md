@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
+Last reviewed: **2026-10-08 (Africa/Accra)** — EL-144 added (render.yaml is live configuration, not a template); **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -4304,3 +4304,30 @@ close-up-check failure.
   truncated the adopted name — lifted; the naming step on completion is
   fenced so it can never fail a finished book. The additive `detected_title`
   column is created on first use (`ensure_title_columns`).
+
+## EL-144 — A value written into render.yaml "for later" went live the same day (2026-10-08)
+
+- **Date:** 2026-10-08
+- **Status:** Resolved — the variable removed from the live service through
+  the API and from `render.yaml`; the Supabase step is still the owner's
+- **Area:** Deployment configuration, sign-in
+- **Observation:** On 2026-09-30 `MDCS_OAUTH_PROVIDERS=google` was added to
+  `render.yaml` with instructions for the owner to enable Google in
+  Supabase afterwards. Render's blueprint sync copies every non-secret
+  value in that file to the service, so the setting was live before the
+  provider existed. `mdcs/auth.py` builds the Google authorize URL
+  client-side, so the sign-in page showed "Continue with Google" and the
+  button led to Supabase's "provider is not enabled" page. Found on
+  2026-10-08 by reading the service's variables back after an unrelated
+  blueprint change; `/auth/v1/settings` still reported `google: false`.
+- **Learning:** `render.yaml` is the live configuration of the service, not
+  an example file: a value belongs there only once everything it depends on
+  exists. The module's own docstring said as much ("a provider named here
+  but not enabled in the Supabase dashboard sends people to an error page")
+  and was not heeded. After any blueprint change, read the service's
+  variables back (`GET /v1/services/{id}/env-vars`) and compare with what
+  the running code expects.
+- **Prevention / next check:** the line is commented out with the
+  condition for restoring it. The gate could also ask Supabase's settings
+  endpoint once per process and hide a provider that is not enabled, which
+  would make this class of mismatch invisible to visitors; not done here.
