@@ -5,8 +5,8 @@ FROM python:3.11-slim
 
 # The public pages and the application share one address, so one container
 # serves both: Caddy answers on the platform's port, serves site/ itself,
-# and forwards /app/ to Streamlit beside it (deploy/Caddyfile,
-# deploy/start.sh). The binary is the pinned release tarball, checked
+# and forwards the application's own requests to Streamlit beside it
+# (deploy/Caddyfile, deploy/start.sh). The binary is the pinned release tarball, checked
 # against its published digest, and nothing else: the first cut copied it
 # out of the official image, whose recipe grants the file a capability
 # (cap_net_bind_service), and Render's runtime refuses to execute a file
@@ -46,7 +46,7 @@ RUN pip install --no-cache-dir --upgrade pip \
 
 COPY . .
 
-# The pages Caddy serves at / have to be in the image. .dockerignore once
+# The public pages Caddy serves have to be in the image. .dockerignore once
 # excluded them (EL-148); an image without them answers 404 to every
 # public address while the application behind it looks perfectly healthy.
 RUN test -f site/index.html && test -f site/404.html && test -d site/assets

@@ -6,16 +6,16 @@ point.
 | | The site | The application |
 |---|---|---|
 | What it is | Six static pages | The Streamlit workspace |
-| Where | `https://mdcs.onrender.com/` | `https://mdcs.onrender.com/app/` |
+| Where | `https://mdcs.onrender.com/` and the five other pages | `https://mdcs.onrender.com/?app=…`, the same address |
 | Served by | Caddy, from `site/`, inside the `mdcs` container | Streamlit, beside it, proxied by Caddy |
 | JavaScript a visitor downloads | none | roughly 2.1 MB before anything is drawn |
 | Who may read it | anyone, including crawlers | account holders only (`noindex`, `robots.txt`) |
 | Built from | `site_src/`, by `scripts/build_site.py` | the repository, by the Dockerfile |
 
 The two hero buttons on the home page lead straight into the application
-with the product chosen (`/app/?app=manuscript`, `/app/?app=ebook`), which
-is the sign-in page for a visitor without a session and the workspace for
-one with it.
+with the product chosen (`/?app=manuscript`, `/?app=ebook`), which is the
+sign-in page for a visitor without a session and the workspace for one with
+it. "Open MDCS" is `/?app=choose`, the application's own chooser.
 
 ## Why they are separate processes
 
@@ -30,16 +30,19 @@ That cannot be fixed from inside the application, only in front of it. A
 static site is the front.
 
 Until 2026-10-08 the front was a second Render service at its own hostname,
-which made one product look like two. Now one container holds both:
-`deploy/start.sh` starts Streamlit on loopback under the path `/app`
-(`--server.baseUrlPath=app`) and Caddy on the platform's port, and
-`deploy/Caddyfile` serves `site/` at `/` and forwards `/app/` to Streamlit.
-Because everything Streamlit serves is under `/app/`, one proxy rule
-carries all of it and a Streamlit upgrade cannot add a route the proxy
-does not know. Old links to `/?app=ebook`, and the browser returning from
-Google or a password-reset email to the site root, are redirected into
-`/app/` with their query intact. Render's health check is
-`/app/_stcore/health`; the old path still answers.
+which made one product look like two; for ten hours that day the
+application then lived under `/app/`, which the owner did not want either.
+Now one container holds both at one address: `deploy/start.sh` starts
+Streamlit on loopback at its own root and Caddy on the platform's port, and
+`deploy/Caddyfile` decides request by request. Streamlit's four reserved
+prefixes (`/_stcore/`, `/media/`, `/component/`, `/static/`) and the two
+files its page loads from the root go to Streamlit; `/` goes to Streamlit
+when the query names a product (`?app=…`) or carries a sign-in code
+(`code`, `mdcs_auth`, `token_hash`) and to the home page otherwise;
+everything else is a public page or a 404. The forwarded list is explicit,
+so `tests/test_site.py` reads the prefixes from the installed Streamlit and
+fails if an upgrade adds one. `/app/` bookmarks from that day are
+redirected. Render's health check is `/_stcore/health`.
 
 ## Changing the site
 
@@ -122,8 +125,8 @@ every time it runs.
    — or set `MDCS_SITE_ORIGIN` and `MDCS_SITE_APP_ORIGIN` — and rebuild.
    Nothing else needs editing: every canonical tag, share-card URL and
    sitemap entry is derived from those two lines. Set `MDCS_PUBLIC_URL` on
-   the service to the new `/app/` address as well, so sign-in round trips
-   return to it.
+   the service to the new address as well, so sign-in round trips return
+   to it.
 2. **A contact address on the privacy page.** `site.contact` in
    `site_src/pages.toml` is deliberately empty. A privacy notice needs a real
    address to write to, and inventing one would be worse than shipping
@@ -146,8 +149,8 @@ Confirm against the live service rather than assume:
 
     curl -sI https://mdcs.onrender.com/definitely-not-a-page   # 404, not 200
     curl -s  https://mdcs.onrender.com/robots.txt | head -1    # the comment, not HTML
-    curl -sI https://mdcs.onrender.com/app/_stcore/health      # 200, from Streamlit
-    curl -sI "https://mdcs.onrender.com/?app=ebook"            # 302 to /app/?app=ebook
+    curl -sI https://mdcs.onrender.com/_stcore/health          # 200, from Streamlit
+    curl -s  "https://mdcs.onrender.com/?app=ebook" | head -c 300  # the application's shell, not the home page
 
 A soft 200 on a wrong URL is the exact behaviour the static front exists to
 replace, so it is worth checking rather than trusting.
