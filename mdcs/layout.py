@@ -85,7 +85,50 @@ class StrictModel(BaseModel):
         return _clean_unicode(value)
 
 
+#: Below this, a trimmed side is no side at all. Subtracting floats leaves
+#: dust — a box starting exactly at the page edge trims to 5.5e-17 rather
+#: than to nought — and dust is worse than zero here, because the facsimile
+#: planner skips a box with no area (``box_height <= 0``) and would
+#: otherwise try to set a paragraph in a rectangle a quintillionth of a
+#: page tall.
+_NO_SIDE_LEFT = 1e-9
+
+
+def _trimmed(start: float, length: float) -> float:
+    """``length``, cut back so the side ends at the page edge at the latest."""
+
+    overshoot = start + length - 1.0
+    if overshoot <= 0:
+        return length
+    remaining = length - overshoot
+    return remaining if remaining > _NO_SIDE_LEFT else 0.0
+
+
 class BoundingBox(StrictModel):
+    """Where on the photograph a block was seen, in fractions of the page.
+
+    Trimmed to the page rather than refused when it overruns it. The box is
+    a placement hint — where to draw the text on the facsimile page, and
+    where to crop for a close second look — and nothing in the reading
+    depends on it: the words are in the block, not in the rectangle.
+
+    Refusing cost a page of a real book. Page 280 of a 1,104-page volume
+    came back with a footnote box ending at y 0.97 + height 0.068 = 1.038,
+    four hundredths of a page past the bottom edge, and the whole
+    extraction was thrown away over it — every paragraph of a page that had
+    been read perfectly well — which left a gap in the book and, because a
+    book with a gap is a draft, held back the other 1,103 pages too
+    (EL-150). A reader describing the last line above the page edge will
+    overrun it as a matter of course, and the only sane reading of "this
+    text sits at the very bottom" is the bottom.
+
+    Trimming is also what the rest of the code already does with these
+    numbers: ``mdcs.vlm`` clamps the same box to the image when it crops,
+    and the facsimile planner drops a box with no area left and falls back
+    to the book's own measurements, so a box trimmed to nothing costs
+    placement and never text.
+    """
+
     x: Unit
     y: Unit
     width: Unit
@@ -93,8 +136,8 @@ class BoundingBox(StrictModel):
 
     @model_validator(mode="after")
     def stays_inside_page(self) -> "BoundingBox":
-        if self.x + self.width > 1.000001 or self.y + self.height > 1.000001:
-            raise ValueError("A bounding box extends beyond the page.")
+        self.width = _trimmed(self.x, self.width)
+        self.height = _trimmed(self.y, self.height)
         return self
 
 
