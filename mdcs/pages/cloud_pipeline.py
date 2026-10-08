@@ -639,14 +639,19 @@ def _render_missing_pages_notice(book: dict) -> bool:
         return False
     if not late:
         return False
+    one = len(late) == 1
     st.warning(
-        f"{len(late):,} file(s) you sent are in storage but are not in this "
-        "book yet. They arrived after its pages had been counted. Adding "
-        "them keeps every page already read exactly as it is.",
+        f"{len(late):,} {'file' if one else 'files'} you sent "
+        f"{'is' if one else 'are'} in storage but not in this book yet. "
+        f"{'It arrived' if one else 'They arrived'} after its pages had "
+        "been counted. Adding "
+        f"{'it' if one else 'them'} keeps every page already read exactly "
+        "as it is.",
         icon="📄",
     )
     if st.button(
-        f"Add those {len(late):,} page(s) to the book",
+        f"Add {'that page' if one else f'those {len(late):,} pages'} "
+        "to the book",
         key=f"cloud_reinspect_{book['id']}",
         type="primary",
     ):
@@ -817,16 +822,22 @@ def _render_review(
             "text as [...]."
         )
     if review.failed_pages:
+        one = review.failed_pages == 1
         lines.append(
-            f"{review.failed_pages:,} page(s) have no reading at all and "
-            "stand in the book as marked gaps. Until they are read, the "
-            "files are a draft and are named as one."
+            f"{review.failed_pages:,} {'page has' if one else 'pages have'} "
+            "no reading at all and "
+            f"{'stands' if one else 'stand'} in the book as "
+            f"{'a marked gap' if one else 'marked gaps'}. Until "
+            f"{'it is' if one else 'they are'} read, the files are a draft "
+            "and are named as one."
         )
     if review.generated_contents_pages:
+        one = review.generated_contents_pages == 1
         lines.append(
             f"{review.generated_contents_pages:,} photographed contents "
-            "page(s) were set aside, and a table of contents built from the "
-            "chapter headings stands in their place."
+            f"{'page was' if one else 'pages were'} set aside, and a table "
+            "of contents built from the chapter headings stands in "
+            f"{'its' if one else 'their'} place."
         )
     for line in lines:
         st.markdown(f"- {line}")
@@ -939,10 +950,12 @@ def _render_download(book: dict) -> None:
         "to read, share, or print."
     )
     if progress.failed:
+        one = progress.failed == 1
         st.caption(
-            f"{progress.failed:,} page(s) could not be read. They stay in "
-            "the book as marked gaps rather than being left out of it, so "
-            "the page numbering still matches the original."
+            f"{progress.failed:,} {'page' if one else 'pages'} could not be "
+            f"read. {'It stays' if one else 'They stay'} in the book as "
+            f"{'a marked gap' if one else 'marked gaps'} rather than being "
+            "left out, so the page numbering still matches the original."
         )
     if progress.review_blocks:
         page_word = "page" if progress.review_pages == 1 else "pages"
