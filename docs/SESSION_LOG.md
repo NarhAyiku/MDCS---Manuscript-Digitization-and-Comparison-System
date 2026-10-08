@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-068 — 2026-10-08 13:04 GMT — Claude — session-end
+
+- **Repository:** `docs/one-origin-live` at `cb9c44b` ("Merge remote-tracking branch 'origin/main' into docs/one-origin-live"), working tree 3 modified
+- **Done:** Owner: 'put a white and black toggle; why do I see the in-app landing after Open MDCS'; go on the plan. feature/one-landing: mdcs/landing.py + tests/test_landing.py removed; app.py shows no chooser (address with no product → manuscript workspace behind the gate); leave_for_home and _go_home removed; 'MDCS home' in both shells and the gate's 'Back' are st.html links to / (mdcs/home_link.py) because Streamlit's component iframes are sandboxed without allow-top-navigation and st.markdown links open a new tab; MDCS_SKIP_LANDING dropped from tests and README; Open MDCS → /?app=manuscript; Caddy /app → /?app=manuscript. Site: masthead sun/moon switch, head script applies localStorage mdcs-theme before the stylesheet, end script toggles and stores; dark tokens for :root:not([data-theme=light]) under the media query and :root[data-theme=dark]; --on-brand/--theme-sun/--theme-moon tokens; test_no_page_downloads_javascript (no src, exactly two inline scripts); AppearanceSwitchTests; HomeLinkTests; test_complete_book_page no-chooser test. PR #19 merged ef40ee5, live 12:57 GMT. ADR-013; BUILD_STATUS step 27; TASKS T-023 closed.
+- **Verified:** Suite 1387 passed, 175 subtests, 0 failed (gated). caddy validate valid. Built site in a real browser: light and system-dark renders show sun/moon; a stored dark choice on a light system applies on load with aria-pressed=true. Live at ef40ee5: switch present, head script before the stylesheet, Open MDCS → /?app=manuscript, /?app=choose 200 (application), /app/ 302 → /?app=manuscript, health 200. The in-app Home links cannot be clicked from here (no browser automation connected); covered by HomeLinkTests and the no-chooser AppTest.
+- **Open / next:** Owner-only, still outstanding: delete the mdcs-site Render service; delete MDCS_OAUTH_PROVIDERS from the service. PR #15 (records, 6 commits) awaits merge. Follow-ups unchanged: app BRAND_SERIF to Charis; Google Ads deferred.
+- **Records updated:** BUILD_STATUS step 27; TASKS T-023; DECISIONS ADR-013; SESSION_LOG this entry — on PR #15's branch.
+
 ## S-067 — 2026-10-08 12:27 GMT — Claude — session-end
 
 - **Repository:** `docs/one-origin-live` at `ead3405` ("Merge remote-tracking branch 'origin/main' into docs/one-origin-live"), working tree 2 modified
