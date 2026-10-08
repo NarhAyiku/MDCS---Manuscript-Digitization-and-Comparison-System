@@ -132,6 +132,24 @@ approval. Open questions are at the end.
   — is what this is, made safe by the test that reads them from the
   package rather than from memory. `/app/` bookmarks are redirected.
 
+## ADR-013 — One landing, on the public page; the application keeps none (owner, 2026-10-08)
+- **Decision:** the public home page carries everything the application's
+  built-in landing had (its words, its trials, its shortcuts), and the
+  application no longer shows a chooser: an address naming no product opens
+  the first product behind sign-in, and every "home" control in the
+  application is a plain link to `/`. The site gains a light/dark switch
+  driven by two short inline scripts; the site's rule is now "no JavaScript
+  downloaded" rather than "no JavaScript".
+- **Reason:** the owner saw the old chooser after "Open MDCS" and asked for
+  one place; and asked for the switch.
+- **Alternatives considered:** keeping the in-app landing for `/?app=choose`
+  (a second landing by another door); a script to send the browser home
+  (impossible: Streamlit's component frames lack allow-top-navigation);
+  `st.markdown` links (open a new tab); CSS-only theme switching (cannot be
+  remembered across pages without a script).
+- **Consequence:** `mdcs/landing.py` and `MDCS_SKIP_LANDING` are gone; the
+  trials on the home page are HTML and CSS; a shortcut carries the stage in
+  the address (`go=`), read once by the application.
 ## ADR-014 — Motion on the public site, and versioned asset addresses (owner, 2026-10-08)
 - **Decision:** the site gains motion, limited to `transform` and `opacity`,
   with its easings and durations as tokens on `:root`. One load moment on
