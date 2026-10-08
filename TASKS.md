@@ -138,3 +138,6 @@ DONE. Nothing here is approved for work until the owner says so.
 
 ### T-024 — Home page trimmed, site motion, versioned stylesheet address (owner, 2026-10-08)
 - **Priority:** P1 · **Status:** DONE — live 13:37 GMT at `975cdf9` (PR #20; BUILD_STATUS step 28; ADR-014). Research notes from the two agents are in the session scratchpad only (research-inspo.md, research-motion-craft.md); the usable conclusions are in ADR-014 and docs/WEBSITE.md "Motion".
+
+### T-025 — Shared three-way appearance (System / Light / Dark) across site and application (owner, 2026-10-08)
+- **Priority:** P1 · **Status:** DONE — live 13:52 GMT at `5cf1eca` (PR #21; BUILD_STATUS step 29; ADR-015). Under System the application follows the machine on its next run, the pages live.
