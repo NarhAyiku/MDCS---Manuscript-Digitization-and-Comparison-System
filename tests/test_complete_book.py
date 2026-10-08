@@ -737,12 +737,17 @@ class BookExportTests(_BookProjectMixin):
         payload = complete_book_pdf_bytes(draft)
         self.assertTrue(payload.startswith(b"%PDF"))
 
-    def test_book_filename_is_tidy(self) -> None:
+    def test_book_filename_is_the_books_own_name(self) -> None:
+        # Until 2026-10-08 the name was a lower-case hyphenated slug
+        # ("akan-mmebusɛm-a-reader.docx"). The owner asked for the actual
+        # names of the books on the files (EL-144), so capitals, spaces
+        # and punctuation now stay; only the colon, which no Windows file
+        # name may carry, is dropped.
         self.assertEqual(
             book_filename("Akan Mmebusɛm: A Reader!", "docx"),
-            "akan-mmebusɛm-a-reader.docx",
+            "Akan Mmebusɛm A Reader!.docx",
         )
-        self.assertEqual(book_filename("   ", "pdf"), "complete-book.pdf")
+        self.assertEqual(book_filename("   ", "pdf"), "Complete Book.pdf")
 
 
 class CoverAndBlankTests(_BookProjectMixin):
@@ -953,7 +958,10 @@ class CoverAndBlankTests(_BookProjectMixin):
         )
         try:
             self.assertTrue(all(not page.get_images() for page in pdf))
-            self.assertIn("AKAN MMEBUSƐM", pdf[0].get_text())
+            # The typeset stand-in cover sets the title the way a title
+            # page would, not in the cover's shouting capitals (EL-144);
+            # the book's own title page inside keeps its capitals.
+            self.assertIn("Akan Mmebusɛm", pdf[0].get_text())
         finally:
             pdf.close()
 

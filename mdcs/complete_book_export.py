@@ -252,11 +252,42 @@ def _cover_image(path: Path, cover: str) -> io.BytesIO | None:
     return output
 
 
+#: The characters a download name cannot carry. Windows refuses these nine
+#: in any file name; macOS and Linux allow all but "/" but a browser saving
+#: a download applies the strictest set so the same book downloads under
+#: the same name everywhere. Control characters go with them. Everything
+#: else — spaces, "&", the printed apostrophe, an em dash, a comma, a
+#: bracket — is kept, because the point of the name is that it reads like
+#: the book's own title page (EL-144).
+_UNSAFE_IN_FILENAME = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
+
+#: Where a very long name is cut. Windows paths are limited to 260
+#: characters all told, and a name has to leave room for the folder it is
+#: saved in, "-draft" and the extension.
+FILENAME_MAX = 120
+
+
 def book_filename(title: str, extension: str) -> str:
-    """A tidy download filename derived from the book title."""
-    slug = re.sub(r"[^\w\s-]", "", title, flags=re.UNICODE).strip()
-    slug = re.sub(r"[\s_-]+", "-", slug).strip("-").lower() or "complete-book"
-    return f"{slug[:60]}.{extension}"
+    """The download's name: the book's own name, made safe for a file.
+
+    Until 2026-10-08 this was a lower-case hyphenated slug cut at sixty
+    characters, which turned "Gyandoh & Griffiths’ Sourcebook of the
+    Constitutional Law of Ghana — Second Edition — Volume Two, Part II"
+    into ``gyandoh-griffiths-sourcebook-of-the-constitutional-law-of-gh``
+    and made Part I and Part II the same file. The owner asked for the
+    actual names of the books so that nobody has to rename the files and
+    make mistakes (EL-144). So: capitals, spaces and punctuation stay;
+    only the characters no file system or browser will take are dropped;
+    runs of space are collapsed; and a name longer than ``FILENAME_MAX``
+    is cut at a word so it does not end mid-word.
+    """
+    name = _UNSAFE_IN_FILENAME.sub("", title or "")
+    name = " ".join(name.split()).strip(" .")
+    if len(name) > FILENAME_MAX:
+        cut = name[:FILENAME_MAX]
+        at_word = cut.rfind(" ")
+        name = (cut[:at_word] if at_word > FILENAME_MAX // 2 else cut).rstrip(" .,;:—-")
+    return f"{name or 'Complete Book'}.{extension}"
 
 
 def _unread_placeholder(entry: BookPageEntry) -> str:
@@ -270,7 +301,7 @@ def _unread_placeholder(entry: BookPageEntry) -> str:
 
 def _edition_notice_lines(draft: BookDraft) -> list[str]:
     """The verso-of-title edition notice, the way printed books carry it."""
-    lines = [draft.title]
+    lines = [draft.display_title]
     if draft.author:
         lines.append(draft.author)
     lines.append("")
@@ -432,7 +463,9 @@ def _registered_name(prefix: str, path: str) -> str:
 
 def _draft_characters(draft: BookDraft) -> set[str]:
     """Every character the finished book must be able to print."""
-    pieces: list[str] = [draft.title, draft.author, _BLANK_NOTE]
+    pieces: list[str] = [
+        draft.title, draft.display_title, draft.author, _BLANK_NOTE
+    ]
     for entry in draft.entries:
         pieces.append(entry.name)
         pieces.append(entry.display_number)
@@ -656,9 +689,15 @@ def complete_book_docx_bytes(
     metrics, layouts = plan_book(draft, measurer)
 
     document = Document()
-    document.core_properties.title = draft.title
+    # The file's own properties — what Word's File > Info and a library
+    # catalogue show — carry the book's name as its title page gives it:
+    # the title in title case, the editors as the creator, and the full
+    # name with edition, volume and part as the subject (EL-144).
+    document.core_properties.title = draft.display_title
     if draft.author:
         document.core_properties.author = draft.author
+    if draft.full_name and draft.full_name != draft.display_title:
+        document.core_properties.subject = draft.full_name
 
     # The page keeps the photograph's proportions and the book's own text
     # block; the header and footer strips sit where the original's running
@@ -960,7 +999,7 @@ def complete_book_docx_bytes(
         return heading
 
     def render_generated_title() -> None:
-        centered_line(draft.title, size=28, bold=True, space_before=18)
+        centered_line(draft.display_title, size=28, bold=True, space_before=18)
         if draft.author:
             centered_line(draft.author, size=14, space_before=14)
 
@@ -2172,7 +2211,7 @@ def complete_book_pdf_bytes(
                     Anchor(f"cover-{side}", f"{side.title()} cover")
                 )
                 story.append(Spacer(1, 2.3 * inch))
-                story.append(Paragraph(escaped(draft.title), title_style))
+                story.append(Paragraph(escaped(draft.display_title), title_style))
                 if draft.author:
                     story.append(Spacer(1, 0.25 * inch))
                     story.append(
@@ -2183,7 +2222,7 @@ def complete_book_pdf_bytes(
         elif page.kind == RENDER_GENERATED_TITLE:
             story.append(Anchor("title-page", "Title page"))
             story.append(Spacer(1, 2.3 * inch))
-            story.append(Paragraph(escaped(draft.title), title_style))
+            story.append(Paragraph(escaped(draft.display_title), title_style))
             if draft.author:
                 story.append(Spacer(1, 0.25 * inch))
                 story.append(Paragraph(escaped(draft.author), author_style))
@@ -2219,9 +2258,9 @@ def complete_book_pdf_bytes(
     pdf = BaseDocTemplate(
         output,
         pagesize=(page_width, page_height),
-        title=draft.title,
+        title=draft.display_title,
         author=draft.author or "MDCS E-Book Studio",
-        subject=f"Digital edition of “{draft.title}”, page for page",
+        subject=f"Digital edition of “{draft.full_name}”, page for page",
         creator="MDCS · E-Book Studio",
     )
     frame = Frame(

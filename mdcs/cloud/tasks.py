@@ -550,6 +550,19 @@ def finish_book(book_id: str) -> str:
         else None
     )
     db.set_book_status(book_id, status, error=error)
+    if status == "complete":
+        # The finished book names itself from its title page (EL-144): a
+        # blank title is replaced, a typed one gets the detected name kept
+        # beside it for the page to offer. Naming is a courtesy on top of a
+        # book that is already complete, so no failure here — a database
+        # that cannot take the column, a page that will not assemble — is
+        # allowed to undo the status just written or fail the worker.
+        try:
+            from mdcs.cloud import store_adapter
+
+            store_adapter.name_book_from_pages(book_id)
+        except Exception:
+            pass
     return status
 
 

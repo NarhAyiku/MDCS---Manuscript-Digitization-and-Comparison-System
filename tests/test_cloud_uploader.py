@@ -531,6 +531,160 @@ globalThis.XMLHttpRequest = function () {
 """
 
 
+def a_manifested_payload(slots: int = 8) -> dict:
+    """A payload as "Add missing pages" builds one for a book whose upload
+    left a manifest (EL-143): four files promised, places 0 and 2 stored."""
+    payload = a_controlled_payload(slots)
+    payload["control"]["manifest"] = {
+        "key": "books/book-1/control/visit1.manifest",
+        "url": "https://storage.invalid/manifest?signature=abc",
+        "method": "PUT",
+        "headers": {"Content-Type": "application/octet-stream"},
+    }
+    payload["fill"] = True
+    payload["stored"] = {"0": 3, "2": 3}
+    payload["expected"] = 4
+    payload["manifest"] = [
+        {"name": name, "size": 3, "lastModified": 7, "slot": slot, "added": False}
+        for slot, name in enumerate(["a.jpg", "b.jpg", "c.jpg", "d.jpg"])
+    ]
+    payload["next_slot"] = 4
+    payload["waived"] = []
+    return payload
+
+
+@unittest.skipIf(shutil.which("node") is None, "node is not installed")
+class AddMissingPagesPanelTests(unittest.TestCase):
+    """EL-143: any selection is matched file by file, by name and size."""
+
+    def _run(self, files: list[dict], payload: dict) -> dict:
+        script = _panel_script(uploader.panel_html(payload))
+        stub = _DOM_STUB.replace("__PAYLOAD__", json.dumps(payload))
+        harness = (
+            stub
+            + script
+            + f"""
+const picker = document.getElementById("picker");
+picker.files = {json.dumps(files)};
+picker.listeners.change.call(picker, {{}});
+setTimeout(() => {{
+  console.log(JSON.stringify({{
+    sent: sent,
+    summary: document.getElementById("summary").textContent,
+  }}));
+}}, 250);
+"""
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "missing.mjs"
+            path.write_text(harness, encoding="utf-8")
+            output = subprocess.run(
+                ["node", str(path)], capture_output=True, text=True,
+                timeout=60, check=True,
+            )
+        return json.loads(output.stdout.strip().splitlines()[-1])
+
+    @staticmethod
+    def _file(name: str, size: int = 3, modified: int = 7) -> dict:
+        return {"name": name, "size": size, "lastModified": modified}
+
+    def test_a_subset_sends_only_the_missing_files_to_their_own_places(self) -> None:
+        # The person has only some of the photographs to hand: a (stored),
+        # b (missing), and a photograph the first upload never had.
+        result = self._run(
+            [self._file("a.jpg"), self._file("b.jpg"), self._file("extra.jpg", 5)],
+            a_manifested_payload(),
+        )
+        files = {
+            item["body"]: item["url"]
+            for item in result["sent"]
+            if item["body"].endswith(".jpg")
+        }
+        self.assertEqual(
+            files,
+            {
+                "b.jpg": "https://storage.invalid/slot-1?signature=abc",
+                # Not over anybody's place: after every slot already used.
+                "extra.jpg": "https://storage.invalid/slot-4?signature=abc",
+            },
+        )
+        # d.jpg was in the original selection, is not in this one, and is
+        # still not stored: named as missing, with the way to add it later.
+        self.assertIn("1 already there, 2 sent, 1 still missing.", result["summary"])
+        self.assertIn("Add missing pages", result["summary"])
+        done = json.loads(
+            [item for item in result["sent"] if "done" in item["url"]][-1]["body"]
+        )
+        self.assertEqual((done["expected"], done["stored"]), (5, 4))
+
+    def test_the_manifest_is_written_before_the_first_file(self) -> None:
+        result = self._run(
+            [self._file("b.jpg"), self._file("extra.jpg", 5)],
+            a_manifested_payload(),
+        )
+        urls = [item["url"] for item in result["sent"]]
+        first_file = next(i for i, url in enumerate(urls) if "slot-" in url)
+        manifest_at = urls.index("https://storage.invalid/manifest?signature=abc")
+        self.assertLess(manifest_at, first_file)
+        body = json.loads(result["sent"][manifest_at]["body"])
+        recorded = {entry["name"]: entry for entry in body["files"]}
+        self.assertEqual(recorded["b.jpg"]["slot"], 1)
+        self.assertFalse(recorded["b.jpg"]["added"])
+        self.assertEqual(recorded["extra.jpg"]["slot"], 4)
+        self.assertTrue(recorded["extra.jpg"]["added"])
+
+    def test_the_whole_folder_again_leaves_nothing_missing(self) -> None:
+        result = self._run(
+            [self._file(name) for name in ("d.jpg", "c.jpg", "b.jpg", "a.jpg")],
+            a_manifested_payload(),
+        )
+        sent = sorted(
+            item["body"] for item in result["sent"] if item["body"].endswith(".jpg")
+        )
+        self.assertEqual(sent, ["b.jpg", "d.jpg"])
+        self.assertIn("2 already there, 2 sent, 0 still missing.", result["summary"])
+
+    def test_a_selection_that_is_all_there_sends_nothing_and_says_so(self) -> None:
+        payload = a_manifested_payload()
+        payload["stored"] = {str(slot): 3 for slot in range(4)}
+        result = self._run(
+            [self._file(name) for name in ("a.jpg", "b.jpg")], payload
+        )
+        self.assertFalse(
+            [item for item in result["sent"] if item["body"].endswith(".jpg")]
+        )
+        self.assertIn("2 already there, 0 sent, 0 still missing.", result["summary"])
+        self.assertIn("done", result["sent"][-1]["url"])
+
+    def test_a_re_saved_file_with_a_new_size_is_a_new_page(self) -> None:
+        result = self._run([self._file("b.jpg", 99)], a_manifested_payload())
+        files = {
+            item["body"]: item["url"]
+            for item in result["sent"]
+            if item["body"].endswith(".jpg")
+        }
+        self.assertEqual(
+            files, {"b.jpg": "https://storage.invalid/slot-4?signature=abc"}
+        )
+        self.assertIn("2 still missing", result["summary"])
+
+    def test_a_first_upload_records_its_manifest_too(self) -> None:
+        payload = a_manifested_payload()
+        for key in ("fill", "stored", "expected", "manifest", "next_slot", "waived"):
+            payload.pop(key)
+        result = self._run([self._file("p2.jpg"), self._file("p1.jpg")], payload)
+        manifests = [
+            json.loads(item["body"])
+            for item in result["sent"]
+            if "manifest" in item["url"]
+        ]
+        self.assertTrue(manifests)
+        self.assertEqual(
+            [(e["name"], e["slot"]) for e in manifests[0]["files"]],
+            [("p1.jpg", 0), ("p2.jpg", 1)],
+        )
+
+
 @unittest.skipIf(shutil.which("node") is None, "node is not installed")
 class PanelRunTests(unittest.TestCase):
     """The panel's upload run, executed rather than described.
@@ -1098,8 +1252,8 @@ globalThis.XMLHttpRequest = function () {{
         )
         self.assertIn("did not come back within", result["summary"])
         self.assertIn("0 of 12 file(s) are stored", result["summary"])
-        self.assertIn("Reload this page to send the rest", result["summary"])
-        self.assertIn("already stored are kept and will be skipped", result["summary"])
+        self.assertIn("press “Add missing pages”", result["summary"])
+        self.assertIn("files already stored are skipped", result["summary"])
         self.assertFalse(result["reloadHidden"], "the reload control was not offered")
         self.assertTrue(result["chooseDisabled"])
         # Eight named one by one, the queued four as a single line.

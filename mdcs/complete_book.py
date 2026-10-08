@@ -36,6 +36,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Sequence
 
+from mdcs.book_identity import BookIdentity, book_identity
 from mdcs.continuity import (
     JOIN_BROKEN,
     JOIN_CONTINUES,
@@ -495,6 +496,45 @@ class BookDraft:
     #: "Contents", placed as ``build_render_plan`` always placed it.
     toc_title: str = "Contents"
     toc_before_page_id: str | None = None
+    #: What the book's own title page says it is — title, edition, volume
+    #: and part, editors, publisher — read by ``mdcs.book_identity`` from
+    #: the reader's blocks (EL-144). ``title`` above stays the title as
+    #: printed (or as typed), because running heads and the cover text are
+    #: matched against the page; ``display_title`` and ``full_name`` below
+    #: are what a person sees inside the files and on the file itself.
+    identity: Any = None
+    #: Whether ``title`` was typed by the reviewer rather than read off the
+    #: pages. A typed title is kept exactly as typed, shouting or not: the
+    #: person who typed it meant it.
+    title_typed: bool = False
+
+    @property
+    def display_title(self) -> str:
+        """The title set the way a title page would set it.
+
+        A title read off a cover in capitals is given title case for the
+        Word document's own title, the PDF's metadata and the generated
+        pages; a typed title, or one the pages did not yield, is used as
+        it is.
+        """
+        identity = self.identity
+        if self.title_typed or identity is None or not identity.found:
+            return self.title
+        return identity.display_title or self.title
+
+    @property
+    def full_name(self) -> str:
+        """The name that tells this book from the others in the set.
+
+        The display title followed by the edition, the volume and the part
+        the title page printed. This is what the download is called, so
+        Part I and Part II of one edition land in a folder under two names
+        (EL-144). Falls back to ``title`` when the pages gave nothing.
+        """
+        identity = self.identity
+        if self.title_typed or identity is None or not identity.found:
+            return self.title
+        return identity.full_name or self.title
 
     @property
     def included_entries(self) -> list[BookPageEntry]:
@@ -2961,12 +3001,19 @@ def build_book_draft(
     _apply_numbering(entries, overrides, notices)
 
     detected_title, detected_author = _detect_book_title(entries)
-    title = (
-        str(settings.get("title", "")).strip()
-        or detected_title
-        or UNTITLED_BOOK
+    # The title page read as a whole — edition, volume, part, editors,
+    # publisher — rather than the one longest heading (EL-144). Its people
+    # are the author of record when nobody typed one: the older guess took
+    # the first short non-heading line, which on a real title page was
+    # "Second Edition".
+    identity = book_identity(entries)
+    typed_title = str(settings.get("title", "")).strip()
+    title = typed_title or detected_title or identity.title or UNTITLED_BOOK
+    author = (
+        str(settings.get("author", "")).strip()
+        or identity.creator
+        or detected_author
     )
-    author = str(settings.get("author", "")).strip() or detected_author
 
     toc = _build_toc(entries, recurring)
     draft = BookDraft(
@@ -2976,6 +3023,8 @@ def build_book_draft(
         toc=toc,
         notices=notices,
         regenerate_toc=bool(settings.get("regenerate_toc", True)),
+        identity=identity,
+        title_typed=bool(typed_title),
     )
     chronological_before = _chronological_index_place(entries)
     if chronological_before is not None and draft.regenerate_toc and toc:
@@ -3205,6 +3254,7 @@ __all__ = [
     "CHRONOLOGICAL_INDEX_TITLE",
     "UNTITLED_BOOK",
     "BookDraft",
+    "BookIdentity",
     "BookPageEntry",
     "PageItem",
     "TocEntry",
@@ -3239,6 +3289,7 @@ __all__ = [
     "RenderPage",
     "build_render_plan",
     "build_book_draft",
+    "book_identity",
     "default_book_settings",
     "load_book_settings",
     "save_book_settings",

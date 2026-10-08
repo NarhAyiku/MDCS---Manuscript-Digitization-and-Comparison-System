@@ -52,8 +52,9 @@ completed. Now every file the panel has ever assigned a slot is remembered
 by identity (name, size, last-modified), and a re-selection is matched
 against all of them: stored ones are skipped and counted on screen, failed
 ones return to their own place, and a new slot is handed out only to an
-identity the panel has never seen. The same rule the "Finish this upload"
-panel already applied by position, applied here by identity.
+identity the panel has never seen. The same rule the "Add missing pages"
+panel applies across visits, from the manifests every visit now writes
+(EL-143), applied here within one.
 
 **A wait that ends, ends the upload.** The thirty-minute wait for a lost
 connection is shared by every file in flight, but the files still queued
@@ -65,9 +66,9 @@ reached an end. Now the first wait to run out ends the run: everything still
 queued is marked not sent without another attempt, the finishing marker is
 written with the honest counts — which the server reads as "not every place
 is filled" and keeps the book waiting — and the panel shows one end state
-with the way forward, which is to reload and let the fill panel skip what is
-stored. A panel that has outlived its upload links reaches the same end
-state by a different sentence, because an expired link fails as a 403 that
+with the way forward, which is to reload and press "Add missing pages",
+which skips what is stored (EL-143). A panel that has outlived its upload
+links reaches the same end state by a different sentence, because an expired link fails as a 403 that
 R2 sends without CORS headers, which the browser reports as status 0 — the
 exact shape of a dead connection (EL-080).
 """
@@ -382,7 +383,8 @@ __THEME__
   // and the rest were never looked at again.
   const control = payload.control || null;
   let heartbeat = null;
-  // "Finish this upload": the book already holds part of the set. A file's
+  // The position-based fill, for books uploaded before manifests existed:
+  // the book already holds part of the set. A file's
   // place is its position in the sorted set — the same arithmetic the
   // first visit used — so the set has to be the same one, which is checked
   // by count and, where the browser reports sizes, by size against what is
@@ -390,6 +392,22 @@ __THEME__
   const fill = !!payload.fill;
   const storedSizes = payload.stored || {};
   const fillExpected = Number(payload.expected || 0);
+  // "Add missing pages" (EL-143). Every visit now records what it was given
+  // to send — name, size, last-modified time and slot of each file — in a
+  // manifest beside its markers, and a fill payload carries all of them.
+  // With them the panel no longer needs the identical set in the identical
+  // order: any selection is matched file by file by name and size, so a
+  // stored file is skipped, a promised file that never arrived goes to its
+  // own slot, and a file no manifest knows is added after every other one.
+  // A book uploaded before manifests existed has none and keeps the
+  // position-based fill below, unchanged.
+  const manifest = Array.isArray(payload.manifest) ? payload.manifest : [];
+  const forgiving = fill && manifest.length > 0;
+  const firstSlot = Number(payload.first_slot || 0);
+  const adding = !!payload.continuing;
+  // This visit's own manifest: every file it has placed, by slot. Written
+  // whole each time, so it only ever grows.
+  const placed = new Map();
   // One marker write at a time. On a dead connection each one waits out
   // its timeout, and a heartbeat that fired every ten seconds regardless
   // would stack them up to be released all at once when the line returns.
@@ -422,11 +440,69 @@ __THEME__
     });
   }
 
+  function remember(file, slot, added) {
+    placed.set(slot, {
+      name: file.name || "",
+      size: file.size || 0,
+      lastModified: file.lastModified || 0,
+      slot: slot,
+      added: !!added,
+    });
+  }
+
+  // Recorded before the first file goes, so a selection cut off by the
+  // very first outage is still known to the next "Add missing pages".
+  function writeManifest() {
+    if (!placed.size) return Promise.resolve(false);
+    return mark("manifest", {
+      visit: payload.visit || "",
+      at: new Date().toISOString(),
+      files: Array.from(placed.values()),
+    });
+  }
+
+  // Places a person already chose to carry on without; the server sends
+  // them so they are not reported as missing again.
+  const waived = new Set((payload.waived || []).map(Number));
+
+  // How many promised places are still empty: every place below the
+  // original selection's size, every place a manifest names and every
+  // place this panel has handed out, less the ones stored or waived.
+  function stillMissing() {
+    const promisedSlots = new Set();
+    for (let slot = 0; slot < fillExpected; slot += 1) promisedSlots.add(slot);
+    manifest.forEach((entry) => promisedSlots.add(Number(entry.slot)));
+    placed.forEach((_entry, slot) => promisedSlots.add(slot));
+    let count = 0;
+    promisedSlots.forEach((slot) => {
+      if (!storedSlots.has(slot) && !waived.has(slot)) count += 1;
+    });
+    return count;
+  }
+
+  // The plain account the owner asked for: "312 already there, 41 sent,
+  // 0 still missing".
+  function forgivingCounts(already, sent) {
+    return (
+      already + " already there, " + sent + " sent, " + stillMissing() +
+      " still missing."
+    );
+  }
+
+  function missingAdvice(count) {
+    return (
+      "The book waits for the " + count + " still missing. Add them the " +
+      "same way whenever you have them — press “Add missing pages” and " +
+      "choose the folder again; only what is missing is sent — or press " +
+      "“Carry on without the missing pages” below the panel."
+    );
+  }
+
   choose.addEventListener("click", () => picker.click());
   picker.addEventListener("change", () => start(picker.files));
   // Shown only in the give-up end state. This panel is an iframe, so it is
   // the page around it that has to reload — that is what mints fresh links
-  // and brings back the "Finish this upload" panel. The frame's sandbox may
+  // and brings back the "Add missing pages" button (EL-143). The frame's sandbox may
   // refuse to navigate the page, silently; the end state says what to do
   // then, so the button is a convenience and never the only way.
   reload.addEventListener("click", () => {
@@ -755,7 +831,92 @@ __THEME__
     const jobs = [];
     let overflow = 0;
     let alreadyStored = 0;
-    if (fill) {
+    let addedNew = 0;
+    if (forgiving) {
+      // Matched by name and size; the last-modified time only separates two
+      // files that share both. A file re-saved under the same name with a
+      // different size is a different photograph, and is added, not put in
+      // the old one's place.
+      const promised = new Map();
+      manifest.concat(Array.from(placed.values())).forEach((entry) => {
+        const key = (entry.name || "") + "|" + Number(entry.size || 0);
+        if (!promised.has(key)) promised.set(key, []);
+        promised.get(key).push(entry);
+      });
+      if (!storedSlots.size) {
+        Object.keys(storedSizes).forEach((slot) => storedSlots.add(Number(slot)));
+      }
+      const claimed = new Set();
+      let top = Math.max(Number(payload.next_slot || 0), nextSlot);
+      chosen.forEach((file) => {
+        const key = (file.name || "") + "|" + Number(file.size || 0);
+        const open = (promised.get(key) || []).filter(
+          (entry) => !claimed.has(Number(entry.slot))
+        );
+        const entry =
+          open.find(
+            (item) =>
+              Number(item.lastModified || 0) === Number(file.lastModified || 0)
+          ) || open[0];
+        if (entry) {
+          const slot = Number(entry.slot);
+          claimed.add(slot);
+          remember(file, slot, entry.added);
+          const size = storedSizes[slot];
+          const sameFile =
+            size === undefined || typeof file.size !== "number" ||
+            Number(size) === file.size;
+          if (storedSlots.has(slot) && sameFile) {
+            alreadyStored += 1;
+            return;
+          }
+          storedSlots.delete(slot);
+          if (slot >= slots.length) {
+            overflow += 1;
+            return;
+          }
+          jobs.push({ file: file, slotIndex: slot });
+          return;
+        }
+        if (top >= slots.length) {
+          overflow += 1;
+          return;
+        }
+        remember(file, top, true);
+        jobs.push({ file: file, slotIndex: top });
+        top += 1;
+        addedNew += 1;
+      });
+      nextSlot = Math.max(nextSlot, top);
+      // The target is every place any selection was promised, so the
+      // server's rule — every numbered place below it filled — is the same
+      // question the manifests answer.
+      let promisedTop = fillExpected;
+      manifest.forEach((item) => {
+        promisedTop = Math.max(promisedTop, Number(item.slot) + 1);
+      });
+      placed.forEach((_item, slot) => {
+        promisedTop = Math.max(promisedTop, slot + 1);
+      });
+      visitExpected = promisedTop;
+      if (!jobs.length) {
+        const missing = stillMissing();
+        summary.className = missing || overflow ? "" : "done";
+        summary.textContent =
+          forgivingCounts(alreadyStored, 0) +
+          (missing
+            ? " " + missingAdvice(missing)
+            : " Nothing to send. The pages are read on their own.");
+        await writeManifest();
+        await mark("done", {
+          expected: visitExpected + overflow,
+          stored: storedSlots.size,
+          failed: failedSlots.size,
+          at: new Date().toISOString(),
+        });
+        return;
+      }
+    } else if (fill) {
       if (fillExpected && chosen.length !== fillExpected) {
         summary.className = "";
         summary.textContent =
@@ -783,6 +944,7 @@ __THEME__
         }
       }
       chosen.forEach((file, index) => {
+        if (index < slots.length) remember(file, index, false);
         if (storedSizes[index] !== undefined) {
           storedSlots.add(index);
           alreadyStored += 1;
@@ -801,6 +963,7 @@ __THEME__
         summary.textContent =
           "All " + chosen.length + " of these files are already in " +
           "storage; nothing to send. The pages are read on their own.";
+        await writeManifest();
         await mark("done", {
           expected: chosen.length + overflow,
           stored: storedSlots.size,
@@ -841,6 +1004,7 @@ __THEME__
           return;
         }
         knownSlots.set(identity, nextSlot);
+        remember(file, firstSlot + nextSlot, adding);
         jobs.push({ file: file, slotIndex: nextSlot });
         nextSlot += 1;
         visitExpected += 1;
@@ -887,6 +1051,7 @@ __THEME__
       failed: failedSlots.size,
       at: new Date().toISOString(),
     });
+    let manifestWritten = await writeManifest();
     const pulse = () => ({
       expected: visitExpected + overflow,
       stored: storedSlots.size,
@@ -999,8 +1164,10 @@ __THEME__
     summary.className = "";
     summary.textContent =
       stored + " of " + jobs.length + " file(s) stored — telling the server…";
+    if (!manifestWritten) manifestWritten = await writeManifest();
     let told = await mark("done", finishedMark());
     while (!told && control && (await waitForLink(null, pulse))) {
+      if (!manifestWritten) manifestWritten = await writeManifest();
       told = await mark("done", finishedMark());
     }
 
@@ -1009,8 +1176,9 @@ __THEME__
 
     // The run gave up — on the connection, or on its own links. One end
     // state, with the counts and the one thing that works: a reload mints
-    // fresh links and comes back as "Finish this upload", which skips every
-    // place already stored. The finishing marker was attempted above with
+    // fresh links, and the page then offers "Add missing pages" for the
+    // interrupted book, which skips every file already stored and takes
+    // the folder again in any shape (EL-143). The finishing marker was attempted above with
     // the honest counts; whether or not it landed, the server will not
     // bind a book whose numbered places are not all filled, so nothing is
     // lost by stopping here (EL-109). Choosing again in this panel is not
@@ -1027,8 +1195,9 @@ __THEME__
       summary.textContent =
         cause + kept + " of " + total + " file(s) are stored. " +
         (kept < total
-          ? "Reload this page to send the rest; the ones already stored " +
-            "are kept and will be skipped."
+          ? "Reload this page and press “Add missing pages”, then choose the " +
+            "same folder again: the files already stored are skipped and only " +
+            "the missing ones are sent, to their own places."
           : "Reload this page so the server is told; nothing is sent again.") +
         " If the button below does nothing, use your browser's own reload.";
       reload.hidden = false;
@@ -1037,20 +1206,43 @@ __THEME__
     }
 
     choose.disabled = false;
+    if (forgiving) {
+      const missing = stillMissing();
+      summary.className = missing || overflow ? "" : "done";
+      summary.textContent =
+        forgivingCounts(alreadyStored, stored) +
+        (addedNew
+          ? " " + addedNew + " of them were not in the earlier selection " +
+            "and were added after the other pages; each goes into the book " +
+            "where its printed page number says."
+          : "") +
+        (failed
+          ? " The files named above could not be sent; choose them again " +
+            "and they go to their own places."
+          : "") +
+        (missing
+          ? " " + missingAdvice(missing)
+          : " Reading starts on its own in a moment — you can close this tab.") +
+        (overflow
+          ? " This panel had no room for " + overflow + " more file(s); " +
+            "reload the page and press “Add missing pages” to send them."
+          : "");
+      return;
+    }
     // "Add the remaining ones the same way" was advice this panel cannot
     // take. Every destination it holds has been spent, so the next
     // selection made here is refused outright with "no destinations left",
     // and the person is left choosing the same files over and over against
     // a panel that will never accept them. Reloading is what actually
     // works: the page mints a fresh pool, and because the finishing marker
-    // records how many files were chosen, it comes back as "Finish this
-    // upload" — the whole set again, with every place already stored
-    // skipped rather than sent twice.
+    // records how many files were chosen, the page offers "Add missing
+    // pages" (EL-143), with every place already stored skipped rather than
+    // sent twice.
     const tail = overflow
       ? " This panel had room for " + slots.length + " files. Reload this " +
-        "page to send the remaining " + overflow + ": it comes back asking " +
-        "for the whole set again, and the files already in storage are not " +
-        "sent a second time."
+        "page and press “Add missing pages” to send the remaining " +
+        overflow + ": choose the folder again, and the files already in " +
+        "storage are not sent a second time."
       : "";
     if (stored === jobs.length && !overflow && !failedSlots.size) {
       summary.className = "done";

@@ -40,9 +40,9 @@ from mdcs.vlm import PAGE_LANGUAGE_LABELS, PAGE_LANGUAGES, vlm_diagnostics
 #: book's pages, and this page is behind the sign-in gate for that reason.
 _OPEN_BOOK = "cloud_open_book_id"
 _UPLOAD_PAYLOAD = "cloud_upload_payload"
-#: Set while a person is finishing an upload that stopped part-way: the
-#: whole set chosen again, the stored places skipped, the missing ones
-#: filled in, and the book numbered by file order once it is whole.
+#: Set while a person is finishing an upload that stopped part-way, from
+#: "Add missing pages": the folder chosen again in any shape, the stored
+#: files skipped, the missing ones sent to their own places (EL-143).
 _FILLING = "cloud_filling_{}"
 #: Set while this browser is adding files to a book that already has pages.
 #: Formatted with the book id, because two books open in two tabs must not
@@ -114,11 +114,15 @@ def _ensure_correction_columns() -> None:
         return
     try:
         db.ensure_correction_columns()
+        # And the column a book's own title is kept in (EL-144), by the same
+        # route: one idempotent statement, run once per process.
+        db.ensure_title_columns()
     except Exception as exc:
         st.warning(
             "The database could not be checked for the page-correction "
-            f"columns: {exc} Run mdcs/cloud/schema.sql against it once; "
-            "until then, the page viewer and corrections may fail."
+            f"and book-title columns: {exc} Run mdcs/cloud/schema.sql "
+            "against it once; until then, the page viewer, corrections "
+            "and the book's own name may fail."
         )
         return
     _SCHEMA_READY = True
@@ -247,7 +251,13 @@ def _render_new_book(diagnostics: dict) -> None:
     with st.form("cloud_new_book", clear_on_submit=False):
         title = st.text_input(
             "What is this book called?",
-            placeholder="The title on the cover",
+            placeholder="Leave blank to use the name on the title page",
+            help=(
+                "Once the book is read, MDCS takes its name — title, "
+                "edition, volume and part — from the book's own title page. "
+                "Type a name only if you want the files called something "
+                "else."
+            ),
         )
         language = st.selectbox(
             "What language are the pages in?",
@@ -268,7 +278,7 @@ def _render_new_book(diagnostics: dict) -> None:
         return
     try:
         session = ingest.open_upload(
-            title=title.strip() or "Untitled book",
+            title=title.strip() or db.UNTITLED_CLOUD_BOOK,
             owner_id=_owner_id(),
             language=language,
         )
@@ -285,28 +295,102 @@ def _render_new_book(diagnostics: dict) -> None:
     st.rerun()
 
 
+def _upload_gaps(book: dict) -> ingest.UploadGaps | None:
+    """What the bucket holds against what the selection promised, or None.
+
+    ``None`` when storage cannot be read: the page then says nothing rather
+    than calling a book interrupted on no evidence.
+    """
+    try:
+        return ingest.upload_gaps(
+            str(book["id"]), str(book.get("upload_batch") or "")
+        )
+    except Exception:
+        return None
+
+
 def _interrupted_upload(
     book: dict, *, include_live: bool = False
-) -> tuple[ingest.UploadActivity, int] | None:
+) -> ingest.UploadGaps | None:
     """A known browser selection whose numbered slots are not all stored.
 
     A stale heartbeat by itself is not an error — the tab may have slept —
     but it still carries the number of files the person selected. That
     durable target is what prevents a partial book from being called finished
-    after a long browser pause (EL-109).
+    after a long browser pause (EL-109). Places the person chose to carry on
+    without are not counted (EL-143).
     """
-    try:
-        activity = ingest.upload_activity(str(book["id"]))
-        if activity.expected is None or (activity.live and not include_live):
-            return None
-        found = ingest.discover_uploads(
-            str(book["id"]), str(book.get("upload_batch") or "")
+    gaps = _upload_gaps(book)
+    if gaps is None or gaps.expected is None or not gaps.missing:
+        return None
+    if gaps.live and not include_live:
+        return None
+    return gaps
+
+
+def _missing_label(count: int) -> str:
+    return f"{count:,} missing page" + ("" if count == 1 else "s")
+
+
+def _render_add_missing_button(book: dict, *, help_text: str) -> None:
+    """The one way back into an interrupted upload (EL-143).
+
+    The owner's words: click "Add missing pages", choose what you have, and
+    the system skips what is there and sends what is not — so whoever is
+    operating the site never has to start over after the internet cuts out.
+    """
+    if st.button(
+        "Add missing pages",
+        key=f"cloud_finish_{book['id']}",
+        type="primary",
+        help=help_text,
+    ):
+        st.session_state[_FILLING.format(book["id"])] = True
+        st.session_state.pop(_UPLOAD_PAYLOAD, None)
+        st.rerun()
+
+
+def _render_carry_on(book: dict, gaps: ingest.UploadGaps | None) -> None:
+    """Let the book go on without the files that are still missing (EL-143).
+
+    Offered only when some promised files are still not in storage and no
+    browser is sending. It is the person's explicit choice, recorded in the
+    bucket, and it waives only the places missing at this moment; without
+    it the server keeps refusing to bind a short book (EL-109, EL-127).
+    """
+    if gaps is None or not gaps.missing or gaps.live:
+        return
+    label = _missing_label(len(gaps.missing))
+    if st.button(
+        f"Carry on without the {label}",
+        key=f"cloud_carry_on_{book['id']}",
+        help=(
+            "The book goes on to be read with the pages that are in storage. "
+            "The finished book will say which printed page numbers are "
+            "missing, and you can still add them later with “Add missing "
+            "pages”."
+        ),
+    ):
+        try:
+            waived = ingest.carry_on_without_missing(
+                str(book["id"]), str(book.get("upload_batch") or "")
+            )
+        except Exception as exc:
+            st.error(
+                "The book could not be carried on: "
+                f"{ingest.refusal_sentence(exc)}"
+            )
+            return
+        st.session_state.pop(_FILLING.format(book["id"]), None)
+        st.session_state.pop(_UPLOAD_PAYLOAD, None)
+        st.session_state.pop(_CHECKED.format(book["id"]), None)
+        _forget_prepared(str(book["id"]))
+        _notice(
+            "success",
+            f"Carrying on without {_missing_label(waived)}. The book goes on "
+            "with the pages that are in storage.",
         )
-    except Exception:
-        return None
-    if ingest.upload_selection_complete(found, activity.expected):
-        return None
-    return activity, len(found)
+        st.rerun()
 
 
 def _render_upload_step(
@@ -314,9 +398,30 @@ def _render_upload_step(
 ) -> None:
     # An upload that stopped part-way is finished the same way whether the
     # book was still waiting for it or had already been planned from what
-    # arrived: the whole set chosen again, the stored places skipped.
+    # arrived: "Add missing pages", which opens the fill panel.
     interrupted = None if (continuing or filling) else _interrupted_upload(book)
-    fill = filling or interrupted is not None
+    if interrupted is not None:
+        st.markdown("### 2 · Send the files")
+        expected = int(interrupted.expected or 0)
+        st.warning(
+            f"The earlier upload stopped with {interrupted.stored:,} of "
+            f"{expected:,} numbered file places stored. This book has not "
+            "started reading and nothing partial will be presented as "
+            "finished.",
+            icon="⏸️",
+        )
+        _render_add_missing_button(
+            book,
+            help_text=(
+                "Choose the folder again — all of it, part of it, or with "
+                "extra photographs. What is already in storage is skipped; "
+                "only what is missing is sent."
+            ),
+        )
+        _render_carry_on(book, interrupted)
+        _render_upload_check(book)
+        return
+    fill = filling
     payload = st.session_state.get(_UPLOAD_PAYLOAD)
     if (
         not payload
@@ -341,22 +446,50 @@ def _render_upload_step(
     if filling:
         stored = len(payload.get("stored") or {})
         expected = int(payload.get("expected") or 0)
-        st.markdown("### Finish this upload")
-        uploader.render_uploader(
-            payload,
-            headline="Choose the whole set again, first file to last",
-            subline=(
-                f"{stored:,} of {expected:,} are already in storage and are "
-                "not sent again; the missing ones go to their own places. "
-                "Once everything is there the book is numbered by the order "
-                "of the file names, and nothing already read is read again."
-            ),
-        )
-        st.caption(
-            "The panel checks that this is the same set: the same number of "
-            "files, and the same file at every place already stored. A "
-            "different set is refused rather than mixed in."
-        )
+        st.markdown("### Add missing pages")
+        if payload.get("manifest"):
+            # Every visit recorded its files by name and size, so any
+            # selection can be matched file by file (EL-143).
+            uploader.render_uploader(
+                payload,
+                headline="Choose the folder again — all of it or only part",
+                subline=(
+                    f"{stored:,} file(s) are already in storage and are "
+                    "skipped. Each file that did not arrive goes back to its "
+                    "own place. A photograph that was not in the upload "
+                    "before is added after the others and goes into the book "
+                    "where its printed page number says."
+                ),
+            )
+            st.caption(
+                "Files are recognised by their name and size, so you can "
+                "choose the whole folder, just the missing photographs, or "
+                "the folder with extra ones. A photograph saved again with "
+                "a different size counts as a new one."
+            )
+        else:
+            # A book uploaded before the panel kept a list of its files has
+            # nothing to match a file's name against, so it keeps the
+            # position-based fill: the identical set, first to last.
+            uploader.render_uploader(
+                payload,
+                headline="Choose the whole set again, first file to last",
+                subline=(
+                    f"{stored:,} of {expected:,} are already in storage and "
+                    "are not sent again; the missing ones go to their own "
+                    "places. Once everything is there the book is numbered "
+                    "by the order of the file names, and nothing already "
+                    "read is read again."
+                ),
+            )
+            st.caption(
+                "This book was sent before the system kept a list of file "
+                "names, so the panel checks that this is the same set: the "
+                "same number of files, and the same file at every place "
+                "already stored. A different set is refused rather than "
+                "mixed in."
+            )
+        _render_carry_on(book, _interrupted_upload(book))
         _render_upload_check(book)
         return
     if continuing:
@@ -379,26 +512,7 @@ def _render_upload_step(
         _render_upload_check(book)
         return
     st.markdown("### 2 · Send the files")
-    if interrupted is not None:
-        activity, arrived = interrupted
-        expected = int(activity.expected or 0)
-        st.warning(
-            f"The earlier upload stopped with {arrived:,} of {expected:,} "
-            "numbered file places stored. This book has not started reading "
-            "and nothing partial will be presented as finished.",
-            icon="⏸️",
-        )
-        uploader.render_uploader(
-            payload,
-            headline="Choose the whole set again, first file to last",
-            subline=(
-                f"Choose the full original set of {expected:,} files again — "
-                f"not only the remainder. The {arrived:,} already stored are "
-                "not sent twice; the missing places are filled in."
-            ),
-        )
-    else:
-        uploader.render_uploader(payload)
+    uploader.render_uploader(payload)
     st.caption(
         "Leave this panel on screen until it says every file is stored — "
         "the files are sent from this tab, so closing it stops the ones "
@@ -479,10 +593,10 @@ def _render_upload_check(book: dict) -> None:
     st.caption(
         "Checking again is worth doing: a file the browser could not read "
         "off this device at the time often goes through on the next "
-        "attempt. To send the empty places, choose the whole set again in "
-        "the panel above — everything already in storage is left where it "
-        "is, and every file returns to its own numbered place. If that "
-        "panel is not offering the whole set, reload this page and it will."
+        "attempt. To send the empty places, press “Add missing pages” and "
+        "choose the folder again — everything already in storage is left "
+        "where it is, and every file returns to its own numbered place. If "
+        "that button is not on the page, reload this page and it will be."
     )
 
 
@@ -549,40 +663,62 @@ def _render_missing_pages_notice(book: dict) -> bool:
 
 def _render_incomplete_finished_book(
     book: dict,
-) -> tuple[ingest.UploadActivity, int] | None:
-    """Block a legacy partial book from presenting itself as book-ready."""
-    interrupted = _interrupted_upload(book, include_live=True)
+) -> ingest.UploadGaps | None:
+    """Block a partial book from presenting itself as book-ready.
+
+    Returns the gaps when the book is blocked. A book whose missing places
+    were all waived by "Carry on without the missing pages" is not blocked,
+    but is still told it can add them (EL-143).
+    """
+    gaps = _upload_gaps(book)
+    filling = bool(st.session_state.get(_FILLING.format(book["id"])))
+    interrupted = (
+        gaps
+        if gaps is not None and gaps.expected is not None and gaps.missing
+        else None
+    )
     if interrupted is None:
+        if gaps is not None and gaps.waived and not filling:
+            st.info(
+                f"This book was carried on without "
+                f"{_missing_label(len(gaps.waived))} from the original "
+                "upload. If you find them, add them here and they go to "
+                "their own places.",
+                icon="📄",
+            )
+            _render_add_missing_button(
+                book,
+                help_text=(
+                    "Choose the folder again, or only the missing "
+                    "photographs. What is already in storage is skipped."
+                ),
+            )
         return None
-    activity, arrived = interrupted
-    expected = int(activity.expected or 0)
+    expected = int(interrupted.expected or 0)
     st.error(
-        f"This upload stopped after {arrived:,} of {expected:,} numbered file "
-        "places reached storage. The pages shown below are only a partial "
-        "book, so Word and PDF downloads are hidden.",
+        f"This upload stopped after {interrupted.stored:,} of {expected:,} "
+        "numbered file places reached storage. The pages shown below are "
+        "only a partial book, so Word and PDF downloads are hidden.",
         icon="📕",
     )
-    if st.session_state.get(_FILLING.format(book["id"])):
+    if filling:
         return interrupted
     # Finishing in place, not starting over: the pages already read keep
     # their readings and move to make room, so nothing is paid for twice.
-    if st.button(
-        "Finish this upload",
-        key=f"cloud_finish_{book['id']}",
-        help=(
-            "Choose the same set of files again, first to last. What is "
-            "already in storage is not sent again; what is missing goes to "
-            "its own place; the book is numbered by file order once it is "
-            "whole."
+    _render_add_missing_button(
+        book,
+        help_text=(
+            "Choose the folder again — all of it, part of it, or with extra "
+            "photographs. What is already in storage is not sent again; "
+            "what is missing goes to its own place; the pages already read "
+            "keep their readings."
         ),
-    ):
-        st.session_state[_FILLING.format(book["id"])] = True
-        st.session_state.pop(_UPLOAD_PAYLOAD, None)
-        st.rerun()
+    )
+    _render_carry_on(book, interrupted)
     st.caption(
-        "Or delete this book and start again with the full set. Finishing "
-        "keeps the pages already read; starting again reads them a second "
-        "time."
+        "Or delete this book and start again with the full set. Adding the "
+        "missing pages keeps the pages already read; starting again reads "
+        "them a second time."
     )
     _render_upload_check(book)
     return interrupted
@@ -714,6 +850,62 @@ def _render_review(
     return bool(signed_off)
 
 
+#: The button that renames a book to what its title page says (EL-144).
+USE_DETECTED_NAME = "Use this name"
+
+
+def _render_book_name(book: dict) -> None:
+    """Let a finished book be called what its title page calls it (EL-144).
+
+    The owner asked that the files download under the book's real name,
+    read from the photographs, so nobody renames them by hand and gets a
+    part wrong. ``finish_book`` names the book the moment it completes; this
+    is the same step for a book that finished before that existed, and the
+    place where a name the owner typed meets the name the pages give.
+
+    Three cases. Nothing was found: say nothing. The title was blank: the
+    pages' name was adopted and the page is redrawn under it. The owner
+    typed a name and the pages say another: show the pages' name and a
+    button, and leave the typed one alone until the button is pressed. The
+    files take whichever name the book has when they are downloaded.
+    """
+    book_id = str(book["id"])
+    title = str(book.get("title") or "")
+    try:
+        detected = db.detected_title(book_id)
+        if detected is None:
+            renamed_to, detected = store_adapter.name_book_from_pages(book_id)
+            if renamed_to != title:
+                _notice(
+                    "info",
+                    f"The book named itself from its title page: {renamed_to}",
+                )
+                st.rerun()
+    except Exception as exc:
+        st.caption(f"The book's own title page could not be checked: {exc}")
+        return
+    if not detected or detected == title:
+        return
+    st.info(
+        f"The book names itself: **{detected}** — that is what its title "
+        f"page says. It is filed here as “{title}”. Use the book's own name "
+        "and the files will download under it."
+    )
+    if st.button(
+        USE_DETECTED_NAME,
+        key=f"cloud_use_detected_name_{book_id}",
+        help="Renames this book to the name on its title page.",
+    ):
+        try:
+            db.set_book_title(book_id, detected)
+        except Exception as exc:
+            st.error(f"The book could not be renamed: {exc}")
+            return
+        _forget_prepared(book_id)
+        _notice("info", f"The book is now called {detected}.")
+        st.rerun()
+
+
 def _render_download(book: dict) -> None:
     """Offer the finished e-book, built from the rows the workers wrote.
 
@@ -737,6 +929,7 @@ def _render_download(book: dict) -> None:
     if not progress.done:
         return
 
+    _render_book_name(book)
     st.markdown("### Your book-ready edition")
     st.caption(
         "MDCS sets this as a bound book: trade-book pages, readable serif "
@@ -962,9 +1155,10 @@ def render(store=None) -> None:
     status = str(book.get("status") or "")
     adding = bool(st.session_state.get(_ADDING_TO.format(book["id"])))
     filling = bool(st.session_state.get(_FILLING.format(book["id"])))
-    if filling and status not in {"failed", "complete"}:
+    if filling and status not in {"failed", "complete", "awaiting_upload"}:
         # The missing files arrived and the book is being planned or read
-        # again; the fill panel has done its work.
+        # again; the fill panel has done its work. A book still waiting for
+        # its upload keeps the panel "Add missing pages" opened (EL-143).
         st.session_state.pop(_FILLING.format(book["id"]), None)
         filling = False
 
@@ -974,7 +1168,7 @@ def render(store=None) -> None:
     # that stops being drawn. Removing it the moment the book's status
     # changed is what cut a 700-file upload off at 82 (EL-097).
     if status == "awaiting_upload":
-        _render_upload_step(book)
+        _render_upload_step(book, filling=filling)
         st.divider()
     elif adding:
         _render_upload_step(book, continuing=True)
@@ -1045,4 +1239,4 @@ def render(store=None) -> None:
                 st.rerun()
 
 
-__all__ = ["render"]
+__all__ = ["USE_DETECTED_NAME", "render"]

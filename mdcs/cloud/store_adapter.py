@@ -329,7 +329,12 @@ class CloudBookStore(ProjectStore):
                     row.get("corrected_text") or layout_to_plain_text(correction)
                 )
 
-        clean_title = safe_display_name(title or "Untitled book")[:80]
+        # ``safe_display_name`` caps the title at 180 characters; the older
+        # cut at 80 here turned a book's full name — title, edition, volume
+        # and part run to 104 characters on the real Sourcebook — into
+        # "... Second Edit", which then no longer matched the detected name
+        # it had been adopted from and lost the part (EL-144).
+        clean_title = safe_display_name(title or db.UNTITLED_CLOUD_BOOK)
         #: What the owner called this book when they created it. It is the
         #: *last* word on the title, not the first: a title printed on the
         #: book's own title page is better evidence than a name typed into a
@@ -483,6 +488,83 @@ def book_draft(store: CloudBookStore) -> Any:
     return draft
 
 
+def is_placeholder_title(title: str | None) -> bool:
+    """Whether a stored title is the blank-box placeholder, not a name."""
+    return not (title or "").strip() or (title or "").strip() == db.UNTITLED_CLOUD_BOOK
+
+
+def export_title(store: CloudBookStore, draft: Any) -> str:
+    """The name the downloaded files are called by.
+
+    The book's own full name — title, edition, volume, part, read off its
+    title page — when the owner left the title blank or already adopted
+    that name; otherwise the name the owner typed, kept exactly. Inside the
+    files the printed title governs either way (see :func:`book_draft`);
+    this decides only what the file is called in a folder (EL-144).
+    """
+    identity = getattr(draft, "identity", None)
+    detected = draft.full_name if identity is not None and identity.found else ""
+    typed = (store.book_title or "").strip()
+    if detected and (is_placeholder_title(typed) or typed == detected):
+        return detected
+    return typed or draft.full_name or draft.title
+
+
+#: How many sheets are read to find the title page. Covers, a half-title,
+#: the title page and the copyright page are all within the first few; a
+#: book of a thousand pages must not be assembled whole to learn its name.
+IDENTITY_SHEETS = 8
+
+
+def detect_book_identity(book_id: str, *, sheets: int = IDENTITY_SHEETS) -> Any:
+    """What the first sheets of a book say it is called.
+
+    Builds a draft from the first ``sheets`` pages only — enough for the
+    assembler to recognise the cover and the title page — and returns its
+    :class:`mdcs.book_identity.BookIdentity`, empty when none was found.
+    """
+    from mdcs.book_identity import BookIdentity
+
+    book = db.get_book(book_id)
+    if book is None:
+        raise CloudBookError(f"No such book in the pipeline: {book_id}")
+    rows = db.pages_in_order(book_id)[: max(1, int(sheets))]
+    if not rows:
+        return BookIdentity()
+    with CloudBookStore(
+        title=str(book.get("title") or db.UNTITLED_CLOUD_BOOK),
+        rows=rows,
+        include_unread=True,
+        added_keys=added_source_keys(book),
+    ) as store:
+        draft = book_draft(store)
+    return draft.identity if draft.identity is not None else BookIdentity()
+
+
+def name_book_from_pages(book_id: str) -> tuple[str, str]:
+    """Let a finished book name itself from its title page (EL-144).
+
+    Returns ``(title now, detected full name)``. The detected name is
+    recorded beside the book whatever happens, empty when the pages gave
+    none, so the page knows the look was made. The book is *renamed* only
+    when the owner left the title blank; a typed name is never overwritten
+    here, it is offered the detected one on the page and adopted by a
+    click.
+    """
+    book = db.get_book(book_id)
+    if book is None:
+        raise CloudBookError(f"No such book in the pipeline: {book_id}")
+    title = str(book.get("title") or "")
+    identity = detect_book_identity(book_id)
+    detected = identity.full_name if identity.found else ""
+    db.ensure_title_columns()
+    db.set_detected_title(book_id, detected)
+    if detected and is_placeholder_title(title):
+        db.set_book_title(book_id, detected)
+        return detected, detected
+    return title, detected
+
+
 def load_cloud_book(
     book_id: str,
     *,
@@ -584,7 +666,7 @@ def cloud_book_docx(
             image_path_for=store.image_path_for,
             cover=cover,
         )
-        return content, book_filename(draft.title, "docx")
+        return content, book_filename(export_title(store, draft), "docx")
 
 
 def cloud_book_exports(
@@ -634,7 +716,7 @@ def cloud_book_exports(
         docx, docx_error = build(complete_book_docx_bytes)
         pdf, pdf_error = build(complete_book_pdf_bytes)
         files = CloudBookFiles(
-            title=draft.title,
+            title=export_title(store, draft),
             docx=docx,
             pdf=pdf,
             docx_error=docx_error,
@@ -726,8 +808,8 @@ def book_review(book_id: str) -> ReviewSummary:
 
 
 #: What a file is called while nobody has confirmed the review. A reader
-#: who finds a file called ``kasa-bi-draft.pdf`` in a folder months later
-#: knows what it is; one called ``kasa-bi.pdf`` believes it is the book.
+#: who finds a file called ``Kasa Bi-draft.pdf`` in a folder months later
+#: knows what it is; one called ``Kasa Bi.pdf`` believes it is the book.
 DRAFT_SUFFIX = "-draft"
 
 
@@ -759,11 +841,16 @@ __all__ = [
     "CloudBookFiles",
     "CloudBookStore",
     "ReviewSummary",
+    "IDENTITY_SHEETS",
     "book_draft",
     "book_review",
     "cloud_book_docx",
     "cloud_book_exports",
+    "detect_book_identity",
     "export_filename",
+    "export_title",
+    "is_placeholder_title",
+    "name_book_from_pages",
     "fetch_photographs_for",
     "load_cloud_book",
     "review_of",

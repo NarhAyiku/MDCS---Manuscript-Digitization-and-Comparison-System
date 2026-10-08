@@ -23,6 +23,10 @@ create table if not exists mdcs_books (
     owner_id        uuid,
     product         text        not null default 'ebook',
     title           text        not null,
+    -- The name the book's own title page gives it — title, edition, volume
+    -- and part — kept beside the title the owner typed (EL-144). Null until
+    -- the finished book has been looked at; empty when it gave no title.
+    detected_title  text,
     -- Which visit to the upload panel these source objects came from. The
     -- inspection task reads only this batch's prefix, so a retry cannot
     -- pick up half of an abandoned earlier attempt.
@@ -101,6 +105,12 @@ alter table mdcs_pages
     add column if not exists correction     jsonb,
     add column if not exists corrected_text text,
     add column if not exists corrected_at   timestamptz;
+
+-- The name a book's own title page gives it, kept beside the title the
+-- owner typed (EL-144). The application runs this once per process too
+-- (`mdcs.cloud.db.ensure_title_columns`).
+alter table mdcs_books
+    add column if not exists detected_title text;
 
 
 -- A signed-in visitor's session, so a page reload does not sign them out.

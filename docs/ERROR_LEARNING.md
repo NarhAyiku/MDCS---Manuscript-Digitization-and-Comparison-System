@@ -4223,3 +4223,51 @@ close-up-check failure.
     which files came later (`sources[].added`) and assembly places them by
     printed folio; original sheets never move, and an unnumbered added page
     stays last with a note.
+
+## EL-143 — A resume that needs the identical set is a restart in disguise
+
+- **Date:** 2026-10-08
+- **Status:** Resolved in code (branch `feature/resume-and-title`); real browser and bucket unverified
+- **Area:** Cloud upload panel, ingest
+- **Observation:** Stored files are named `NNNN-upload`, so the server knew a
+  file only by its place and size, never its name. "Finish this upload"
+  therefore demanded the exact same set, first to last, and refused anything
+  else; a person whose internet cut out had to find every original photo
+  again and could not add one they had missed.
+- **Learning:** Record what was chosen, not only where it went: the panel
+  writes a manifest (name, size, last-modified, slot) beside its markers
+  before the first file goes; visits append, never overwrite. "Add missing
+  pages" then matches any selection file by file — stored files skipped,
+  promised ones back to their own places, unknown ones last and marked added
+  so EL-142 places them by printed page number — and reports "X already
+  there, Y sent, Z still missing". The rule against binding a short book
+  (EL-109, EL-127) stays; "Carry on without the N missing pages" lifts it
+  only for the places named at that moment. Books without a manifest keep
+  the position-based fill.
+- **Prevention / next check:** any identity the browser has and the server
+  lacks must reach the bucket before the first byte. Unverified: real
+  browsers, a real R2 bucket, a manifest over 1,000 entries; a lost
+  manifest write would make that visit's files look new on a later resume.
+
+## EL-144 — Two books under one name, because the title page was read as one heading
+
+- **Date:** 2026-10-08
+- **Status:** Resolved in code (branch `feature/resume-and-title`)
+- **Area:** Complete-book assembly, downloads, cloud page
+- **Observation:** Both parts of one edition assembled under the same title:
+  the detector kept only the longest heading on the title page, and the
+  download slug lowercased and cut it at 60 characters, so two different
+  books gave one indistinguishable file and a person renamed them by hand.
+- **Learning:** The title page is a record with fields — title, edition,
+  volume, part, editors, imprint, citation — read rule-based from the
+  reader's blocks (`mdcs/book_identity.py`), with box height telling the
+  title from the edition line. The file name is the book's own full name
+  ("… — Second Edition — Volume Two, Part II"), with only the characters
+  file systems refuse removed and a 120-character cap at a word. A blank
+  typed title is replaced by the detected one; a typed title is kept, with
+  the detected name offered on the page. Word and PDF metadata carry the
+  identity.
+- **Prevention / next check:** an 80-character stored-title cap silently
+  truncated the adopted name — lifted; the naming step on completion is
+  fenced so it can never fail a finished book. The additive `detected_title`
+  column is created on first use (`ensure_title_columns`).

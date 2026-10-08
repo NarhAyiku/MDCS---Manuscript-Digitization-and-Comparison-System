@@ -93,6 +93,21 @@ alter table mdcs_pages
 
 
 
+#: The name the book's own title page gives it, kept beside the name the
+#: owner typed when the book was created (EL-144). Nullable and additive,
+#: created on first use like the correction columns, so a database that
+#: predates it needs no manual step. ``schema.sql`` carries the same
+#: statement for the manual path.
+BOOK_TITLE_DDL = """
+alter table mdcs_books
+    add column if not exists detected_title text
+"""
+
+#: The title a book is given when the person left the box blank. Named so
+#: the code that decides whether to adopt the title page's name can
+#: recognise the placeholder instead of matching a string in three places.
+UNTITLED_CLOUD_BOOK = "Untitled book"
+
 #: The table that keeps a signed-in visitor signed in across a page reload.
 #:
 #: Streamlit keys ``st.session_state`` to a WebSocket connection, so a hard
@@ -384,6 +399,59 @@ def ensure_correction_columns() -> None:
     _execute(PAGE_CORRECTION_DDL)
 
 
+def ensure_title_columns() -> None:
+    """Add the detected-title column to a database that predates it."""
+    _execute(BOOK_TITLE_DDL)
+
+
+def set_book_title(book_id: str, title: str) -> None:
+    """Rename a book — to the name its title page gives it, or one typed."""
+    clean = title.strip() or UNTITLED_CLOUD_BOOK
+    _execute(
+        """
+        update mdcs_books
+           set title = %s, updated_at = now()
+         where id = %s
+        """,
+        (clean, book_id),
+        must_change=f"Book {book_id}",
+    )
+
+
+def set_detected_title(book_id: str, title: str) -> None:
+    """Record what the book's own title page says it is called.
+
+    Kept apart from ``title`` so a name the owner typed is never written
+    over without them asking; the page offers the detected name beside it.
+    """
+    _execute(
+        """
+        update mdcs_books
+           set detected_title = %s, updated_at = now()
+         where id = %s
+        """,
+        (title.strip(), book_id),
+        must_change=f"Book {book_id}",
+    )
+
+
+def detected_title(book_id: str) -> str | None:
+    """The name read off the title page, or ``None`` if never looked for.
+
+    ``None`` and ``""`` differ: an empty string says the pages were read
+    and gave no title, so the page need not try again on every poll.
+    """
+    row = _execute(
+        "select detected_title from mdcs_books where id = %s",
+        (book_id,),
+        fetch="one",
+    )
+    if not row:
+        return None
+    value = row["detected_title"] if isinstance(row, dict) else row[0]
+    return None if value is None else str(value)
+
+
 # --- Signed-in sessions -----------------------------------------------------
 
 
@@ -504,7 +572,7 @@ def create_book(
         values (%s, %s, %s, %s, %s, 'awaiting_upload')
         returning id
         """,
-        (owner_id, product, title.strip() or "Untitled book", upload_batch, language),
+        (owner_id, product, title.strip() or UNTITLED_CLOUD_BOOK, upload_batch, language),
         fetch="one",
     )
     if not row:
@@ -1191,8 +1259,12 @@ __all__ = [
     "database_url",
     "diagnose_connection_failure",
     "delete_book",
+    "detected_title",
     "ensure_correction_columns",
     "ensure_session_table",
+    "ensure_title_columns",
+    "set_book_title",
+    "set_detected_title",
     "forget_expired_sessions",
     "forget_session",
     "load_session",
@@ -1209,6 +1281,7 @@ __all__ = [
     "set_book_sources",
     "set_book_status",
     "touch_book",
+    "UNTITLED_CLOUD_BOOK",
     "write_page_failure",
     "write_page_result",
 ]
