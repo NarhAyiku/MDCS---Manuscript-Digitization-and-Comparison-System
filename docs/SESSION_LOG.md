@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-065 — 2026-10-08 01:37 GMT — Claude — session-end
+
+- **Repository:** `docs/one-origin-live` at `bc6df64` ("Merge pull request from NarhAyiku/fix/site-in-image"), working tree 2 modified
+- **Done:** One address, live. PR #11 (fc3dcea) merged on the owner's go; its deploy failed at start — /usr/bin/caddy 'Operation not permitted', exit 126 — because COPY --from=caddy:2.8.4 carried the image's file capability and Render's runtime refuses it (EL-147); Render kept 4c33345 live. PR #13 (8ef5e72): the pinned release tarball with its SHA-256 checked instead, plus MDCS_OAUTH_PROVIDERS commented out of render.yaml (EL-146: the blueprint had synced the 09-30 value and the sign-in page offered a Google button that leads to an error; Supabase google=false). That deploy went live 01:31 with the app under /app/ and every public page 404: .dockerignore still excluded site/ from the image (EL-148). PR #14 (bc6df64): site/ in the context, Dockerfile refuses to build without it, test refuses a .dockerignore that excludes it. Live 01:36 GMT. PR #10 and #12 closed as superseded. Worktrees used throughout; shared checkout never switched.
+- **Verified:** Live at bc6df64: the six pages, assets, robots (Disallow /app/), sitemap 200; /index.html 308 -> /; wrong address 404 with the site's page; /app 308 -> /app/; /app/ 200 with <title>MDCS · Manuscript Digitization</title>; /app/_stcore/health and /_stcore/health 200; /?app=ebook and the recovery-link shape 302 into /app/ with the query; /?utm=1 stays on the static home; WebSocket handshake to /app/_stcore/stream 101 over HTTP/1.1 through Caddy; home links /app/?app=manuscript and /app/?app=ebook. Suite 1382 passed before each merge.
+- **Open / next:** Owner: delete the mdcs-site Render service (still answering 200 at mdcs-site.onrender.com); check the service's environment and delete MDCS_OAUTH_PROVIDERS if the blueprint sync left it (my API delete was refused by the permission layer); set Supabase Site URL to https://mdcs.onrender.com/app/ (the root redirect covers it meanwhile). Follow-ups unchanged: app BRAND_SERIF to Charis; Google Ads deferred. The gate could hide a provider Supabase has not enabled (EL-146 prevention idea).
+- **Records updated:** BUILD_STATUS step 24 -> Live; TASKS T-022 done; SESSION_LOG this entry (EL-146..148 shipped in #13/#14).
+
 ## S-064 — 2026-10-08 01:18 GMT — Claude — handoff
 
 - **Repository:** `feature/one-origin` at `4c33345` ("Merge pull request #9 from NarhAyiku/feature/resume-and-title"), working tree 17 modified, 1 untracked
