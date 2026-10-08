@@ -527,6 +527,7 @@ def render_robots(site: dict) -> str:
 User-agent: *
 Allow: /
 Disallow: /404.html
+Disallow: /app/
 
 Sitemap: {site['origin']}/sitemap.xml
 """
@@ -608,7 +609,22 @@ def _plain(markup: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", markup))).strip()
 
 
-def validate(pages: list[Page], assets: set[str]) -> list[str]:
+def app_path(site: dict) -> str:
+    """The application's path on the site's own origin, or "" if elsewhere.
+
+    With the application served from the same container under ``/app``, a
+    page may link straight into it, and those links are checked against this
+    prefix rather than against the list of pages.
+    """
+
+    origin = site["origin"].rstrip("/")
+    app = site["app_origin"].rstrip("/")
+    if app.startswith(origin + "/"):
+        return app[len(origin):]
+    return ""
+
+
+def validate(pages: list[Page], assets: set[str], app_path: str = "") -> list[str]:
     problems: list[str] = []
     known_paths = {page.path for page in pages}
 
@@ -666,6 +682,8 @@ def validate(pages: list[Page], assets: set[str]) -> list[str]:
                 continue
             if target in known_paths or target in assets:
                 continue
+            if app_path and (target == app_path or target.startswith(app_path + "/")):
+                continue
             problems.append(f"{where}: internal link {href} goes nowhere")
 
         haystack = f"{page.title} {page.description} {page.body}".lower()
@@ -702,7 +720,7 @@ def build() -> dict[str, str | bytes]:
                     path.read_bytes()
                 )
 
-    problems = validate(pages, set(assets))
+    problems = validate(pages, set(assets), app_path(site))
     if problems:
         raise Problem("\n".join(f"  - {line}" for line in problems))
 

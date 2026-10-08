@@ -3,6 +3,13 @@
 # reading runs are detached child processes that must outlive any one request.
 FROM python:3.11-slim
 
+# The public pages and the application share one address, so one container
+# serves both: Caddy answers on the platform's port, serves site/ itself,
+# and forwards /app/ to Streamlit beside it (deploy/Caddyfile,
+# deploy/start.sh). The binary is taken from the official image rather
+# than installed from a package, so the version is pinned here.
+COPY --from=caddy:2.8.4 /usr/bin/caddy /usr/bin/caddy
+
 # Pages are read by an AI vision service, so the image carries no OCR
 # engine. libglib2.0-0 is the one shared library opencv-python-headless
 # still links against on slim, and OpenCV is used only to level a tilted
@@ -38,28 +45,20 @@ COPY . .
 # the file's shape.
 RUN python3 scripts/brand_app_shell.py && python3 scripts/brand_app_shell.py --check
 
+# A proxy configuration that will not load should fail the build, not the
+# first request after a deploy.
+RUN caddy validate --config deploy/Caddyfile --adapter caddyfile
+
 # In production the project store is a mounted disk, and credentials arrive
 # as real environment variables rather than through a .env file.
 ENV MDCS_PROJECT_DIR=/data/manuscript_project \
     MDCS_LOAD_DOTENV=0 \
     PYTHONUNBUFFERED=1
 
-EXPOSE 8501
+# Caddy binds the platform's port (PORT, 10000 when unset); Streamlit stays
+# on loopback behind it. The Streamlit flags, including the two-hour
+# disconnectedSessionTTL that lets a session outlive a dropped websocket
+# (EL-111), moved into deploy/start.sh with the proxy.
+EXPOSE 10000
 
-# Streamlit must bind every interface behind the platform proxy. These CLI
-# flags take precedence over the 127.0.0.1 development address in
-# .streamlit/config.toml, which stays as it is for local runs.
-#
-# disconnectedSessionTTL is how long a session outlives its websocket.
-# Streamlit's default is two minutes, so a connection that drops for longer
-# — a twelve-minute stall in the middle of an hour-long upload — comes back
-# to a fresh session: signed out, on the landing page, with the upload
-# panel and every file still queued in it gone (EL-111). Two hours covers
-# an upload's worth of outages. There is one instance, so the reconnect
-# needs no session stickiness.
-CMD streamlit run app.py \
-      --server.port=${PORT:-8501} \
-      --server.address=0.0.0.0 \
-      --server.headless=true \
-      --server.runOnSave=false \
-      --server.disconnectedSessionTTL=7200
+CMD ["bash", "deploy/start.sh"]
