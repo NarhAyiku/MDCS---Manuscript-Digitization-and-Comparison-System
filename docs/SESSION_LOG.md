@@ -97,7 +97,7 @@ the entry.
 
 <!-- entries below, newest first -->
 
-## S-072 — 2026-10-08 14:51 GMT — Claude — session-end
+## S-073 — 2026-10-08 14:51 GMT — Claude — session-end
 
 - **Repository:** `fix/page-box-overflow` at `8882fa1` ("Record the lost page and what it cost"), working tree clean
 - **Done:**
@@ -106,6 +106,15 @@ the entry.
 - **Verified:** Full suite on the branch: 1,427 passed, 211 subtests, 0 failed (.venv/bin/python -m pytest tests -q). Each new test was run against the unfixed code first and fails there — box trimming, singular wording and the sidebar band all go red without their fix. Two existing tests asserted the old strings ('1 page(s) have no reading at all', '2 file(s)') and were updated. pyflakes clean on all six changed files. The trim was checked against page 280's real numbers: height 0.068 -> 0.03, x/y/width untouched, exact fits unchanged, a box starting at the page edge collapses to exactly 0.0. Evidence for the diagnosis came from read-only queries against the live database (page status counts, the full error text, the unclear-count distribution).
 - **Open / next:** PR #28 open on fix/page-box-overflow, four commits, NOT merged and NOT deployed — the owner merges. After the merge and deploy: re-read page 280 of book 2782009f (~4c) so the volume stops being a draft; it cannot succeed before then because the old validator would refuse the same answer again. Not done and named in the PR: about a dozen more page(s) sentences in mdcs/complete_book.py's assembler notices, which show in the same pre-download ledger and want their own change; also two file(s) strings in cloud_pipeline's upload panel, left alone because a peer window holds that area. Built in a worktree at scratchpad/wt-box: the shared checkout had feature/review-triage checked out by another window, so no branch was switched under it.
 - **Records updated:** ERROR_LEARNING: EL-150 added plus the last-reviewed line. BUILD_STATUS: step 31. TASKS: T-027. All four committed on the branch, so they travel with the PR rather than landing on main.
+
+## S-072 — 2026-10-08 14:43 GMT — Claude — session-end
+
+- **Repository:** `docs/one-route-live` at `bf409d1` ("Merge pull request from NarhAyiku/fix/one-reading-route"), working tree 2 modified
+- **Done:** Owner asked what 'cloud reading' and 'E-Book Studio' mean and whether 'this server' is their PC (no: the Render machine); chose to remove the question. fix/one-reading-route: _select_view returns cloud when configured else studio, radio/labels/ebook_view gone; tests rewritten (ReadingLocationDefaultTests, StudioIsUnchangedTests); first chain stopped on two failing tests, fixed, then merged. PR #25 merged bf409d1, live 14:42 GMT. Also: EL-149 proven live — the owner's session created 14:23:20 was restored by a page load at 14:24:22 (first ever restore on this deployment). Owner raised the value question with a screenshot of page 1,078 (Boampong v. Aboagye): the reading beside the photograph matched word for word; answered honestly with what the finished book keeps and the open T-020 items, recommending the visual check against the photograph next. Note: a peer session had switched the shared checkout to feature/review-triage while I worked; my Already up to date. fast-forwarded that fresh branch pointer (no commits lost); memory updated: never pull/checkout in the shared checkout, worktrees only.
+- **Verified:** Suite 1404 passed, 206 subtests, 0 failed (gated). Live at bf409d1: /?app=ebook 200, health 200. mdcs_sessions newest row: created 14:23:20, last_seen 14:24:22 (restored).
+- **Open / next:** Owner-only, still outstanding: delete the mdcs-site Render service; delete MDCS_OAUTH_PROVIDERS from the service. Owner to pick the next fidelity item from T-020 (recommended: a visual check scoring a finished page against its photograph). Follow-ups unchanged: app BRAND_SERIF to Charis; Google Ads deferred.
+- **Records updated:** BUILD_STATUS step 30 (proof obtained) and step 31; TASKS T-026 proven, T-027; SESSION_LOG this entry.
+
 
 ## S-071 — 2026-10-08 14:20 GMT — Claude — session-end
 

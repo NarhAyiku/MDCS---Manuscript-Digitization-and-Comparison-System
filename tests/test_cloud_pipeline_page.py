@@ -1173,71 +1173,58 @@ class StudioIsUnchangedTests(unittest.TestCase):
             "an unconfigured deployment must see no new control",
         )
 
-    def test_with_a_bucket_the_studio_offers_the_other_way(self) -> None:
+    def test_with_a_bucket_the_cloud_is_the_only_way(self) -> None:
+        """The radio that offered "On this server" is gone (owner, 2026-10-08):
+        a deployment with a bucket, a database and workers reads in the
+        cloud, and nothing in the sidebar offers the slow route."""
+
         app = self._app(CLOUD_ENVIRONMENT)
         self.assertEqual(list(app.exception), [])
-        self.assertIn(
+        self.assertNotIn(
             "Where should this book be read?",
             [radio.label for radio in app.radio],
         )
-        # And opens on it. A deployment has a bucket, a database and workers
-        # because someone configured them; the studio's one-container reading
-        # is what they were bought to replace. Nothing on the page announces
-        # which view is showing, so a studio default meant a long book could
-        # be well into the slow path before the radio was noticed.
         self.assertEqual(app.title[0].value, "Cloud reading")
 
-    def test_the_studio_is_still_one_click_away(self) -> None:
-        # Both runs stay inside the environment: a second run outside it is a
-        # differently configured deployment, not the same person clicking.
-        with self._environment(CLOUD_ENVIRONMENT):
-            app = AppTest.from_file(APP_SCRIPT, default_timeout=60)
-            app.query_params["app"] = "ebook"
-            app.run()
-            self.assertEqual(app.title[0].value, "Cloud reading")
-
-            app.radio[0].set_value("studio").run()
-            self.assertEqual(list(app.exception), [])
-            self.assertEqual(app.title[0].value, "E-Book Studio")
-
     def test_the_cloud_sidebar_has_no_empty_band_in_it(self) -> None:
-        """Two rules with nothing between them read as something that
-        failed to load, not as nothing to show.
+        """Two rules with nothing between them read as something that failed
+        to load, not as nothing to show.
 
-        The cloud view draws no book list — its books are listed on its own
-        page — so the divider that closed off that list fenced an empty
-        strip of sidebar instead.
+        There is nothing between them because this view has nothing to put
+        there: it draws no book list — its books are listed on its own page
+        — and, since the owner had the "where should this be read" radio
+        removed, no radio either.
         """
 
         app = self._app(CLOUD_ENVIRONMENT)
         self.assertEqual(list(app.exception), [])
+        self.assertEqual(
+            self.empty_bands(app), [], f"{self.sidebar_shape(app)}"
+        )
+
+    def test_the_studio_sidebar_has_none_either(self) -> None:
+        """A deployment with no bucket sees the studio, which does have a
+        list to divide off."""
+
+        app = self._app({})
+        self.assertEqual(list(app.exception), [])
+        self.assertEqual(
+            self.empty_bands(app), [], f"{self.sidebar_shape(app)}"
+        )
+
+    def sidebar_shape(self, app) -> str:
+        return " ".join(type(element).__name__ for element in app.sidebar)
+
+    def empty_bands(self, app) -> list:
+        """Where one divider is followed immediately by another."""
+
         kinds = [type(element).__name__ for element in app.sidebar]
-        self.assertIn("Divider", kinds, "the sidebar still divides itself")
-        adjacent = [
+        self.assertIn("Divider", kinds, "the sidebar stopped dividing itself")
+        return [
             index
             for index, (first, second) in enumerate(zip(kinds, kinds[1:]))
             if first == "Divider" and second == "Divider"
         ]
-        self.assertEqual(adjacent, [], f"empty band in the sidebar: {kinds}")
-
-    def test_the_studio_sidebar_is_unchanged_by_that(self) -> None:
-        """The studio does have a list to close off, and keeps it."""
-
-        with self._environment(CLOUD_ENVIRONMENT):
-            app = AppTest.from_file(APP_SCRIPT, default_timeout=60)
-            app.query_params["app"] = "ebook"
-            app.run()
-            app.radio[0].set_value("studio").run()
-            kinds = [type(element).__name__ for element in app.sidebar]
-            self.assertEqual(
-                [
-                    index
-                    for index, (first, second) in enumerate(zip(kinds, kinds[1:]))
-                    if first == "Divider" and second == "Divider"
-                ],
-                [],
-                f"empty band in the studio sidebar: {kinds}",
-            )
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -143,7 +143,11 @@ DONE. Nothing here is approved for work until the owner says so.
 - **Priority:** P1 · **Status:** DONE — live 13:52 GMT at `5cf1eca` (PR #21; BUILD_STATUS step 29; ADR-015). Under System the application follows the machine on its next run, the pages live.
 
 ### T-026 — Stay signed in between the two products (owner, 2026-10-08)
-- **Priority:** P0 · **Status:** DONE in code, live 14:19 GMT at `7352eff` (PR #23; BUILD_STATUS step 30; EL-149). Awaiting the owner's next sign-in as the live proof (last_seen_at advancing). Two tabs then share the one session; sign-out ends it everywhere.
+- **Priority:** P0 · **Status:** DONE — live 14:19 GMT at `7352eff` (PR #23; BUILD_STATUS step 30; EL-149); proven live 14:24 GMT (session 14:23:20 restored by a later page load). Two tabs then share the one session; sign-out ends it everywhere.
 
-### T-027 — One rectangle past the page edge lost a page and kept the book a draft (owner, 2026-10-08)
-- **Priority:** P0 · **Status:** DONE in code on `fix/page-box-overflow`, awaiting the owner's merge. Page 280 of Volume Two (Part II) (book `2782009f`) failed on `BoundingBox` validation, not on its photograph; one unread page makes the whole 1,104-page edition a draft. `BoundingBox` now trims to the page edge; the cloud sidebar's empty band and four bracketed-plural sentences fixed alongside. 1,427 tests pass, new regression tests fail without each fix. **Still to do after the merge and deploy:** re-read page 280 (~4¢) so the volume stops being a draft. **Not done:** ~12 more `page(s)` sentences in `mdcs/complete_book.py`'s assembler notices, which show in the same ledger — named in the PR, left for a change of their own.
+### T-027 — One reading route: the cloud, no 'where' question (owner, 2026-10-08)
+- **Priority:** P1 · **Status:** DONE — live 14:42 GMT at `bf409d1` (PR #25; BUILD_STATUS step 31).
+
+### T-028 — One rectangle past the page edge lost a page and kept the book a draft (owner, 2026-10-08)
+- **Priority:** P0 · **Status:** DONE in code on `fix/page-box-overflow` (PR #28), merged on the owner's word. Page 280 of Volume Two (Part II) (book `2782009f`) failed on `BoundingBox` validation, not on its photograph; one unread page makes the whole 1,104-page edition a draft. `BoundingBox` now trims to the page edge; the cloud sidebar's empty band and four bracketed-plural sentences fixed alongside. 1,427 tests pass, new regression tests fail without each fix. **Still to do after the merge and deploy:** re-read page 280 (~4¢) so the volume stops being a draft. **Not done:** ~12 more `page(s)` sentences in `mdcs/complete_book.py`'s assembler notices, which show in the same ledger — named in the PR, left for a change of their own.
+
