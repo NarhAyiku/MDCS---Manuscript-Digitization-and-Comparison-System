@@ -54,7 +54,7 @@
 	}
 	redir @old_app_with_query /?{query} 302
 	@old_app path /app /app/
-	redir @old_app /?app=choose 302
+	redir @old_app /?app=manuscript 302
 
 	# --- the public pages -------------------------------------------------
 

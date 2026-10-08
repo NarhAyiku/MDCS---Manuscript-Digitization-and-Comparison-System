@@ -23,7 +23,8 @@ from mdcs.complete_book import (
 )
 from mdcs.core import PRODUCT_EBOOK, ProjectDataError, ProjectStore
 from mdcs.pages import cloud_pipeline, complete_book_page
-from mdcs.session import clear_batch_session, leave_for_home
+from mdcs.home_link import home_link
+from mdcs.session import clear_batch_session
 
 
 def _brand() -> None:
@@ -227,17 +228,13 @@ def render(store: ProjectStore) -> None:
     """Draw the whole E-Book Studio for this run."""
     _brand()
 
-    if st.sidebar.button(
-        "← MDCS home",
-        key="ebook_leave_for_home",
-        width="stretch",
-        help=(
-            "Leave the E-Book Studio and go back to the MDCS home page, "
-            "where the two products are listed."
-        ),
-    ):
-        leave_for_home()
-        st.rerun()
+    st.sidebar.html(
+        home_link(
+            "← MDCS home",
+            title="Leave the E-Book Studio for the MDCS home page, where the "
+            "two products are listed.",
+        )
+    )
     st.sidebar.divider()
 
     view = _select_view()
