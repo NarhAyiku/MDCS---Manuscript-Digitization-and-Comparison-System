@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-072 — 2026-10-08 14:43 GMT — Claude — session-end
+
+- **Repository:** `docs/one-route-live` at `bf409d1` ("Merge pull request from NarhAyiku/fix/one-reading-route"), working tree 2 modified
+- **Done:** Owner asked what 'cloud reading' and 'E-Book Studio' mean and whether 'this server' is their PC (no: the Render machine); chose to remove the question. fix/one-reading-route: _select_view returns cloud when configured else studio, radio/labels/ebook_view gone; tests rewritten (ReadingLocationDefaultTests, StudioIsUnchangedTests); first chain stopped on two failing tests, fixed, then merged. PR #25 merged bf409d1, live 14:42 GMT. Also: EL-149 proven live — the owner's session created 14:23:20 was restored by a page load at 14:24:22 (first ever restore on this deployment). Owner raised the value question with a screenshot of page 1,078 (Boampong v. Aboagye): the reading beside the photograph matched word for word; answered honestly with what the finished book keeps and the open T-020 items, recommending the visual check against the photograph next. Note: a peer session had switched the shared checkout to feature/review-triage while I worked; my Already up to date. fast-forwarded that fresh branch pointer (no commits lost); memory updated: never pull/checkout in the shared checkout, worktrees only.
+- **Verified:** Suite 1404 passed, 206 subtests, 0 failed (gated). Live at bf409d1: /?app=ebook 200, health 200. mdcs_sessions newest row: created 14:23:20, last_seen 14:24:22 (restored).
+- **Open / next:** Owner-only, still outstanding: delete the mdcs-site Render service; delete MDCS_OAUTH_PROVIDERS from the service. Owner to pick the next fidelity item from T-020 (recommended: a visual check scoring a finished page against its photograph). Follow-ups unchanged: app BRAND_SERIF to Charis; Google Ads deferred.
+- **Records updated:** BUILD_STATUS step 30 (proof obtained) and step 31; TASKS T-026 proven, T-027; SESSION_LOG this entry.
+
 ## S-071 — 2026-10-08 14:20 GMT — Claude — session-end
 
 - **Repository:** `docs/browser-script-live` at `7352eff` ("Merge pull request from NarhAyiku/fix/browser-script"), working tree 2 modified

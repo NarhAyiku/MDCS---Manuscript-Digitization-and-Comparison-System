@@ -143,4 +143,7 @@ DONE. Nothing here is approved for work until the owner says so.
 - **Priority:** P1 · **Status:** DONE — live 13:52 GMT at `5cf1eca` (PR #21; BUILD_STATUS step 29; ADR-015). Under System the application follows the machine on its next run, the pages live.
 
 ### T-026 — Stay signed in between the two products (owner, 2026-10-08)
-- **Priority:** P0 · **Status:** DONE in code, live 14:19 GMT at `7352eff` (PR #23; BUILD_STATUS step 30; EL-149). Awaiting the owner's next sign-in as the live proof (last_seen_at advancing). Two tabs then share the one session; sign-out ends it everywhere.
+- **Priority:** P0 · **Status:** DONE — live 14:19 GMT at `7352eff` (PR #23; BUILD_STATUS step 30; EL-149); proven live 14:24 GMT (session 14:23:20 restored by a later page load). Two tabs then share the one session; sign-out ends it everywhere.
+
+### T-027 — One reading route: the cloud, no 'where' question (owner, 2026-10-08)
+- **Priority:** P1 · **Status:** DONE — live 14:42 GMT at `bf409d1` (PR #25; BUILD_STATUS step 31).
