@@ -54,7 +54,8 @@ class EbookStudioTests(unittest.TestCase):
         self.assertEqual(list(app.exception), [])
         self.assertEqual(app.title[0].value, "E-Book Studio")
         self.assertEqual(app.query_params.get("app"), ["ebook"])
-        self.assertEqual(len(app.sidebar.radio), 0)
+        # The only radio is the appearance control; no product switch.
+        self.assertEqual([radio.key for radio in app.sidebar.radio], ["theme_mode"])
         self.assertEqual(len(app.sidebar.selectbox), 0)
         sidebar_keys = {button.key for button in app.sidebar.button}
         self.assertNotIn("open_ebook_studio", sidebar_keys)

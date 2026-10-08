@@ -464,19 +464,26 @@ class AppearanceSwitchTests(unittest.TestCase):
     def test_every_page_has_the_switch_and_both_scripts(self) -> None:
         for path, markup in self.pages.items():
             with self.subTest(page=path.name):
-                self.assertIn('<button class="theme" type="button" aria-pressed="false"', markup)
+                self.assertIn('<select class="theme__pick">', markup)
+                self.assertEqual(
+                    re.findall(r'<option value="(\w+)">(\w+)</option>', markup),
+                    [("system", "System"), ("light", "Light"), ("dark", "Dark")],
+                )
                 # Applied in the head, before the stylesheet, so no flash.
                 head = markup.split("</head>", 1)[0]
-                self.assertIn('localStorage.getItem("mdcs-theme")', head)
-                self.assertLess(head.index('getItem("mdcs-theme")'), head.index('href="/assets/site.css?v='))
-                self.assertIn('localStorage.setItem("mdcs-theme", next)', markup)
+                # The cookie first (the application writes it too), then the
+                # older localStorage value, before the stylesheet loads.
+                self.assertIn("document.cookie.match(/(?:^|; )mdcs-theme=(system|light|dark)/)", head)
+                self.assertLess(head.index("mdcs-theme="), head.index('href="/assets/site.css?v='))
+                self.assertIn('document.cookie = "mdcs-theme=" + mode + "; path=/; max-age=31536000; samesite=lax"', markup)
+                self.assertIn('root.removeAttribute("data-theme")', markup)
 
     def test_a_choice_wins_over_the_system_setting_both_ways(self) -> None:
         self.assertIn(':root:not([data-theme="light"]) {', self.css)
         self.assertIn(':root[data-theme="dark"] {', self.css)
         self.assertIn(':root[data-theme="light"] { color-scheme: light; }', self.css)
         # No colour lives only inside the dark blocks.
-        for token in ("--paper", "--ink", "--rule", "--brand", "--on-brand", "--theme-sun", "--theme-moon"):
+        for token in ("--paper", "--ink", "--rule", "--brand", "--on-brand", "--theme-sun", "--theme-moon", "--theme-turn"):
             with self.subTest(token=token):
                 self.assertRegex(self.css, re.compile(r"^:root \{[^}]*" + re.escape(token) + ":", re.M))
 
@@ -544,7 +551,7 @@ class MotionTests(unittest.TestCase):
 
     def test_masthead_theme_and_ready_rules(self) -> None:
         self.assertIn(".masthead.is-scrolled", self.css)
-        self.assertIn('.theme[aria-pressed="true"] svg', self.css)
+        self.assertIn("transform: rotate(var(--theme-turn))", self.css)
         self.assertIn("html.is-ready", self.css)
 
     def test_reduced_motion_shows_everything(self) -> None:

@@ -55,6 +55,7 @@
   --on-brand: #f7f7f2;
   --theme-sun: block;
   --theme-moon: none;
+  --theme-turn: 0deg;
 
   /* Charter-family metrics first, then the faces a machine is likeliest to
    * own while the woff2 arrives. Georgia is the honest fallback: it is on
@@ -117,6 +118,7 @@
     --on-brand: #171915;
     --theme-sun: none;
     --theme-moon: block;
+    --theme-turn: 180deg;
   }
 }
 :root[data-theme="dark"] {
@@ -132,6 +134,7 @@
   --on-brand: #171915;
   --theme-sun: none;
   --theme-moon: block;
+  --theme-turn: 180deg;
 }
 :root[data-theme="light"] { color-scheme: light; }
 
@@ -295,18 +298,21 @@ img { max-width: 100%; height: auto; display: block; }
 /* The appearance switch: one small round control beside "Open MDCS". */
 .theme {
   flex: 0 0 auto;
-  width: 2.2rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
   height: 2.2rem;
-  padding: 0;
-  display: inline-grid;
-  place-items: center;
+  padding: 0 0.3rem 0 0.6rem;
   background: transparent;
   border: 1px solid var(--rule);
   border-radius: 999px;
   color: var(--ink-soft);
+  font-family: var(--sans);
+  font-size: 0.85rem;
   cursor: pointer;
 }
 .theme:hover { color: var(--ink); border-color: var(--ink-soft); }
+.theme__glyph { display: inline-grid; place-items: center; width: 1.15rem; height: 1.15rem; }
 .theme svg {
   width: 1.15rem;
   height: 1.15rem;
@@ -314,7 +320,25 @@ img { max-width: 100%; height: auto; display: block; }
   stroke: currentColor;
   stroke-width: 1.8;
   stroke-linecap: round;
+  transform: rotate(var(--theme-turn));
 }
+/* The native select, dressed as part of the pill: its own chevron, no box. */
+.theme__pick {
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  padding: 0.2rem 1.1rem 0.2rem 0.1rem;
+  cursor: pointer;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: right 0.55rem top 55%, right 0.3rem top 55%;
+  background-size: 0.3rem 0.3rem;
+  background-repeat: no-repeat;
+}
+.theme__pick:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; border-radius: 4px; }
 .theme__sun { display: var(--theme-sun); }
 .theme__moon { display: var(--theme-moon); }
 
@@ -804,7 +828,7 @@ main li a:hover { text-decoration-thickness: 2px; }
 }
 .theme:active { transform: scale(0.92); }
 .theme svg { transition: transform var(--dur) var(--ease-out); }
-.theme[aria-pressed="true"] svg { transform: rotate(180deg); }
+
 
 /* The theme change fades, but not on first paint: the script adds is-ready
  * to <html> afterwards. */
@@ -892,7 +916,6 @@ main > section.reveal:not(.hero):not(.notice):not(.is-visible)::before {
   .shortcuts .button:hover,
   .hero figure:hover img,
   .theme:active { transform: none; }
-  .theme[aria-pressed="true"] svg { transform: none; }
   main > section + section:not(.notice)::before { transform: none; transition: none; }
   .hero figure::after { display: none; }
 }

@@ -122,10 +122,11 @@ class StreamlitSmokeTests(unittest.TestCase):
                 app.run()
                 self.assertEqual(app.sidebar.radio[0].value, "Overview")
                 self.assertEqual(app.title[0].value, "Overview")
-                app.sidebar.toggle[0].set_value(True)
+                # The appearance control is three-way now (mdcs.appearance).
+                app.sidebar.radio(key="theme_mode").set_value("Dark")
                 app.run()
                 self.assertEqual(list(app.exception), [])
-                self.assertTrue(app.sidebar.toggle[0].value)
+                self.assertTrue(app.session_state["dark_mode"])
 
     def test_overview_workflow_buttons_open_the_respective_pages(self) -> None:
         with tempfile.TemporaryDirectory() as project_directory:

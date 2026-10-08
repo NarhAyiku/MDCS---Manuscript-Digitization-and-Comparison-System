@@ -26,6 +26,7 @@ from pathlib import Path
 import streamlit as st
 
 from mdcs import shell_ebook, shell_manuscript
+from mdcs.appearance import start_session as start_appearance
 from mdcs.auth import auth_configured, handle_auth_return, require_sign_in
 from mdcs.config import load_project_environment
 from mdcs.connection_notice import render_connection_notice
@@ -53,17 +54,9 @@ st.set_page_config(
 )
 
 
-def _browser_prefers_dark() -> bool:
-    try:
-        return st.context.theme.type == "dark"
-    except Exception:
-        return False
-
-
 state_defaults = {
     "navigation": "Overview",
     "app_mode": PRODUCT_MANUSCRIPT,
-    "dark_mode": _browser_prefers_dark(),
     "selected_page_id": None,
     "comparison_decisions": {},
     "comparison_state_id": None,
@@ -101,6 +94,10 @@ product = st.session_state["app_mode"]
 if product not in PRODUCTS:
     product = st.session_state["app_mode"] = PRODUCT_MANUSCRIPT
 
+# The appearance — System, Light or Dark — is the visitor's one choice for
+# the public pages and the application alike, carried in a cookie both can
+# read (mdcs.appearance). It is settled here, before anything is drawn.
+start_appearance()
 apply_theme(bool(st.session_state["dark_mode"]))
 
 # Streamlit's own "server is not responding" dialog names a framework the

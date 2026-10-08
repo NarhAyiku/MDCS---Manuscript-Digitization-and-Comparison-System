@@ -23,6 +23,7 @@ from mdcs.complete_book import (
 )
 from mdcs.core import PRODUCT_EBOOK, ProjectDataError, ProjectStore
 from mdcs.pages import cloud_pipeline, complete_book_page
+from mdcs import appearance
 from mdcs.home_link import home_link
 from mdcs.session import clear_batch_session
 
@@ -247,14 +248,7 @@ def render(store: ProjectStore) -> None:
     books = _render_studio_sidebar(store) if view == _VIEW_STUDIO else []
 
     st.sidebar.divider()
-    st.sidebar.toggle(
-        "Dark mode",
-        key="dark_mode",
-        help=(
-            "Switch between a light and dark studio. Book photographs are "
-            "never changed."
-        ),
-    )
+    appearance.render_control(what="studio")
     st.sidebar.divider()
     if view == _VIEW_STUDIO:
         book_word = "e-book" if len(books) == 1 else "e-books"
