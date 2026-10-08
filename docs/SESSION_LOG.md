@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-071 — 2026-10-08 14:20 GMT — Claude — session-end
+
+- **Repository:** `docs/browser-script-live` at `7352eff` ("Merge pull request from NarhAyiku/fix/browser-script"), working tree 2 modified
+- **Done:** Owner: signing in then moving between Preserve a manuscript and Rebuild a printed book logs them out. Traced: mdcs_sessions rows written (newest 14:07 GMT, the owner) but every row's last_seen_at == created_at, so no page load ever restored through the cookie (the 10-06 row's later last_seen was the hourly token refresh). Root cause proved in a real browser with a probe Streamlit page: st.iframe(script, height=0) raises StreamlitInvalidHeightError (st.iframe exists from 1.63), the callers swallowed it, so the cookie script never ran — in auth_sessions.sync_browser, connection_notice._embed and today's appearance.remember alike. components.v1.html(script, height=0) sets the cookie (zero-height frame). fix/browser-script: mdcs/browser_script.run_in_browser (components.html, no swallowing), three callers switched, unused st import dropped from connection_notice, tests/test_browser_script.py (route, no swallow, guard against st.iframe with height=0 or getattr(st,'iframe') anywhere in mdcs/ — visible embeds in import_review keep st.iframe), test_connection_notice and test_appearance repointed. EL-149. PR #23 merged 7352eff, live 14:19 GMT.
+- **Verified:** Suite 1405 passed, 206 subtests, 0 failed (gated). Probe page through the real modules in headless Chrome over CDP: document.cookie = 'mdcs_session=probe-session-value; mdcs-theme=dark', three zero-height component frames, app log clean; the same probe before the fix: no frame, no cookie; st.iframe height=0 raised. Live: /, /?app=manuscript, /?app=ebook, health 200. Live proof of the sign-in memory needs a sign-in after the deploy: the 14:07 row cannot show it.
+- **Open / next:** Owner: sign in once more, then open both products (and a second tab) — should stay signed in; sign-out ends it everywhere. Check: newest mdcs_sessions row's last_seen_at moves past created_at. Owner-only still outstanding: delete the mdcs-site Render service; delete MDCS_OAUTH_PROVIDERS from the service. The connection-notice rewording and the appearance cookie from the app are now actually installed for the first time.
+- **Records updated:** BUILD_STATUS step 30; TASKS T-026; ERROR_LEARNING EL-149 (shipped in #23); SESSION_LOG this entry.
+
 ## S-070 — 2026-10-08 13:54 GMT — Claude — session-end
 
 - **Repository:** `docs/appearance-live` at `5cf1eca` ("Merge pull request from NarhAyiku/feature/appearance-everywhere"), working tree 2 modified
