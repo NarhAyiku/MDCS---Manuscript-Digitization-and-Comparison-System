@@ -186,6 +186,59 @@ class RenderedPageTests(unittest.TestCase):
                 )
 
 
+class TypefaceTests(unittest.TestCase):
+    """The site ships its own serif so the Akan letters set everywhere.
+
+    The faces are committed output of ``scripts/make_site_fonts.py``, which
+    is the only place their coverage is checked (it needs fontTools). What
+    is guarded here is the wiring: every face the stylesheet asks for is
+    actually published, the one the page preloads is one of them, and the
+    licence travels with them.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.site = ROOT / "site"
+        cls.css = (cls.site / "assets" / "site.css").read_text(encoding="utf-8")
+        cls.home = (cls.site / "index.html").read_text(encoding="utf-8")
+
+    def _declared_faces(self) -> list[str]:
+        return re.findall(r'url\("(/assets/fonts/[^"]+\.woff2)"\)', self.css)
+
+    def test_the_stylesheet_declares_the_three_styles(self) -> None:
+        faces = self._declared_faces()
+        self.assertEqual(len(faces), 3, faces)
+        for style in ("Regular", "Italic", "Bold"):
+            self.assertTrue(any(style in face for face in faces), style)
+
+    def test_every_declared_face_is_published(self) -> None:
+        for face in self._declared_faces():
+            with self.subTest(face=face):
+                path = self.site / face.lstrip("/")
+                self.assertTrue(path.is_file(), f"{face} is not in site/")
+                # woff2 begins with the ASCII tag wOF2.
+                self.assertEqual(path.read_bytes()[:4], b"wOF2")
+
+    def test_the_preloaded_face_is_one_the_stylesheet_uses(self) -> None:
+        preloads = re.findall(
+            r'<link rel="preload" href="([^"]+)"\s+as="font"', self.home
+        )
+        self.assertEqual(len(preloads), 1, preloads)
+        self.assertIn(preloads[0], self._declared_faces())
+
+    def test_the_licence_travels_with_the_faces(self) -> None:
+        licence = self.site / "assets" / "fonts" / "LICENSE-CharisSIL.txt"
+        self.assertTrue(licence.is_file())
+        self.assertIn("SIL OPEN FONT LICENSE", licence.read_text(encoding="utf-8"))
+
+    def test_the_body_is_set_in_the_shipped_serif(self) -> None:
+        """System fonts differ by machine; the body must not depend on one."""
+
+        body = re.search(r"\nbody \{(.*?)\n\}", self.css, re.S).group(1)
+        self.assertIn("font-family: var(--serif)", body)
+        self.assertIn('--serif: "Charis SIL"', self.css)
+
+
 class AppShellTests(unittest.TestCase):
     """The application's HTML shell, rewritten at image-build time."""
 
