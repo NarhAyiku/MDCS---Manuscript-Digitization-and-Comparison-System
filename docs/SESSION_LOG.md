@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-070 — 2026-10-08 13:54 GMT — Claude — session-end
+
+- **Repository:** `docs/appearance-live` at `5cf1eca` ("Merge pull request from NarhAyiku/feature/appearance-everywhere"), working tree 2 modified
+- **Done:** Owner: dark mode lost on Open MDCS; wants System/Light/Dark with the choice holding whatever the machine's owner does. Cause found in app.py: dark_mode seeded from st.context.theme.type, no knowledge of the site's localStorage choice. feature/appearance-everywhere: mdcs/appearance.py (COOKIE_NAME mdcs-theme, MODES, mode_from_cookie, is_dark, system_prefers_dark, start_session, remember via component-frame cookie write, render_control radio key theme_mode); app.py calls start_appearance() before apply_theme and drops _browser_prefers_dark; both shells use appearance.render_control; site: masthead pill with glyph + native select, head script reads the cookie (then older localStorage), end script writes cookie + localStorage and removes data-theme for System; --theme-turn token rotates the glyph; tests: test_appearance.py (6), test_site updated for the select and cookie, test_app and test_complete_book_page and test_cloud_pipeline_page adjusted for the new radio (navigation radio stays index 0). PR #21 merged 5cf1eca, live 13:52 GMT. Records on docs/appearance-live.
+- **Verified:** Suite 1403 passed, 206 subtests, 0 failed (gated). Browser drive on the built site: start none/system; dark → attribute dark, cookie dark, bg rgb(23,25,21); system → attribute removed, cookie system; light → light; reload after dark → attribute dark and select dark. Live at 5cf1eca: select with three options, head script reads mdcs-theme cookie, end script writes it, /?app=manuscript 200 with the cookie set, health 200. Not driven live: the application's sidebar radio writing the cookie (covered by test_appearance's script test and the AppTest cases).
+- **Open / next:** Owner-only, still outstanding: delete the mdcs-site Render service; delete MDCS_OAUTH_PROVIDERS from the service. Under System the application re-reads the machine's setting on its next run only. Follow-ups unchanged: app BRAND_SERIF to Charis; Google Ads deferred.
+- **Records updated:** BUILD_STATUS step 29; TASKS T-025; SESSION_LOG this entry.
+
 ## S-069 — 2026-10-08 13:38 GMT — Claude — session-end
 
 - **Repository:** `docs/one-origin-live` at `34ddb64` ("Merge remote-tracking branch 'origin/main' into docs/one-origin-live"), working tree 2 modified
