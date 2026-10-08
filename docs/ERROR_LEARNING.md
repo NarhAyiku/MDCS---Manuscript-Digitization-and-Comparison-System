@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-10-08 (Africa/Accra)** — EL-146 and EL-147 added (render.yaml is live configuration; a binary copied from another image carried a capability Render refuses); **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
+Last reviewed: **2026-10-08 (Africa/Accra)** — EL-148 added (.dockerignore still excluded site/ from the image); **2026-10-08 (Africa/Accra)** — EL-146 and EL-147 added (render.yaml is live configuration; a binary copied from another image carried a capability Render refuses); **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -4362,3 +4362,33 @@ close-up-check failure.
   tarball, checks its SHA-256 against the published digest, extracts the
   bare file and runs `caddy version`. The failure mode was the one planned
   for — a failed health check leaves the old version live — and that held.
+
+## EL-148 — The image that was to serve the site still excluded the site (2026-10-08)
+
+- **Date:** 2026-10-08
+- **Status:** Resolved in `.dockerignore` and the Dockerfile (this change)
+- **Area:** Container image, public site
+- **Observation:** With the Caddy binary fixed (EL-147), deploy `8ef5e72`
+  went live at 01:31 GMT: `/app/` answered, both health paths answered,
+  the redirects worked, the WebSocket upgraded — and every public address
+  (`/`, `/how-it-works/`, `/assets/site.css`, `/robots.txt`) was a bare
+  404. Caddy's own log said it plainly: `fileserver notFound` for `/`.
+  `.dockerignore` carried `site/` and `site_src/` with the comment "the
+  public site is a separate, static service … no business inside the
+  application image", written on 2026-09-02 and true until 2026-10-08.
+  The one-origin change edited the Dockerfile, render.yaml, the proxy and
+  the docs, and never opened the one file that decides what the build
+  context contains. The local end-to-end test could not catch it: it ran
+  Caddy against the worktree's `site/` directly, not against an image.
+- **Learning:** A decision recorded as a comment in a config file is a
+  dependency of every later decision that reverses it; when a design
+  changes ("the site is no longer a separate service"), grep the
+  repository for the old design's name (`mdcs-site`, "separate") before
+  calling the change complete. And a health check that only sees the
+  application says nothing about the front door: the deploy was "live"
+  with the public site gone.
+- **Prevention / next check:** `.dockerignore` keeps only `site_src/`
+  out; the Dockerfile fails the build unless `site/index.html`,
+  `site/404.html` and `site/assets/` are present; `tests/test_site.py`
+  refuses a `.dockerignore` that excludes `site/`. The live check in
+  docs/WEBSITE.md starts with `/`, not with the health path.

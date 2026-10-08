@@ -319,6 +319,15 @@ class OneOriginTests(unittest.TestCase):
         self.assertIn('CMD ["bash", "deploy/start.sh"]', self.dockerfile)
         self.assertIn("caddy validate --config deploy/Caddyfile", self.dockerfile)
 
+    def test_the_image_carries_the_pages_it_serves(self) -> None:
+        """EL-148: the build context once excluded site/ from the image."""
+
+        ignore = (ROOT / ".dockerignore").read_text(encoding="utf-8")
+        ignored = {line.strip() for line in ignore.splitlines() if line.strip() and not line.startswith("#")}
+        self.assertNotIn("site/", ignored)
+        self.assertNotIn("site", ignored)
+        self.assertIn("RUN test -f site/index.html", self.dockerfile)
+
     def test_the_blueprint_has_one_service_and_checks_health_under_app(self) -> None:
         services = re.findall(r"^  - type: (\w+)\n    name: (\S+)", self.blueprint, re.M)
         self.assertEqual(services, [("web", "mdcs")])

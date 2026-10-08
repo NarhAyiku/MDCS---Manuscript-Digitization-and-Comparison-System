@@ -46,6 +46,11 @@ RUN pip install --no-cache-dir --upgrade pip \
 
 COPY . .
 
+# The pages Caddy serves at / have to be in the image. .dockerignore once
+# excluded them (EL-148); an image without them answers 404 to every
+# public address while the application behind it looks perfectly healthy.
+RUN test -f site/index.html && test -f site/404.html && test -d site/assets
+
 # Streamlit serves a static HTML shell and fills it in from JavaScript
 # afterwards, so st.set_page_config cannot reach the served document: it
 # ships <title>Streamlit</title>, which is what a crawler reads and what a
