@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-10-08 (Africa/Accra)** — EL-149 added (the sign-in cookie never reached a browser: st.iframe refuses height=0 and the error was swallowed); **2026-10-08 (Africa/Accra)** — EL-148 added (.dockerignore still excluded site/ from the image); **2026-10-08 (Africa/Accra)** — EL-146 and EL-147 added (render.yaml is live configuration; a binary copied from another image carried a capability Render refuses); **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
+Last reviewed: **2026-10-08 (Africa/Accra)** — EL-150 added (a bounding box 3.8% past the page edge threw away a read page, and a book with a gap is a draft); **2026-10-08 (Africa/Accra)** — EL-149 added (the sign-in cookie never reached a browser: st.iframe refuses height=0 and the error was swallowed); **2026-10-08 (Africa/Accra)** — EL-148 added (.dockerignore still excluded site/ from the image); **2026-10-08 (Africa/Accra)** — EL-146 and EL-147 added (render.yaml is live configuration; a binary copied from another image carried a capability Render refuses); **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -4431,3 +4431,48 @@ close-up-check failure.
   use it; `tests/test_browser_script.py` fails if any module reaches for
   `st.iframe` again. The live proof: after the next sign-in, the newest
   `mdcs_sessions` row's `last_seen_at` moves on the next page load.
+
+## EL-150 — A rectangle four hundredths of a page too long threw away the page, and held back the book
+
+- **Date:** 2026-10-08
+- **Status:** Fixed in code on `fix/page-box-overflow`; the lost page needs
+  re-reading once that is live.
+- **Area:** Reading schema (`mdcs/layout.py`), and what it costs the
+  finished book (`mdcs/pages/cloud_pipeline.py`,
+  `mdcs/cloud/store_adapter.py`)
+- **Observation:** Owner, looking at Volume Two (Part II), 1,104 pages:
+  "what is wrong here?" The page said one page could not be read. The
+  photograph was fine and so was the reading — page 280 (`0279-upload`)
+  died in our own validator.
+- **Evidence:** The row's error, in full:
+  `ValidationError: body_paragraphs.3.bounding_box — A bounding box extends
+  beyond the page. input_value={'x': 0.216, 'y': 0.97, 'width': 0.623,
+  'height': 0.068}`. 0.97 + 0.068 = 1.038, against a limit of 1.000001 —
+  the box ended 3.8% of a page below the bottom edge, which is what a
+  footnote on the last line looks like to a reader asked for a rectangle.
+  Pydantic failed the *whole* `ManuscriptPageExtraction`, so every
+  paragraph of a page that had been read perfectly well was discarded.
+  `attempts=1`, and a retry would have been refused the same way, because
+  nothing about the answer was going to change. Database counts for the
+  book: 1,103 done, 1 failed; 652 pages with no unclear word, 431 with
+  exactly one, 18 with two, 2 with three.
+- **Learning:** The cost was never one page. A page with no reading makes
+  the book a draft — `review.failed_pages` → "Until it is read, the files
+  are a draft and are named as one" — so one over-long rectangle held back
+  the finished edition of all 1,104. That is a long way from the
+  proportionality the rest of the code already shows with these numbers:
+  `mdcs.vlm` clamps the same box to the image when it crops, and the
+  facsimile planner skips a box with no area and falls back to the book's
+  own measurements. The box is a placement hint and the words are
+  elsewhere; nothing about it is worth a page. A validator at a boundary
+  with a *provider* on the other side is a policy about what to do with an
+  imperfect answer, not a statement of fact, and "refuse everything" is
+  rarely the right policy when the imperfect part is decorative.
+- **Prevention / next check:** `BoundingBox` now trims a side to the page
+  edge instead of raising, with `_trimmed` snapping a side trimmed to
+  nothing to exactly 0.0 — float subtraction leaves 5.5e-17 where nought
+  belongs, and the planner skips a box only on `<= 0`.
+  `tests/test_layout.py::BoundingBoxTests` carries page 280's real numbers
+  and asserts at the level the failure happened: a whole extraction
+  validates and keeps its text. Re-read page 280 of book `2782009f` once
+  this is deployed, and the volume stops being a draft.
