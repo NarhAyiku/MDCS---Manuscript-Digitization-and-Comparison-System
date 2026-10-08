@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-066 — 2026-10-08 11:56 GMT — Claude — session-end
+
+- **Repository:** `docs/one-origin-live` at `21ff885` ("Merge remote-tracking branch 'origin/main' into docs/one-origin-live"), working tree 2 modified
+- **Done:** Owner: 'I need /app/ and / in one place'; go on the plan. Branch feature/root-origin (worktree off main bc6df64). Streamlit at its own root again; deploy/Caddyfile forwards /_stcore/*, /media/*, /component/*, /static/*, /favicon.png, /manifest.json and the root when {query.app|code|mdcs_auth|token_hash} is set, else the static site; /app and /app/?… redirected to /?app=choose or /?{query}. start.sh without baseUrlPath; render.yaml health /_stcore/health and MDCS_PUBLIC_URL https://mdcs.onrender.com; home doors /?app=manuscript and /?app=ebook, Open MDCS /?app=choose; robots Disallow /*?app= and /_stcore/; ADR-012 amended; WEBSITE.md updated. OneOriginTests rewritten: reads BASE_ROUTE_* from streamlit.web.server.starlette.starlette_routes and the root files from Streamlit's index.html and asserts the Caddyfile forwards them. PR #16 merged f36d78f — with one fixture test failing, because the chain took its status from 'pytest | tail' (memory note added); PR #17 (e1587bd) fixed the fixture (load_pages had read the real home.html). Records pushed onto PR #15's branch so one records PR remains.
+- **Verified:** Local e2e with the real Caddy 2.8.4 and Streamlit at root: 19 routes as designed (home vs application by query, Streamlit prefixes and favicon.png, a real /static/js asset, 308/302/404 cases, WebSocket 101). Suite 1384 passed on #16's tree except the fixture test; test_site 36 passed after #17. Live at e1587bd 11:54 GMT: / home; /?app=ebook|manuscript|choose and the recovery-link shape the application (branded title); /_stcore/health 200; /favicon.png 200; six pages, assets, fonts, robots, sitemap 200; /index.html 308; wrong address 404 with the site's page; /app, /app/ 302 -> /?app=choose; /app/?app=ebook 302 -> /?app=ebook; WebSocket 101; service healthCheckPath /_stcore/health and MDCS_PUBLIC_URL https://mdcs.onrender.com read back.
+- **Open / next:** Owner-only: delete the mdcs-site Render service (still answers 200); delete MDCS_OAUTH_PROVIDERS from the service (still present; its button leads to an error). Follow-ups unchanged: app BRAND_SERIF to Charis; Google Ads deferred; the gate could hide a provider Supabase has not enabled.
+- **Records updated:** BUILD_STATUS step 25; TASKS T-022; SESSION_LOG this entry; all on PR #15's branch.
+
 ## S-065 — 2026-10-08 01:37 GMT — Claude — session-end
 
 - **Repository:** `docs/one-origin-live` at `bc6df64` ("Merge pull request from NarhAyiku/fix/site-in-image"), working tree 2 modified
