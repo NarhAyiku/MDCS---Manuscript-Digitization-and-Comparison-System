@@ -78,6 +78,29 @@ approval. Open questions are at the end.
   push) and a described PR, never at a merge. Records-only changes follow
   the same path. Supersedes D-OPEN-1.
 
+## ADR-011 — The public site ships its own serif, chosen for the Akan letters (2026-10-08)
+- **Decision:** the site is set in Charis SIL (SIL Open Font License),
+  self-hosted as three subsetted woff2 files (regular, italic, bold; about
+  85 KB each) made by `scripts/make_site_fonts.py`, which refuses any face
+  that cannot set Ɛ, Ɔ, ŋ and the tone marks. Body text moves from the
+  system sans to the serif; the sans is kept for chrome only.
+- **Reason:** the site's hero promises that source characters survive, and
+  its own headings were left to the operating system — Iowan Old Style on
+  a Mac, Georgia or Times elsewhere. Of twenty open fonts tested, every
+  fashionable editorial serif (Source Serif 4, Literata, Fraunces,
+  Newsreader, Crimson Pro, Spectral, Lora, Vollkorn, Alegreya, PT Serif)
+  lacks Ɛ/Ɔ; Charis SIL, Gentium Plus, EB Garamond and Noto Serif carry
+  them. Charis is the sturdiest of those on screen (Charter-derived) and
+  was made by SIL for exactly these orthographies.
+- **Alternatives considered:** EB Garamond (prettier, smaller x-height,
+  twice the bytes); keeping the system stack (invisible off macOS);
+  Google Fonts hosting (a third-party request from a site that fronts
+  unpublished manuscripts — rejected for the same reason analytics is
+  off by default).
+- **Consequence:** every visitor sees the same letters. First visit costs
+  about 250 KB of fonts, cached afterwards. The Streamlit app's
+  `BRAND_SERIF` is unchanged and can follow in a small later change.
+
 ---
 
 ## Open — need owner decision
