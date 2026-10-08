@@ -31,9 +31,10 @@ class ModeTests(unittest.TestCase):
 
     def test_the_cookie_script_sets_the_shared_cookie(self) -> None:
         with patch.object(appearance, "_secure", return_value=True):
-            with patch.object(appearance.st, "iframe", create=True) as embed:
+            with patch("mdcs.browser_script.components.html") as embed:
                 appearance.remember("Dark")
         script = embed.call_args[0][0]
+        self.assertEqual(embed.call_args[1], {"height": 0})
         self.assertIn('"mdcs-theme" + "=" + "dark"', script)
         self.assertIn("path=/", script)
         self.assertIn("secure", script)

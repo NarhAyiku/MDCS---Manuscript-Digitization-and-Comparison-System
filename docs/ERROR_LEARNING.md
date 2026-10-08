@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-10-08 (Africa/Accra)** — EL-148 added (.dockerignore still excluded site/ from the image); **2026-10-08 (Africa/Accra)** — EL-146 and EL-147 added (render.yaml is live configuration; a binary copied from another image carried a capability Render refuses); **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
+Last reviewed: **2026-10-08 (Africa/Accra)** — EL-149 added (the sign-in cookie never reached a browser: st.iframe refuses height=0 and the error was swallowed); **2026-10-08 (Africa/Accra)** — EL-148 added (.dockerignore still excluded site/ from the image); **2026-10-08 (Africa/Accra)** — EL-146 and EL-147 added (render.yaml is live configuration; a binary copied from another image carried a capability Render refuses); **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -4392,3 +4392,42 @@ close-up-check failure.
   `site/404.html` and `site/assets/` are present; `tests/test_site.py`
   refuses a `.dockerignore` that excludes `site/`. The live check in
   docs/WEBSITE.md starts with `/`, not with the health path.
+
+
+## EL-149 — The sign-in cookie never reached a browser, and nothing said so (2026-10-08)
+
+- **Date:** 2026-10-08
+- **Status:** Resolved in code (`mdcs/browser_script.py`); proof is the next
+  sign-in's row gaining a later `last_seen_at`
+- **Area:** Sign-in memory, appearance, connection notice; Streamlit API
+- **Observation:** The owner signed in, opened a product from the home
+  page, and was asked to sign in again — every page load. The design of
+  2026-09-11 (EL-121) was sound: a cookie in the browser, the tokens in
+  `mdcs_sessions`. Rows were being written (the newest at 14:07 GMT, the
+  owner's sign-in), but every row's `last_seen_at` equalled its
+  `created_at`, so no page load had ever found a session through the
+  cookie; the one row with a later `last_seen_at` was the hourly token
+  refresh of the same session. The script that sets the cookie is handed
+  to the page by `st.iframe(script, height=0)` when `st.iframe` exists,
+  else `components.v1.html(script, height=0)`, inside `except Exception:
+  pass`. `st.iframe` exists from Streamlit 1.63 and raises
+  `StreamlitInvalidHeightError` for a height of 0. So on every image built
+  since the container moved past 1.62 the script raised, the error was
+  swallowed, and the cookie was never set. The same three lines, copied
+  into `connection_notice` and `appearance`, broke the connection
+  rewording and today's appearance cookie the same way. Proved in a real
+  browser: a probe page calling the helper left no iframe and no cookie;
+  `components.html(script, height=0)` left a zero-height frame and the
+  cookie; `st.iframe(script, height=0)` raised.
+- **Learning:** A fallback that prefers the newest API is only as good as
+  the day it was last run against that API, and `except Exception: pass`
+  around the only call that makes a feature work turns every future
+  breakage into silence. A feature whose proof is "a real browser keeps the
+  cookie" has to be proved in a real browser before it is called done —
+  EL-121 said as much and it was never done. Three copies of one trick are
+  three places for the same defect.
+- **Prevention / next check:** one helper, `mdcs.browser_script.run_in_browser`,
+  uses the route proved to work and swallows nothing; the three callers
+  use it; `tests/test_browser_script.py` fails if any module reaches for
+  `st.iframe` again. The live proof: after the next sign-in, the newest
+  `mdcs_sessions` row's `last_seen_at` moves on the next page load.

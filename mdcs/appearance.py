@@ -24,6 +24,8 @@ import json
 
 import streamlit as st
 
+from mdcs.browser_script import run_in_browser
+
 COOKIE_NAME = "mdcs-theme"
 MODES = ("System", "Light", "Dark")
 _COOKIE_VALUES = {"system": "System", "light": "Light", "dark": "Dark"}
@@ -116,16 +118,7 @@ def remember(mode: str) -> None:
         .replace("__MAX_AGE__", json.dumps(LIFETIME_SECONDS))
         .replace("__SECURE__", "true" if _secure() else "false")
     )
-    try:
-        embed = getattr(st, "iframe", None)
-        if embed is not None:
-            embed(script, height=0)
-        else:
-            import streamlit.components.v1 as components
-
-            components.html(script, height=0)
-    except Exception:
-        pass
+    run_in_browser(script)
 
 
 def render_control(*, what: str) -> None:

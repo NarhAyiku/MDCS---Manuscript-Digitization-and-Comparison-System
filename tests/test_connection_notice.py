@@ -64,23 +64,15 @@ class ConnectionNoticeTests(unittest.TestCase):
 
         self.assertIn("mdcs-connection-notice", _script())
 
-    def test_the_notice_goes_through_the_current_embedding_api(self) -> None:
-        """components.v1.html is deprecated; st.iframe replaces it."""
+    def test_the_script_runs_through_the_zero_height_component_frame(self) -> None:
+        """The one route proved to run a script in the page (EL-149)."""
 
-        with patch.object(connection_notice.st, "iframe") as iframe:
+        with patch("mdcs.browser_script.components.html") as html:
             connection_notice.render_connection_notice()
 
-        iframe.assert_called_once()
-        self.assertIn("stDialog", iframe.call_args[0][0])
-
-    def test_an_older_streamlit_still_gets_the_notice(self) -> None:
-        """st.iframe is recent; the predecessor is used when it is absent."""
-
-        with patch.object(connection_notice.st, "iframe", None):
-            with patch("streamlit.components.v1.html") as html:
-                connection_notice.render_connection_notice()
-
         html.assert_called_once()
+        self.assertIn("stDialog", html.call_args[0][0])
+        self.assertEqual(html.call_args[1], {"height": 0})
 
     def test_drawing_the_notice_never_stops_the_app(self) -> None:
         """It is cosmetic. A failure here must not cost anyone the page."""
