@@ -537,3 +537,145 @@ tbody th { font-weight: 400; font-style: italic; color: var(--ink-soft); }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+/* --- the home page carries the whole landing ---------------------------- */
+
+/* An index of the page's three parts, where the application's own landing
+ * had three steps. Numbered because they are read in that order. */
+.index {
+  margin: clamp(2.5rem, 6vw, 4rem) 0 clamp(2rem, 5vw, 3rem);
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+  padding: 0.65rem 0;
+  font-family: var(--sans);
+  font-size: var(--text-chrome);
+}
+.index ol {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 2rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-width: none;
+  counter-reset: part;
+}
+.index li { counter-increment: part; }
+.index li::before { content: counter(part) " · "; color: var(--ink-soft); }
+.index a { text-decoration: none; color: var(--ink); }
+.index a:hover { text-decoration: underline; }
+
+/* The sections the index points at start a little below the sticky
+ * masthead when jumped to. */
+main > section[id] { scroll-margin-top: 5rem; }
+
+.door .flow {
+  font-size: var(--text-small);
+  color: var(--ink-soft);
+  margin: 0.7rem 0 0;
+}
+.door .flow u { text-decoration: none; margin: 0 0.45rem; color: var(--brand); }
+.door--gold .flow u { color: color-mix(in srgb, var(--gold) 70%, var(--ink)); }
+.door > .button { margin-top: 1.1rem; align-self: flex-start; }
+.grid + p { margin-top: 1.25rem; }
+
+/* The paragraphs and the photograph in the boundary section. */
+.boundary {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 4fr);
+  gap: clamp(1.5rem, 5vw, 3.5rem);
+  align-items: start;
+}
+@media (max-width: 820px) { .boundary { grid-template-columns: 1fr; } }
+.boundary figure { margin: 0; }
+.boundary img,
+.try img {
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-image);
+}
+
+/* --- try the review, with no JavaScript ---------------------------------
+ *
+ * The three small trials are native controls whose state the stylesheet
+ * reads: a text field whose pattern refuses a zero, and two pairs of radio
+ * buttons. The sentence that answers each is a later sibling of the control
+ * and is shown by :valid, :invalid and :checked. */
+
+.try h3 + h3,
+.try .caption + h3,
+.try p + h3,
+.try fieldset + h3,
+.try figure + h3 { margin-top: 1.6rem; }
+.try .caption { font-size: var(--text-small); color: var(--ink-soft); margin-bottom: 0.6rem; }
+.try figure { margin: 1.2rem 0 0; }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.try .line {
+  font: inherit;
+  width: 100%;
+  max-width: 30rem;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-control);
+  background: var(--card);
+  color: var(--ink);
+}
+.try .line:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+
+.try .hint,
+.try .fixed,
+.try .reads,
+.try .verdict {
+  display: none;
+  margin: 0.7rem 0 0;
+  padding: 0.7rem 0.9rem;
+  border-inline-start: 3px solid var(--gold);
+  background: var(--paper-2);
+  font-size: var(--text-small);
+}
+.try .fixed,
+.try .verdict--printed { border-inline-start-color: var(--sage); }
+.try .line:invalid ~ .hint { display: block; }
+.try .line:valid ~ .fixed { display: block; }
+
+.choice {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.4rem 0.5rem;
+  align-items: baseline;
+  border: 0;
+  margin: 0.9rem 0 0;
+  padding: 0;
+  min-width: 0;
+}
+.choice legend { padding: 0; margin-bottom: 0.4rem; }
+.choice input { margin: 0; accent-color: var(--brand); }
+.choice label { cursor: pointer; }
+.choice p { grid-column: 1 / -1; }
+#wording-manuscript:checked ~ .reads--manuscript,
+#wording-book:checked ~ .reads--book,
+#order-printed:checked ~ .verdict--printed,
+#order-upload:checked ~ .verdict--upload { display: block; }
+
+.shortcuts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 0.7rem;
+  margin-top: 0.5rem;
+}
+.shortcuts .button { text-align: center; white-space: normal; }
+
+.enter {
+  margin: 2.5rem 0 0;
+  max-width: none;
+  display: flex;
+  justify-content: flex-end;
+}
