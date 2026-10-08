@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-10-08 (Africa/Accra)** — EL-150 added (a bounding box 3.8% past the page edge threw away a read page, and a book with a gap is a draft); **2026-10-08 (Africa/Accra)** — EL-149 added (the sign-in cookie never reached a browser: st.iframe refuses height=0 and the error was swallowed); **2026-10-08 (Africa/Accra)** — EL-148 added (.dockerignore still excluded site/ from the image); **2026-10-08 (Africa/Accra)** — EL-146 and EL-147 added (render.yaml is live configuration; a binary copied from another image carried a capability Render refuses); **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
+Last reviewed: **2026-10-08 (Africa/Accra)** — EL-151 added (all three pages ever lost died in the schema; the reading order is now repaired, not demanded); **2026-10-08 (Africa/Accra)** — EL-150 added (a bounding box 3.8% past the page edge threw away a read page, and a book with a gap is a draft); **2026-10-08 (Africa/Accra)** — EL-149 added (the sign-in cookie never reached a browser: st.iframe refuses height=0 and the error was swallowed); **2026-10-08 (Africa/Accra)** — EL-148 added (.dockerignore still excluded site/ from the image); **2026-10-08 (Africa/Accra)** — EL-146 and EL-147 added (render.yaml is live configuration; a binary copied from another image carried a capability Render refuses); **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -4476,3 +4476,44 @@ close-up-check failure.
   and asserts at the level the failure happened: a whole extraction
   validates and keeps its text. Re-read page 280 of book `2782009f` once
   this is deployed, and the volume stops being a draft.
+
+## EL-151 — Every page this system has ever lost died in the schema, not on the photograph
+
+- **Date:** 2026-10-08
+- **Status:** Fixed in code on `fix/reading-order-repair`; the three pages
+  need re-reading once it is live.
+- **Area:** Reading schema (`mdcs/layout.py`)
+- **Observation:** Counted after EL-150, across every book in the pipeline:
+  **three** pages have ever failed, and all three were `ValidationError` on
+  a reading the model had already produced. None failed because a
+  photograph could not be read.
+- **Evidence:** One was EL-150's bounding box. The other two — pages 88 and
+  108 of the 731-page sourcebook — are `Reading order must include every
+  extracted text block exactly once`. The pages were read; the list saying
+  what order to set the blocks in was an entry short.
+- **Learning:** The reading-order rule was already a contradiction, and the
+  proof is twelve lines further down the same file:
+  ``extraction_to_document`` appends any block the order forgot, in the
+  same canonical order the repair now uses. The pipeline was written to
+  tolerate exactly what the schema was throwing pages away for — the
+  validator simply ran first. The pattern behind both losses: a field that
+  describes *presentation* (where a block sits, what order blocks come in)
+  was being validated as if it described *the manuscript*. The words are
+  in the blocks. A boundary with a model on the other side needs a policy
+  for an imperfect answer, and "refuse the lot" is the wrong policy
+  wherever the imperfect part is decorative — the more so when the next
+  function along already knows how to cope.
+- **Prevention / next check:** The order is now repaired to cover every
+  block exactly once: a reference to a block that does not exist is
+  dropped (it was an `IndexError` waiting to happen in
+  ``extraction_to_document``), a block named twice keeps its first mention
+  (it would have been set twice), and a block the order forgot is added at
+  the end. The invariant the rest of the code wanted is now guaranteed
+  rather than demanded. Every repair appends a line to the page's own
+  ``warnings``, because a repair can move a block and a silent one looks
+  exactly like a reading that was right first time.
+  ``tests/test_layout.py::ReadingOrderTests`` covers all four shapes, that
+  a sound order is left untouched and says nothing, and that the assembled
+  page keeps every word. What still refuses a page, correctly: an invented
+  reconstruction marked as needing no human eye — that is a claim about
+  the manuscript, not about the layout.
