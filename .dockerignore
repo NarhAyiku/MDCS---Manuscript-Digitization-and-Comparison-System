@@ -22,7 +22,9 @@ docs/
 *.md
 !README.md
 
-# The public site is a separate, static service. Its sources and its built
-# output have no business inside the application image.
-site/
+# The built public site is served from this image (deploy/Caddyfile serves
+# site/ at /), so it must be in the build context. Its sources are not:
+# site/ is committed output, and the Dockerfile refuses to build without
+# it (EL-148 — the first one-origin image shipped an empty root because
+# this file still excluded site/ from the days of the separate service).
 site_src/
