@@ -6,9 +6,19 @@ FROM python:3.11-slim
 # The public pages and the application share one address, so one container
 # serves both: Caddy answers on the platform's port, serves site/ itself,
 # and forwards /app/ to Streamlit beside it (deploy/Caddyfile,
-# deploy/start.sh). The binary is taken from the official image rather
-# than installed from a package, so the version is pinned here.
-COPY --from=caddy:2.8.4 /usr/bin/caddy /usr/bin/caddy
+# deploy/start.sh). The binary is the pinned release tarball, checked
+# against its published digest, and nothing else: the first cut copied it
+# out of the official image, whose recipe grants the file a capability
+# (cap_net_bind_service), and Render's runtime refuses to execute a file
+# carrying one — "Operation not permitted" at start, after a build in which
+# `caddy validate` had run happily (EL-147). A file extracted from a tar
+# has no such attribute.
+ADD https://github.com/caddyserver/caddy/releases/download/v2.8.4/caddy_2.8.4_linux_amd64.tar.gz /tmp/caddy.tar.gz
+RUN echo "a7e8306c54138cf88e371c5ec0caf7baf142ecc1d60a30897dfb67d65d3748c8  /tmp/caddy.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/caddy.tar.gz -C /usr/bin caddy \
+    && chmod 0755 /usr/bin/caddy \
+    && rm /tmp/caddy.tar.gz \
+    && caddy version
 
 # Pages are read by an AI vision service, so the image carries no OCR
 # engine. libglib2.0-0 is the one shared library opencv-python-headless
