@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-067 — 2026-10-08 12:27 GMT — Claude — session-end
+
+- **Repository:** `docs/one-origin-live` at `ead3405` ("Merge remote-tracking branch 'origin/main' into docs/one-origin-live"), working tree 2 modified
+- **Done:** Owner sent four screenshots of the in-app landing: 'all these are supposed to be added to this page … put all in one place'; go on the plan. feature/home-all-in-one: home.html carries the landing's four panels in its words (doors with buttons and flow lines, six-row comparison replacing the four-row one, boundary section with the Akan letters and the title page, two processes with buttons, three trials, manuscript shortcuts, Enter MDCS, in-page index for the stepper). Trials without JavaScript: input pattern [^0]* with :invalid/:valid siblings, radio pairs with :checked siblings. Shortcuts /?app=manuscript&go=import|compare|export; session.read_stage_from_url() + STAGE_LINKS, applied in app.py before the gate and removed from the address once read. Tests: HomeCarriesTheLandingTests (6), test_app shortcut cases (2). PR #18 merged ed2ff55, live 12:26 GMT. A first chain stopped on a reserved shell variable ('status') before committing; rerun gated on pytest's exit status.
+- **Verified:** Suite 1392 passed, 161 subtests, 0 failed (pytest's own exit status). Screenshots at 1440 and 390: index, doors, table, boundary, process, trials with hint and verdict visible by default, no sideways scroll. Live at ed2ff55: home 200 with #choose/#process/#try, 6 row headings, 3 go= links, the trial input, Enter MDCS; /?app=manuscript&go=export 200; /?app=ebook 200; /_stcore/health 200; stylesheet has the four :checked rules.
+- **Open / next:** Owner-only, still outstanding: delete the mdcs-site Render service; delete MDCS_OAUTH_PROVIDERS from the service. Owner decision: retire the in-app landing now that the home page carries it. PR #15 (records) awaits merge.
+- **Records updated:** BUILD_STATUS step 26; TASKS T-023; SESSION_LOG this entry — on PR #15's branch.
+
 ## S-066 — 2026-10-08 11:56 GMT — Claude — session-end
 
 - **Repository:** `docs/one-origin-live` at `21ff885` ("Merge remote-tracking branch 'origin/main' into docs/one-origin-live"), working tree 2 modified

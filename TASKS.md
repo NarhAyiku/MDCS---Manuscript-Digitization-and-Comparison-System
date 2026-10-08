@@ -132,3 +132,6 @@ DONE. Nothing here is approved for work until the owner says so.
 
 ### T-022 — One address: site at `/`, application at `/app/` (owner, 2026-10-08)
 - **Priority:** P1 · **Status:** DONE — live 2026-10-08 01:36 GMT at `bc6df64` (PRs #11, #13, #14); then, at the owner's word ('one place'), the `/app/` prefix removed and the application returned to the bare address, live 11:54 GMT at `e1587bd` (PRs #16, #17; BUILD_STATUS step 25). Owner: delete the `mdcs-site` service; delete `MDCS_OAUTH_PROVIDERS` from the service (still present). The Supabase Site URL step is gone: the bare address is what it already has. Caddy in the container (ADR-012); hero buttons go to sign-in with the product chosen; `mdcs-site` service to be deleted in the Render dashboard once the new build is verified live. Follow-up: Supabase Site URL → `https://mdcs.onrender.com/app/` (owner's console); the root redirect covers it meanwhile.
+
+### T-023 — One landing: the application's landing content on the public home page (owner, 2026-10-08)
+- **Priority:** P1 · **Status:** DONE — live 12:26 GMT at `ed2ff55` (PR #18; BUILD_STATUS step 26). Open question for the owner: retire the in-app landing (`mdcs/landing.py`) now that the home page carries it, so the in-app "home" goes to the public page.
