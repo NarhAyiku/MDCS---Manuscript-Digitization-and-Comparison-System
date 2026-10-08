@@ -97,6 +97,24 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-073 — 2026-10-08 14:46 GMT — Claude — session-end
+
+- **Repository:** `feature/review-triage` at `bf409d1` ("Merge pull request from NarhAyiku/fix/one-reading-route"), working tree 11 modified
+- **Done:**
+  - Owner: 'this page is long and boring' — the cloud page's Before you download section on the 1,104-sheet sourcebook: eleven bullets at one weight, two of them the same fact twice (the page re-counted unreadable places, unread pages and rebuilt contents under the assembler's own sentences saying the same), six describing things MDCS had already handled, 'nothing is missing' beside 'a photograph may be missing', eleven repeat pairs and six case titles inlined as upload-slot names. Plan sent, owner said go. Built on feature/review-triage: complete_book.Notice(str) with tier (check/handled/record) and details, set at every notices.append site (repeats, distant repeats, case titles, end notes, covers, blanks, contents, chronological index, added pages = handled; sentences without a full stop = record; everything else check, and a plain string is check); INLINE_NAMED=3 caps the names a sentence carries, _page_descriptions returns them all; review_of keeps the objects and ReviewSummary gains to_check/handled/for_record; _render_review draws one counts line, Needs your eyes open, Handled for you (N) as an expander listing every pair, For the record as a caption, and no longer adds its own counts; SIGN_OFF_LABEL constant; the studio page weights the same list (warning/info/caption).
+  - Caught on the way: review_of did [str(notice) for notice in draft.notices], and str() of a str subclass is a plain str — the tiers would have been erased on the live path while every hand-built ReviewSummary test passed. Fixed (list(draft.notices)); the one unit test through review_of with a Notice is what caught it. EL-150.
+- **Verified:** set -o pipefail; .venv/bin/python -m pytest tests -q -p no:warnings -> 1,406 passed, 206 subtests in 53.9s. Gate tests now assert each assembler sentence appears exactly once, the counts line ('2 sheets · **2 things to check** · 1 place marked [...] · notes on 1 sheet'), the handled expander label and its 'All of them:' list of eleven pairs, the record caption, and the clean-book wording; test_complete_book asserts the four-repeat notice names three, says 'and 1 more', carries all four in details and is tier handled; AdapterUnitTests asserts grouping and that a plain string is a check. pyflakes clean on the four modules (store_adapter's unused ProjectDataError import is pre-existing).
+- **Open / next:** Branch feature/review-triage committed and pushed with a PR for the owner to merge — not merged, not deployed. Not seen live on the real sourcebook yet: the AppTest output shows the shape; the first look at mdcs.onrender.com after merge is the proof. Judgement call left open for the owner: 'photographed twice' sits under handled (undoable from the studio) rather than check.
+- **Records updated:** ERROR_LEARNING EL-150 and last-reviewed line; BUILD_STATUS step 31 and last-verified line; TASKS T-027; DECISIONS ADR-015; this entry.
+
+## S-072 — 2026-10-08 14:36 GMT — Claude — reconnect
+
+- **Repository:** `main` at `71625bc` ("Merge pull request from NarhAyiku/docs/browser-script-live"), working tree clean
+- **Done:** Session resumed after a break (last activity in this window 2026-09-11, S-043). Swept: the two commits since S-071 are another window's docs-only merge — df141c4 'Record the browser-script fix going live' and its merge 71625bc (3 files, 12 insertions), the records for S-071's PR #23. Nothing of mine is unlogged: S-043's upload-panel work (unreadable-file detection, the storage check, the panel palette) reached main later through other windows' branches (1e6d090, 104c503).
+- **Verified:** python3 scripts/mdcs_session_log.py sweep -> the two commits above, working tree clean, branch main at 71625bc.
+- **Open / next:** Owner's new request: the cloud page's 'Before you download' section is long and boring — review it. Planning first per the working agreement; no code yet.
+- **Records updated:** This entry only.
+
 ## S-071 — 2026-10-08 14:20 GMT — Claude — session-end
 
 - **Repository:** `docs/browser-script-live` at `7352eff` ("Merge pull request from NarhAyiku/fix/browser-script"), working tree 2 modified

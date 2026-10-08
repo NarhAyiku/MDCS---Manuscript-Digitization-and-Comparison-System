@@ -42,7 +42,15 @@ from mdcs.cloud import (  # noqa: E402
     progress_view,
     store_adapter,
 )
-from mdcs.complete_book import BookDraft, BookPageEntry, PageItem, TocEntry  # noqa: E402
+from mdcs.complete_book import (  # noqa: E402
+    NOTICE_HANDLED,
+    NOTICE_RECORD,
+    BookDraft,
+    BookPageEntry,
+    Notice,
+    PageItem,
+    TocEntry,
+)
 from mdcs.layout import LayoutBlock, LayoutDocument  # noqa: E402
 from mdcs.pages import cloud_pipeline  # noqa: E402
 
@@ -144,7 +152,13 @@ class GateCase(unittest.TestCase):
 
     @staticmethod
     def notes(app: AppTest) -> str:
-        return " ".join(element.value for element in app.markdown)
+        """Everything the review says, whatever weight it was given."""
+        pieces = [element.value for element in app.markdown]
+        pieces += [element.value for element in app.caption]
+        pieces += [element.value for element in app.success]
+        pieces += [element.value for element in app.warning]
+        pieces += [element.value for element in app.info]
+        return " ".join(pieces)
 
     def prepare(self, app: AppTest) -> AppTest:
         next(button for button in app.button if button.label == PREPARE).click().run()
@@ -187,7 +201,13 @@ class NotesBeforeDownloadTests(GateCase):
         # opening words so they can be found in the viewer.
         self.assertIn("The reader left a note on 1 of the 2 sheets", notes)
         self.assertIn("Sheet 1 begins [...] here", notes)
-        self.assertIn("1 place could not be read and appears in the text as [...]", notes)
+        # Once. The page used to add its own count of the unreadable places
+        # under the assembler's sentence saying the same thing.
+        self.assertEqual(notes.count("could not be read from the photographs"), 1)
+        self.assertNotIn("appears in the text as [...]", notes)
+        # The counts line, then the things that need eyes, open.
+        self.assertIn("2 sheets · **2 things to check** · 1 place marked [...] · notes on 1 sheet", notes)
+        self.assertIn("Needs your eyes", notes)
         # Shown on the first draw, before the files exist.
         self.assertIn(SIGN_OFF, [box.label for box in app.checkbox])
         self.assertEqual(self.downloads(app), [])
@@ -212,12 +232,59 @@ class NotesBeforeDownloadTests(GateCase):
         )
         with patch.object(store_adapter, "book_review", return_value=clean):
             app = self.open(self.a_book())
-        captions = " ".join(caption.value for caption in app.caption)
-        self.assertIn("found nothing to flag", captions)
+        notes = self.notes(app)
+        self.assertIn("**nothing to check**", notes)
+        self.assertIn("Nothing needs your eyes", notes)
+        self.assertNotIn("Needs your eyes", notes)
+        self.assertNotIn("Handled for you", " ".join(e.label for e in app.expander))
         self.assertIn(SIGN_OFF, [box.label for box in app.checkbox])
         self.assertEqual(
             [m.value for m in app.markdown if m.value.startswith("- ")], []
         )
+
+    def test_what_was_handled_is_folded_away_with_its_full_list(self) -> None:
+        # The owner's sourcebook: eleven repeated photographs named in one
+        # sentence, six case titles in another, "nothing is missing" at
+        # the same weight as "a photograph may be missing" (2026-10-08).
+        pairs = [f"{n + 1:04d}-upload repeats {n:04d}-upload" for n in range(0, 22, 2)]
+        review = store_adapter.ReviewSummary(
+            notices=[
+                Notice(
+                    "11 sheets were photographed twice: "
+                    + ", ".join(pairs[:3]) + ", and 8 more — the clearer "
+                    "reading of each is kept and the repeat left out.",
+                    tier=NOTICE_HANDLED,
+                    details=pairs,
+                ),
+                Notice(
+                    "64 sheets end mid-sentence where the next sheet does not "
+                    "carry the sentence on. Their printed page numbers still "
+                    "follow each other, so nothing is missing.",
+                    tier=NOTICE_RECORD,
+                ),
+                "5 page break(s) interrupt a sentence where neither sheet "
+                "carries a readable page number, so a photograph may be "
+                "missing between them.",
+            ],
+            warned_pages=[],
+            unreadable_places=0,
+            failed_pages=0,
+            generated_contents_pages=0,
+        )
+        with patch.object(store_adapter, "book_review", return_value=review):
+            app = self.open(self.a_book())
+        notes = self.notes(app)
+        self.assertIn("**1 thing to check** · 1 handled for you", notes)
+        # The suspected gap is open on the page, under its own heading.
+        self.assertIn("Needs your eyes", notes)
+        self.assertIn("a photograph may be missing", notes)
+        # The repeats are behind a fold, with every pair listed there.
+        labels = [e.label for e in app.expander]
+        self.assertIn("Handled for you (1) — undo any that was wrong", labels)
+        self.assertIn("All of them: " + "; ".join(pairs) + ".", notes)
+        # The count that is only a count is small type, not a bullet.
+        self.assertIn("For the record: 64 sheets end mid-sentence", notes)
+        self.assertNotIn("- 64 sheets", notes)
 
     def test_the_check_runs_once_per_version_of_the_book(self) -> None:
         # Building the review is the whole assembly — about a minute on the
@@ -343,8 +410,9 @@ class FilenameTests(GateCase):
         book_id = self.a_book(pages=3, failed=(2,), status="failed")
         app = self.open(book_id)
         notes = self.notes(app)
-        self.assertIn("1 page(s) have no reading at all", notes)
-        self.assertIn("named as one", notes)
+        # The assembler's sentence, once; the page no longer repeats it.
+        self.assertEqual(notes.count("1 page(s) have not been read yet"), 1)
+        self.assertNotIn("have no reading at all", notes)
         self.assertIn(
             "keep these files a draft",
             " ".join(caption.value for caption in app.caption),
@@ -436,6 +504,32 @@ class AdapterUnitTests(unittest.TestCase):
         self.assertEqual(review.generated_contents_pages, 1)
         self.assertTrue(review.draft_only)
         self.assertTrue(review.has_anything_to_say)
+
+    def test_notices_are_grouped_by_weight_and_a_plain_string_is_a_check(
+        self,
+    ) -> None:
+        draft = BookDraft(
+            title="Kasa Bi",
+            author="",
+            notices=[
+                "Two sheets are numbered out of order.",
+                Notice("Two covers were recognised.", tier=NOTICE_HANDLED),
+                Notice("Three sheets end without a full stop.", tier=NOTICE_RECORD),
+                Notice("A folio was corrected.", details=("0432-upload",)),
+            ],
+            entries=[self.entry(1)],
+        )
+        review = store_adapter.review_of(draft)
+        self.assertEqual(
+            review.to_check,
+            ["Two sheets are numbered out of order.", "A folio was corrected."],
+        )
+        self.assertEqual(review.handled, ["Two covers were recognised."])
+        self.assertEqual(review.for_record, ["Three sheets end without a full stop."])
+        # Still strings, for everything that prints them as strings.
+        self.assertTrue(all(isinstance(n, str) for n in review.notices))
+        self.assertEqual(Notice.details_of(review.to_check[1]), ("0432-upload",))
+        self.assertEqual(Notice.details_of(review.to_check[0]), ())
 
     def test_a_contents_page_kept_as_shot_is_not_called_generated(self) -> None:
         draft = BookDraft(

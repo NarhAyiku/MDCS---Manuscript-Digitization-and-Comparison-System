@@ -30,6 +30,9 @@ from mdcs.background_reading import (
     stop_background_read,
 )
 from mdcs.complete_book import (
+    NOTICE_HANDLED,
+    NOTICE_RECORD,
+    Notice,
     new_book_description,
     new_book_name,
     BOOK_BATCH_KIND,
@@ -947,8 +950,17 @@ def render(store: ProjectStore) -> None:
     )
     metric_columns[3].metric("Pages needing attention", draft.attention_count)
 
+    # Weighted as the cloud page weights them: a thing to look at is a
+    # warning, a thing already dealt with is information, a count is a
+    # caption. One list at one weight made them all read as alarms.
     for message in draft.notices:
-        st.warning(message)
+        tier = Notice.tier_of(message)
+        if tier == NOTICE_HANDLED:
+            st.info(message)
+        elif tier == NOTICE_RECORD:
+            st.caption(message)
+        else:
+            st.warning(message)
 
     if st.button(
         "Arrange the pages by their content again",

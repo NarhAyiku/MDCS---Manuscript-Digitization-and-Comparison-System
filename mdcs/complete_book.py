@@ -477,6 +477,71 @@ class TocEntry:
         return self.heading or self.title
 
 
+#: How a notice is weighted on the page that shows it — see ``Notice``.
+NOTICE_CHECK = "check"
+NOTICE_HANDLED = "handled"
+NOTICE_RECORD = "record"
+
+
+class Notice(str):
+    """A sentence the assembler wants read, and how much it should worry anyone.
+
+    A ``str``, so every place that already prints ``draft.notices`` — the
+    studio page, the cloud page, the tests that match wording — goes on
+    working unchanged. What it adds is the one thing those places could not
+    tell from the sentence: whether the person has to *do* anything about
+    it. On the owner's 1,104-sheet sourcebook the cloud page showed eleven
+    sentences at one weight, and "nothing is missing" sat beside "a
+    photograph may be missing" as if they were the same kind of news.
+
+    ``check``: the assembler saw something it could not settle — look.
+    ``handled``: it saw something and dealt with it — know, and undo it if
+    it was wrong. ``record``: a count worth having, with no action behind
+    it. A plain string is a ``check``: whatever nobody classified gets eyes
+    on it rather than being tucked away.
+
+    ``details`` carries every named item when the sentence names only the
+    first few, so the page can show the rest without a longer sentence —
+    eleven pairs of repeated photographs are a list, not a clause.
+    """
+
+    tier: str
+    details: tuple[str, ...]
+
+    def __new__(
+        cls,
+        text: str,
+        *,
+        tier: str = NOTICE_CHECK,
+        details: Sequence[str] = (),
+    ) -> "Notice":
+        notice = super().__new__(cls, text)
+        notice.tier = tier
+        notice.details = tuple(details)
+        return notice
+
+    @staticmethod
+    def tier_of(notice: str) -> str:
+        return getattr(notice, "tier", NOTICE_CHECK)
+
+    @staticmethod
+    def details_of(notice: str) -> tuple[str, ...]:
+        return tuple(getattr(notice, "details", ()))
+
+
+#: How many named things a sentence carries before it says "and N more".
+#: The rest travel on the notice as ``details`` for the page to show.
+INLINE_NAMED = 3
+
+
+def _name_some(items: Sequence[str], *, sep: str = ", ") -> str:
+    shown = list(items[:INLINE_NAMED])
+    more = len(items) - INLINE_NAMED
+    if more > 0:
+        shown.append(f"and {more} more")
+    return sep.join(shown)
+
+
 @dataclass
 class BookDraft:
     """The assembled soft copy, ready to preview and export."""
@@ -1228,8 +1293,6 @@ _REPEAT_WORD = re.compile(r"[^\W\d_]{3,}")
 #: much of them (Jaccard: shared words over all words).
 _REPEAT_MIN_WORDS = 15
 _REPEAT_MIN_SIMILARITY = 0.8
-#: How many repeats a notice names one by one.
-_REPEATS_NAMED = 12
 
 
 def _sheet_words(entry: BookPageEntry) -> set[str]:
@@ -1323,18 +1386,18 @@ def _leave_out_repeated_photographs(
         kept, kept_words = entry, words
     if not repeats:
         return
-    named = ", ".join(
-        f"{drop.name} repeats {keep.name}"
-        for drop, keep in repeats[:_REPEATS_NAMED]
-    )
-    if len(repeats) > _REPEATS_NAMED:
-        named += f", and {len(repeats) - _REPEATS_NAMED} more"
+    pairs = [f"{drop.name} repeats {keep.name}" for drop, keep in repeats]
     count = len(repeats)
     noun = "sheet was" if count == 1 else "sheets were"
     notices.append(
-        f"{count} {noun} photographed twice: {named} — the clearer reading "
-        "of each is kept and the repeat left out; restore a sheet in the "
-        "studio (set its kind to “Ordinary page”) if it was not a repeat."
+        Notice(
+            f"{count} {noun} photographed twice: {_name_some(pairs)} — the "
+            "clearer reading of each is kept and the repeat left out; "
+            "restore a sheet in the studio (set its kind to “Ordinary "
+            "page”) if it was not a repeat.",
+            tier=NOTICE_HANDLED,
+            details=pairs,
+        )
     )
 
 
@@ -1478,10 +1541,14 @@ def _leave_out_distant_repeats(
     count = len(repeats)
     noun = "sheet repeats" if count == 1 else "sheets repeat"
     notices.append(
-        f"{count} {noun} a page photographed earlier in the book: "
-        f"{'; '.join(parts)}. The earlier photograph of each is kept and the "
-        "repeat left out; restore a sheet in the studio (set its kind to "
-        "“Ordinary page”) if it was not a repeat."
+        Notice(
+            f"{count} {noun} a page photographed earlier in the book: "
+            f"{_name_some(parts, sep='; ')}. The earlier photograph of each "
+            "is kept and the repeat left out; restore a sheet in the studio "
+            "(set its kind to “Ordinary page”) if it was not a repeat.",
+            tier=NOTICE_HANDLED,
+            details=parts,
+        )
     )
 
 
@@ -1624,9 +1691,13 @@ def _recover_case_titles(
         count = len(recovered)
         noun = "title" if count == 1 else "titles"
         notices.append(
-            f"{count} case {noun} had been read as the page's running head "
-            f"({_describe_pages(recovered)}). Each is set as the title at "
-            "the top of its page and listed in the contents."
+            Notice(
+                f"{count} case {noun} had been read as the page's running "
+                f"head ({_describe_pages(recovered)}). Each is set as the "
+                "title at the top of its page and listed in the contents.",
+                tier=NOTICE_HANDLED,
+                details=_page_descriptions(recovered),
+            )
         )
 
 
@@ -1883,16 +1954,23 @@ def _place_added_sheets(
         numbers = ", ".join(shown for _entry, shown in placed[:12])
         more = f" and {len(placed) - 12} more" if len(placed) > 12 else ""
         notices.append(
-            f"{len(placed)} page(s) added after the book was first read "
-            "were put in their places by their printed page numbers "
-            f"(pages {numbers}{more})."
+            Notice(
+                f"{len(placed)} page(s) added after the book was first read "
+                "were put in their places by their printed page numbers "
+                f"(pages {numbers}{more}).",
+                tier=NOTICE_HANDLED,
+                details=[shown for _entry, shown in placed],
+            )
         )
     unnumbered = [entry for entry in left if entry.printed_number is None]
     if unnumbered:
         notices.append(
-            f"{len(unnumbered)} added page(s) carry no readable page number "
-            f"and were left at the end of the book ({_describe_pages(unnumbered)}). "
-            "Each carries a note."
+            Notice(
+                f"{len(unnumbered)} added page(s) carry no readable page "
+                "number and were left at the end of the book "
+                f"({_describe_pages(unnumbered)}). Each carries a note.",
+                details=_page_descriptions(unnumbered),
+            )
         )
 
 
@@ -1972,10 +2050,12 @@ def _correct_misread_folios(
         corrected.append(f"{entry.name} ({shown} → {expected})")
     if corrected:
         notices.append(
-            f"{len(corrected)} page number(s) were misread by one digit and "
-            "have been set to the number the pages on either side give: "
-            + ", ".join(corrected)
-            + "."
+            Notice(
+                f"{len(corrected)} page number(s) were misread by one digit "
+                "and have been set to the number the pages on either side "
+                f"give: {_name_some(corrected)}.",
+                details=corrected,
+            )
         )
 
 
@@ -2094,11 +2174,14 @@ def _apply_continuity(
         count = len(unpunctuated_breaks)
         sheet_word = "sheet" if count == 1 else "sheets"
         notices.append(
-            f"{count} {sheet_word} end mid-sentence where the next sheet "
-            "does not carry the sentence on. Their printed page numbers "
-            "still follow each other, so nothing is missing — this is "
-            "usually a line that ends without a full stop. Each of those "
-            "pages carries a note."
+            Notice(
+                f"{count} {sheet_word} end mid-sentence where the next sheet "
+                "does not carry the sentence on. Their printed page numbers "
+                "still follow each other, so nothing is missing — this is "
+                "usually a line that ends without a full stop. Each of those "
+                "pages carries a note.",
+                tier=NOTICE_RECORD,
+            )
         )
     if suspected_gaps:
         shown = ", ".join(suspected_gaps[:4])
@@ -2108,9 +2191,12 @@ def _apply_continuity(
             else ""
         )
         notices.append(
-            f"{len(suspected_gaps)} page break(s) interrupt a sentence "
-            "where neither sheet carries a readable page number, so a "
-            f"photograph may be missing between them ({shown}{more})."
+            Notice(
+                f"{len(suspected_gaps)} page break(s) interrupt a sentence "
+                "where neither sheet carries a readable page number, so a "
+                f"photograph may be missing between them ({shown}{more}).",
+                details=suspected_gaps,
+            )
         )
 
 
@@ -2778,20 +2864,19 @@ def _chronological_index_place(
     return first_alphabetical.page_id if first_alphabetical else None
 
 
-#: How many pages a notice names one by one before it says "and N more",
-#: and how much of a page's first line it quotes.
-_NAMED_PAGES_LIMIT = 6
+#: How much of a page's first line a notice quotes.
 _FIRST_LINE_LIMIT = 60
 
 
-def _describe_pages(entries: Sequence[BookPageEntry]) -> str:
+def _page_descriptions(entries: Sequence[BookPageEntry]) -> list[str]:
     """Name pages the way a reviewer finds them: photograph, folio, first line.
 
     "IMG_0007.jpg, page vii: “ALPHABETICAL INDEX OF CASES REPORTED”" is
     enough to tell a contents page from an index without opening either.
+    Every page, so a notice can carry the whole list as its ``details``.
     """
     parts: list[str] = []
-    for entry in entries[:_NAMED_PAGES_LIMIT]:
+    for entry in entries:
         lines = _page_lines(entry.items)
         first = " ".join(lines[0].split()) if lines else ""
         if len(first) > _FIRST_LINE_LIMIT:
@@ -2802,10 +2887,12 @@ def _describe_pages(entries: Sequence[BookPageEntry]) -> str:
             else entry.name
         )
         parts.append(f"{where}: “{first}”" if first else where)
-    more = len(entries) - _NAMED_PAGES_LIMIT
-    if more > 0:
-        parts.append(f"and {more} more")
-    return "; ".join(parts)
+    return parts
+
+
+def _describe_pages(entries: Sequence[BookPageEntry]) -> str:
+    """The first few of ``_page_descriptions``, as a clause."""
+    return _name_some(_page_descriptions(entries), sep="; ")
 
 
 def _set_printed_folio(entry: BookPageEntry, folio: Any | None) -> None:
@@ -3031,19 +3118,27 @@ def build_book_draft(
         draft.toc_title = CHRONOLOGICAL_INDEX_TITLE
         draft.toc_before_page_id = chronological_before
         draft.notices.append(
-            "No chronological index of cases was photographed, so one is made "
-            f"from the case titles, {len(toc)} entries in page order with "
-            "their printed page numbers, and placed before the Alphabetical "
-            "Index of Cases Reported."
+            Notice(
+                "No chronological index of cases was photographed, so one is "
+                f"made from the case titles, {len(toc)} entries in page order "
+                "with their printed page numbers, and placed before the "
+                "Alphabetical Index of Cases Reported.",
+                tier=NOTICE_HANDLED,
+            )
         )
     endnote_pages = [
         entry for entry in draft.included_entries if entry.is_endnotes_page
     ]
     if endnote_pages:
         draft.notices.append(
-            f"{len(endnote_pages)} page(s) of end notes were recognised "
-            f"({_describe_pages(endnote_pages)}). Their notes are set as the "
-            "page's text, in place, rather than at the foot of the page."
+            Notice(
+                f"{len(endnote_pages)} page(s) of end notes were recognised "
+                f"({_describe_pages(endnote_pages)}). Their notes are set as "
+                "the page's text, in place, rather than at the foot of the "
+                "page.",
+                tier=NOTICE_HANDLED,
+                details=_page_descriptions(endnote_pages),
+            )
         )
 
     cover_sides = [
@@ -3061,19 +3156,25 @@ def build_book_draft(
         # only the stand-in for a photograph that cannot be fetched.
         verb = "were" if len(cover_sides) > 1 else "was"
         draft.notices.append(
-            f"The {described} {verb} recognised. The finished files show the "
-            "cover photograph itself, in colour or in black and white as "
-            "you choose; if the photograph cannot be fetched, the cover's "
-            "readable wording is typeset in its place."
+            Notice(
+                f"The {described} {verb} recognised. The finished files show "
+                "the cover photograph itself, in colour or in black and "
+                "white as you choose; if the photograph cannot be fetched, "
+                "the cover's readable wording is typeset in its place.",
+                tier=NOTICE_HANDLED,
+            )
         )
     blank_count = sum(
         entry.is_blank for entry in draft.included_entries
     )
     if blank_count:
         draft.notices.append(
-            f"{blank_count} blank sheet(s) were recognised. They stay in "
-            "the soft copy as blank pages, in place and counted, just "
-            "like the original."
+            Notice(
+                f"{blank_count} blank sheet(s) were recognised. They stay in "
+                "the soft copy as blank pages, in place and counted, just "
+                "like the original.",
+                tier=NOTICE_HANDLED,
+            )
         )
     gap_pages = [
         entry for entry in draft.included_entries if entry.unreadable_spans
@@ -3099,19 +3200,27 @@ def build_book_draft(
         toc_page_count = len(toc_pages)
         if draft.regenerate_toc and draft.toc:
             draft.notices.append(
-                f"{toc_page_count} photographed contents page(s) were "
-                f"recognised: {named}. The soft copy rebuilds the table of "
-                "contents in their place so it matches the assembled pages. "
-                "If any of these is not a contents page, set its kind to "
-                "“Ordinary page” in the list below, or switch off “Rebuild "
-                "the table of contents” to keep every photographed page "
-                "word for word."
+                Notice(
+                    f"{toc_page_count} photographed contents page(s) were "
+                    f"recognised: {named}. The soft copy rebuilds the table "
+                    "of contents in their place so it matches the assembled "
+                    "pages. If any of these is not a contents page, set its "
+                    "kind to “Ordinary page” in the list below, or switch "
+                    "off “Rebuild the table of contents” to keep every "
+                    "photographed page word for word.",
+                    tier=NOTICE_HANDLED,
+                    details=_page_descriptions(toc_pages),
+                )
             )
         else:
             draft.notices.append(
-                f"{toc_page_count} photographed contents page(s) were "
-                f"recognised ({named}) and are reproduced word for word, "
-                "as provided."
+                Notice(
+                    f"{toc_page_count} photographed contents page(s) were "
+                    f"recognised ({named}) and are reproduced word for word, "
+                    "as provided.",
+                    tier=NOTICE_HANDLED,
+                    details=_page_descriptions(toc_pages),
+                )
             )
     if draft.unread_count:
         draft.notices.append(

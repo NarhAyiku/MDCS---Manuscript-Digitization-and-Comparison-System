@@ -144,3 +144,8 @@ DONE. Nothing here is approved for work until the owner says so.
 
 ### T-026 — Stay signed in between the two products (owner, 2026-10-08)
 - **Priority:** P0 · **Status:** DONE in code, live 14:19 GMT at `7352eff` (PR #23; BUILD_STATUS step 30; EL-149). Awaiting the owner's next sign-in as the live proof (last_seen_at advancing). Two tabs then share the one session; sign-out ends it everywhere.
+
+### T-027 — Make "Before you download" readable (owner, 2026-10-08)
+- **Priority:** P1 · **Status:** DONE in code on `feature/review-triage`, PR open, awaiting the owner's merge (BUILD_STATUS step 31; EL-150; ADR-015).
+- **Owner's words:** "this page is long and boring". Eleven bullets at one weight, two duplicated, six of them things MDCS had already handled.
+- **Done:** notices carry a tier and their full list; the page shows counts, then what needs eyes, then what was handled behind a fold, then what is only for the record; duplicates removed; the studio page weighted the same way. Suite 1,406 passed, 206 subtests.
