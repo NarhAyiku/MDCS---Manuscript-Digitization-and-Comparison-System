@@ -4833,3 +4833,36 @@ close-up-check failure.
 - **Prevention / next check:** `progress_view.FinishedCopy`,
   `finished_page_png`, `go_to_sheet`. Unmeasured: render time per page and
   the look of real typeset pages in a live browser (fakes only).
+
+## EL-161 — The manuscript product still refused a two-lens phone photograph (2026-10-09)
+
+- **Date:** 2026-10-09
+- **Status:** Resolved in code (branch `fix/dual-lens-photo`)
+- **Area:** `mdcs/core.py::_validate_image`, the manuscript product's page import
+- **Observation:** The owner photographed a paste-up manuscript page with an
+  iPhone and the manuscript product answered "IMG_3008.jpeg: Multi-page
+  image files are not supported in this MVP." The photograph is an MPO: a
+  JPEG whose second frame is the other lens, which is what every recent
+  iPhone writes for one shutter press. EL-082 had settled that a frame is a
+  page only in a scanner's formats and put the rule in
+  `mdcs.intake.page_frames`, and the intake layer did expand the file to one
+  page — but the store then handed that page to `_validate_image`, which
+  still asked Pillow's `n_frames` and refused anything but 1. The cloud
+  reader never passes through this check, so the same photograph read fine
+  there and the two products disagreed about what one picture is.
+- **Evidence:** The owner's photograph: `Image.open` reports `MPO`, size
+  4032×3024, `n_frames == 2`; `page_frames` returns 1; `add_uploads` refused
+  it before the change and stores it as an upright 3024×4032 JPEG after.
+  `tests/test_core.py::test_dual_lens_phone_photograph_is_one_page_stored_as_jpeg`
+  fails on main with the old message and passes with the fix.
+- **Learning:** A shared rule is only shared where it is called. EL-082 fixed
+  the two readers it named and left a third `n_frames` check that predates
+  the intake module. The grep that would have found it is one line:
+  `grep -rn n_frames mdcs/`. When a rule is moved into one place, search for
+  the old question everywhere, not just where the bug was reported.
+- **Prevention / next check:** `_validate_image` now asks `page_frames`,
+  opening the image a second time because a verified Pillow image cannot be
+  read on. `grep -rn n_frames mdcs/` should return only `mdcs/intake.py`;
+  any new hit is the same bug again. The "Multi-page image files" refusal
+  stays for a sheet-per-frame format that somehow reaches the validator
+  unexpanded, which `expand_upload` makes unreachable in practice.

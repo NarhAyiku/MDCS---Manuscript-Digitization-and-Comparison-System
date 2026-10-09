@@ -143,6 +143,32 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertEqual(duplicate["added"], [])
         self.assertEqual(duplicate["skipped"], ["IMG_2497 copy.HEIC"])
 
+    def test_dual_lens_phone_photograph_is_one_page_stored_as_jpeg(self) -> None:
+        """An iPhone's JPEG carries the other lens as a second frame (MPO).
+
+        It is one photograph of one page, and the manuscript product used
+        to refuse it as a multi-page file (EL-161).
+        """
+        first = Image.new("RGB", (60, 80), (200, 195, 188))
+        second = Image.new("RGB", (30, 40), (90, 90, 90))
+        buffer = io.BytesIO()
+        first.save(buffer, format="MPO", save_all=True, append_images=[second])
+        photo = buffer.getvalue()
+        with Image.open(io.BytesIO(photo)) as opened:
+            self.assertEqual(opened.format, "MPO")
+            self.assertEqual(opened.n_frames, 2)
+
+        result = self.store.add_uploads([("IMG_3008.jpeg", photo)])
+
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(len(result["added"]), 1)
+        page = result["added"][0]
+        self.assertTrue(page["image_file"].endswith(".jpg"))
+        with Image.open(self.store.raw_dir / page["image_file"]) as stored:
+            self.assertEqual(stored.format, "JPEG")
+            self.assertEqual(stored.size, (60, 80))
+            self.assertEqual((page["width"], page["height"]), (60, 80))
+
     def test_unread_upload_is_distinct_from_a_rough_local_reading(self) -> None:
         page = self.store.add_uploads(
             [("waiting.png", png_bytes((20, 30, 40)))]
