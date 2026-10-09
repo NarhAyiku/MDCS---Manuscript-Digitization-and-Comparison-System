@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-10-09 (Africa/Accra)** — EL-154 added (the fidelity columns were never created on the live database, and the whole finished-book page crashed with the section that read them); **2026-10-08 (Africa/Accra)** — EL-153 added (the review page said everything at one weight, twice, and `str()` erased the notice tiers); EL-152 added (a column declared only in an alter block is one the schema guard cannot see); **2026-10-08 (Africa/Accra)** — EL-151 added (all three pages ever lost died in the schema; the reading order is now repaired, not demanded); **2026-10-08 (Africa/Accra)** — EL-150 added (a bounding box 3.8% past the page edge threw away a read page, and a book with a gap is a draft); **2026-10-08 (Africa/Accra)** — EL-149 added (the sign-in cookie never reached a browser: st.iframe refuses height=0 and the error was swallowed); **2026-10-08 (Africa/Accra)** — EL-148 added (.dockerignore still excluded site/ from the image); **2026-10-08 (Africa/Accra)** — EL-146 and EL-147 added (render.yaml is live configuration; a binary copied from another image carried a capability Render refuses); **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
+Last reviewed: **2026-10-09 (Africa/Accra)** — EL-155 added (the person saw the framework's traceback and its 502 dialog; now one calm message with a reference, and a reconnecting notice); EL-154 added (the fidelity columns were never created on the live database, and the whole finished-book page crashed with the section that read them); **2026-10-08 (Africa/Accra)** — EL-153 added (the review page said everything at one weight, twice, and `str()` erased the notice tiers); EL-152 added (a column declared only in an alter block is one the schema guard cannot see); **2026-10-08 (Africa/Accra)** — EL-151 added (all three pages ever lost died in the schema; the reading order is now repaired, not demanded); **2026-10-08 (Africa/Accra)** — EL-150 added (a bounding box 3.8% past the page edge threw away a read page, and a book with a gap is a draft); **2026-10-08 (Africa/Accra)** — EL-149 added (the sign-in cookie never reached a browser: st.iframe refuses height=0 and the error was swallowed); **2026-10-08 (Africa/Accra)** — EL-148 added (.dockerignore still excluded site/ from the image); **2026-10-08 (Africa/Accra)** — EL-146 and EL-147 added (render.yaml is live configuration; a binary copied from another image carried a capability Render refuses); **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -4622,3 +4622,56 @@ close-up-check failure.
   the caption are all there. Both fail on the unfixed page. Next time a
   column is added: the DDL, the ensure-function, *and* the call in the
   guard, and the test that counts it.
+
+## EL-155 — The person was shown the framework's error, twice over, when the fault was ours (2026-10-09)
+
+- **Date:** 2026-10-09
+- **Status:** Fixed on `fix/calm-errors`, not merged
+- **Area:** Entry point (`app.py`, `mdcs/trouble.py`), connection notice
+  (`mdcs/connection_notice.py`), production start (`deploy/start.sh`)
+- **Observation:** Two screenshots in one morning. First, under the review
+  of the sourcebook: a red box headed `psycopg.errors.UndefinedColumn`, a
+  Python traceback through six files, and a sentence about "Streamlit
+  Cloud" and "Manage app" (EL-154 was the fault behind it). Then, while
+  that fix was deploying: a dark dialog, "Connection error — Connection
+  failed with status 502, and response """, over the page. The owner:
+  users do not need to see any of this.
+- **Evidence:** `client.showErrorDetails` was `"stacktrace"` everywhere,
+  so any uncaught exception drew type, traceback and Streamlit's own
+  hard-coded sentence (its `"none"` level still prints that sentence,
+  per streamlit/streamlit#14925). The 502 dialog is Streamlit's client
+  retrying across a Render deploy: the old instance is sent SIGTERM sixty
+  seconds after the hand-over, every open websocket drops, and one retry
+  can land on the proxy's 502 before the new instance answers; Streamlit
+  takes the dialog down itself once through. `connection_notice.py`
+  rewrote the *outage* dialog (three "Streamlit server is not responding"
+  phrasings) and did not know this one.
+- **Learning:** What the professionals do, and why. The GOV.UK Design
+  System's "there is a problem with the service" pattern (user-tested):
+  one calm page for every unexpected problem — sorry, what has happened to
+  your work, what to do — and explicitly *no* status codes, no "technical
+  difficulties", no red text; log everything. Nielsen Norman: plain
+  language, no codes, don't blame, and match the display to the severity —
+  a passing problem gets a quiet banner, only a dead end gets a dialog.
+  Octopus's content guide: a code only when the person can *use* it, last
+  and in brackets. And the thing every well-run product does: the person
+  sees a reference, the engineer finds the traceback under it. MDCS had
+  been doing the opposite at both ends — the detail on the screen, nothing
+  findable in the log.
+- **Prevention / next check:** `mdcs/trouble.py`: `draw_or_report` wraps
+  both shells' draw in `app.py`; an `Exception` is written to the log with
+  its full traceback under a four-character reference (no 0/O/1/I) and the
+  person sees "Sorry, MDCS could not show this page. Nothing you uploaded
+  or read is lost … quote the reference (K7Q2)" with a Try again button;
+  `StopException`/`RerunException` are `BaseException`s and pass through.
+  `deploy/start.sh` adds `--client.showErrorDetails=none` as the safety net
+  (local runs keep tracebacks). The connection notice now tells the two
+  boxes apart: the retry becomes "Reconnecting… MDCS is updating, or your
+  connection paused. Nothing is lost. This clears by itself" and offers a
+  reload only if still standing after 60 s; the outage keeps its reload at
+  once. Tests: `test_trouble.py` (reference, log, pass-through, wording),
+  an AppTest with a page that raises (no leak on screen, reference in the
+  log, Try again offered), the notice's matcher run under node on both
+  Streamlit sentences and a delete dialog. The rule is in
+  ENGINEERING_RULES: nobody using MDCS sees a traceback, a type, a status
+  code or a framework name.

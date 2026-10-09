@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from mdcs import connection_notice
@@ -56,7 +60,8 @@ class ConnectionNoticeTests(unittest.TestCase):
 
         script = _script()
         self.assertIn('data-testid="stDialog"', script)
-        self.assertIn("if (!matches(dialog.textContent", script)
+        self.assertIn('var kind = kindOf(dialog.textContent || "");', script)
+        self.assertIn("if (!kind) { return; }", script)
 
     def test_the_notice_is_installed_only_once_per_page(self) -> None:
         """A rerun builds this component again; a second observer on the
@@ -73,6 +78,82 @@ class ConnectionNoticeTests(unittest.TestCase):
         html.assert_called_once()
         self.assertIn("stDialog", html.call_args[0][0])
         self.assertEqual(html.call_args[1], {"height": 0})
+
+    def test_a_failed_retry_during_a_deploy_is_told_apart_from_an_outage(
+        self,
+    ) -> None:
+        """The owner saw "Connection error — Connection failed with status
+        502" while MDCS was redeploying (2026-10-09). It is Streamlit
+        retrying, not the server gone, and it clears by itself (EL-155)."""
+
+        self.assertIn(
+            "Connection failed with status", connection_notice._RECONNECT_PHRASES
+        )
+        for wording in (
+            connection_notice._RECONNECT_TITLE,
+            connection_notice._RECONNECT_BODY,
+        ):
+            self.assertNotIn("Streamlit", wording)
+            self.assertNotIn("502", wording)
+            self.assertNotIn("status", wording)
+        self.assertIn("Nothing is lost", connection_notice._RECONNECT_BODY)
+        script = _script()
+        self.assertIn(json.dumps(connection_notice._RECONNECT_TITLE), script)
+        self.assertIn(json.dumps(connection_notice._RECONNECT_BODY), script)
+        self.assertNotIn("__RECONNECT", script)
+        self.assertNotIn("__RELOAD_AFTER__", script)
+
+    def test_a_reconnect_offers_reload_only_after_a_real_wait(self) -> None:
+        """Streamlit takes the box down itself once the link is back, and
+        a deploy hands over in seconds; a button that flashes up and
+        vanishes is noise. An outage still gets the button at once."""
+
+        self.assertGreaterEqual(connection_notice._RELOAD_AFTER_SECONDS, 30)
+        self.assertLessEqual(connection_notice._RELOAD_AFTER_SECONDS, 180)
+        script = _script()
+        self.assertIn('if (kind === "reconnect") {', script)
+        self.assertIn("setTimeout(function () {", script)
+        self.assertIn("if (doc.contains(dialog)) { addReload(dialog); }", script)
+
+    def test_the_outage_wording_still_wins_where_both_boxes_share_a_title(
+        self,
+    ) -> None:
+        """Both of Streamlit's boxes are titled "Connection error"; only the
+        sentence is matched, and the outage sentence is asked first."""
+
+        self.assertNotIn("Connection error", connection_notice._RECONNECT_PHRASES)
+        script = _script()
+        self.assertLess(
+            script.index('if (anyOf(text, PHRASES)) { return "outage"; }'),
+            script.index('if (anyOf(text, RECONNECT_PHRASES)) { return "reconnect"; }'),
+        )
+
+    @unittest.skipIf(shutil.which("node") is None, "node is not installed")
+    def test_the_matcher_sorts_the_three_cases_as_the_browser_will(self) -> None:
+        """The actual shipped function, run: outage, reconnect, neither."""
+
+        script = _script()
+        start = script.index("var PHRASES = ")
+        end = script.index("function rewrite(dialog) {")
+        source = script[start:end]
+        probe = (
+            source
+            + """
+const cases = [
+  "Connection error Streamlit server is not responding. Are you connected to the internet?",
+  'Connection error Connection failed with status 502, and response "".',
+  "Delete this book? Its uploaded files leave storage with it.",
+];
+console.log(JSON.stringify(cases.map(kindOf)));
+"""
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "probe.js"
+            path.write_text(probe, encoding="utf-8")
+            result = subprocess.run(
+                ["node", str(path)], capture_output=True, text=True, timeout=60, check=True
+            )
+        self.assertEqual(json.loads(result.stdout), ["outage", "reconnect", None])
 
     def test_drawing_the_notice_never_stops_the_app(self) -> None:
         """It is cosmetic. A failure here must not cost anyone the page."""

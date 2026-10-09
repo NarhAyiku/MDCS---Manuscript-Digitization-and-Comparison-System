@@ -25,7 +25,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from mdcs import shell_ebook, shell_manuscript
+from mdcs import shell_ebook, shell_manuscript, trouble
 from mdcs.appearance import start_session as start_appearance
 from mdcs.auth import auth_configured, handle_auth_return, require_sign_in
 from mdcs.config import load_project_environment
@@ -130,7 +130,11 @@ except ProjectDataError as exc:
 
 # Exactly one product is drawn. Neither shell can reach the other: this is
 # the only branch in the app that names both.
+#
+# Drawn through ``trouble.draw_or_report``: an error anywhere below this
+# line is written to the log under a reference and the person sees one calm
+# sentence with that reference, not a traceback (EL-155).
 if product == PRODUCT_EBOOK:
-    shell_ebook.render(store)
+    trouble.draw_or_report(shell_ebook.render, store)
 else:
-    shell_manuscript.render(store)
+    trouble.draw_or_report(shell_manuscript.render, store)
