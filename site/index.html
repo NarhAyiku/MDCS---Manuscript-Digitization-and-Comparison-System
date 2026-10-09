@@ -52,6 +52,27 @@
       } catch (error) {}
     </script>
     <link rel="stylesheet" href="/assets/site.css?v=817203f6c8" />
+    <style>
+      /* The splash shown the instant a door into the application is
+         clicked: the same seal, name and colours the application's own
+         shell paints next, so the hand-over between the two documents is
+         invisible (mdcs/splash.py). */
+#mdcs-splash{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;margin:0;padding:1rem;box-sizing:border-box;background:#F6F6F2;color:#20221E;--mdcs-splash-muted:#5F6359;font-family:'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, 'Times New Roman', serif;text-align:center;opacity:1;transition:opacity .28s ease}
+#mdcs-splash[hidden]{display:none}
+#mdcs-splash.is-leaving{opacity:0;pointer-events:none}
+html[data-theme="dark"] #mdcs-splash{background:#171915;color:#F2F3ED;--mdcs-splash-muted:#B9BCAF;}
+@media (prefers-color-scheme: dark){html:not([data-theme="light"]) #mdcs-splash{background:#171915;color:#F2F3ED;--mdcs-splash-muted:#B9BCAF;}}
+.mdcs-splash__card{display:flex;flex-direction:column;align-items:center;transform:translateY(-4vh)}
+.mdcs-splash__mark{width:4.5rem;height:4.5rem;border-radius:1.05rem;box-shadow:0 6px 24px rgba(0,0,0,.18);animation:mdcs-splash-breathe 2.2s ease-in-out infinite}
+.mdcs-splash__name{margin-top:1.1rem;font-size:1.9rem;line-height:1;font-weight:600;letter-spacing:.14em}
+.mdcs-splash__full{margin-top:.45rem;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:.66rem;font-weight:700;letter-spacing:.11em;text-transform:uppercase;color:var(--mdcs-splash-muted)}
+.mdcs-splash__note{margin:1.6rem 0 0;font-size:1rem;color:var(--mdcs-splash-muted)}
+.mdcs-splash__rail{width:9rem;height:2px;margin-top:.9rem;border-radius:2px;overflow:hidden;background:rgba(127,127,127,.22)}
+.mdcs-splash__rail span{display:block;width:40%;height:100%;border-radius:2px;background:currentColor;opacity:.55;animation:mdcs-splash-slide 1.4s ease-in-out infinite}
+@keyframes mdcs-splash-breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.04)}}
+@keyframes mdcs-splash-slide{0%{transform:translateX(-100%)}100%{transform:translateX(250%)}}
+@media (prefers-reduced-motion: reduce){.mdcs-splash__mark,.mdcs-splash__rail span{animation:none}.mdcs-splash__rail{display:none}#mdcs-splash{transition:none}}
+    </style>
     <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -83,9 +104,41 @@
   ]
 }
     </script>
+    <!-- MDCS app prefetch -->
   </head>
   <body>
     <a class="skip" href="#main">Skip to content</a>
+<div id="mdcs-splash" role="status" aria-live="polite" hidden>
+  <div class="mdcs-splash__card">
+    <svg class="mdcs-splash__mark" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
+  <defs>
+    <linearGradient id="mdcs-splash-tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3E402F"/>
+      <stop offset="1" stop-color="#2C2E22"/>
+    </linearGradient>
+  </defs>
+  <rect width="96" height="96" rx="22" fill="url(#mdcs-splash-tile)"/>
+  <g fill="#F7F7F2" opacity=".42">
+    <path d="M18 15.4 21.2 20 14.8 20z"/>
+    <path d="M78 15.4 81.2 20 74.8 20z"/>
+    <path d="M18 80.6 14.8 76 21.2 76z"/>
+    <path d="M78 80.6 74.8 76 81.2 76z"/>
+  </g>
+  <circle cx="48" cy="48" r="28" fill="none" stroke="#F7F7F2" stroke-width="4.4"/>
+  <path d="M55 32.5
+           A3.5 3.5 0 0 0 48 32.5
+           A8 8 0 0 0 48 48.5
+           A8 8 0 0 1 48 64.5
+           A3.5 3.5 0 0 1 41 64.5"
+        fill="none" stroke="#F7F7F2" stroke-width="4.4"
+        stroke-linecap="round" transform="rotate(90 48 48.5)"/>
+</svg>
+    <div class="mdcs-splash__name">MDCS</div>
+    <div class="mdcs-splash__full">Manuscript Digitization &amp; Comparison System</div>
+    <p class="mdcs-splash__note" id="mdcs-splash-note">Opening MDCS…</p>
+    <div class="mdcs-splash__rail" aria-hidden="true"><span></span></div>
+  </div>
+</div>
 
     <header class="masthead">
       <a class="brand" href="/">
@@ -411,6 +464,23 @@
         }
         window.addEventListener("scroll", scrolled, { passive: true });
         scrolled();
+        /* The splash: shown on a plain click on a door into the
+           application, hidden again if the browser comes back here from
+           its cache (mdcs/splash.py). */
+        (function(){
+  var splash=document.getElementById("mdcs-splash");
+  if(!splash)return;
+  function mdcsSplashWording(search){try{var app=new URLSearchParams(search).get('app');if(app==='manuscript')return 'Opening the Manuscript Workspace…';if(app==='ebook')return 'Opening the E-Book Studio…';}catch(e){}return 'Opening MDCS…';}
+  document.addEventListener("click",function(event){
+    if(event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+    var link=event.target&&event.target.closest?event.target.closest('a[href^="/?app="]'):null;
+    if(!link||(link.target&&link.target!=="_self"))return;
+    var note=document.getElementById("mdcs-splash-note");
+    if(note)note.textContent=mdcsSplashWording(link.search);
+    splash.hidden=false;
+  });
+  window.addEventListener("pageshow",function(event){if(event.persisted)splash.hidden=true;});
+})();
       })();
     </script>
   </body>

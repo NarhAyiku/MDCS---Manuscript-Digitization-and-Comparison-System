@@ -262,3 +262,31 @@ approval. Open questions are at the end.
   objects (`str()` would erase the tier — EL-153). The sentence inline cap
   is `complete_book.INLINE_NAMED` (3); longer lists are shown by the page
   from `details`.
+
+## ADR-019 — The load wears MDCS's face: a splash painted from the HTML, and the bundle fetched before the click (owner, 2026-10-09)
+- **Decision:** the application's shell carries an MDCS splash — seal,
+  name, product wording, in the appearance the visitor chose — written into
+  Streamlit's `index.html` at image build (`scripts/brand_app_shell.py`,
+  from `mdcs/splash.py`), painted before any JavaScript arrives and removed
+  by a few inline lines once the workspace has drawn an element with height
+  or a dialog has opened. The public pages carry the same splash hidden and
+  show it on a plain click on a door. The home page prefetches every file
+  the installed shell will load, the links written at image build into a
+  slot the site build leaves. The framework's placeholder is hidden by CSS.
+  Speculation-Rules prerender is not used.
+- **Reason:** the owner saw a blank dark page after every door. The wait
+  is almost entirely the browser's (bundle, socket, the framework's own
+  500 ms delay before its bars), not the script's (10 ms), so nothing the
+  script does could fix it; the fix had to be in the document the browser
+  receives first, and the only document MDCS controls there is the shell
+  it already rewrites. Prerender would open a WebSocket session for every
+  hover; prefetch warms the cache and runs nothing.
+- **Consequences:** the shell grows from 7 KB to 15 KB (4.7 KB compressed);
+  the home page grows by 70 links at image build (31 KB served, 25 KB
+  committed). A Streamlit release that renames `stMain`, `stSidebar`,
+  `stElementContainer` or `stDialog` leaves the splash up until the 15 s
+  floor; the test against the installed shell catches a moved anchor, and
+  the dismissal selectors are in one place. The inline script count on the
+  pages stays two: the door click lives inside the existing end-of-body
+  script. Running the brand script locally versions the favicon's address;
+  the proxy test now reads the path alone.
