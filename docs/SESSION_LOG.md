@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-094 — 2026-10-09 07:59 GMT — Claude — checkpoint
+
+- **Repository:** `docs/book-reader-log-2026-10-09` at `8d33d3b` ("Merge pull request #48 from NarhAyiku/docs/hotfix-46-live"), working tree clean
+- **Done:** Owner's book-reader plan (2026-10-09 'go'), built sequentially in a separate worktree (the shared checkout belonged to other sessions): #37 open a finished book at its first page and walk all of it (EL-157, merged by mdcs-74); #42 build the Word/PDF files on the workers when reading ends and store them with the book (EL-158, merged; Modal deployed by mdcs-74 on the owner's word 07:42); #47 the finished page beside its photograph with the fidelity dropdown retired (EL-160, PR open). Proving #42 on the live worker (82-page book 1f556cd2: built in 26 s, files whole in the bucket) exposed that objects.get_bytes caps at 64 KiB by design and three large-object callers used it (prepared files, the scorer's photographs since 2026-10-08, upload manifests): hotfix #46 (EL-159, objects.get_whole + streamed photographs + truncating fake), merged by mdcs-74 at 2416f9e.
+- **Verified:** feature/book-reader tip: 1,500 passed; feature/prepared-on-completion tip: 1,575 passed; fix/whole-objects tip: 1,578 passed (3 regression tests fail on old code); feature/finished-page-view tip 3894ec4: 1,588 passed, 229 subtests, 0 failed; pyflakes 9 (baseline). Live worker: prepare_book stored book.pdf 758,478 B, book.docx 690,016 B, pages.json 3,790 B for 1f556cd2 with pdf_error/docx_error empty (fonts found at /root/assets/fonts); before #46 the page read them back as 65,536 B and fidelity_error was 'image file is truncated'.
+- **Open / next:** Second Modal deploy (for #46's worker-side scoring) awaits the owner's word via mdcs-74; then re-prove 1f556cd2 (files read back at listed sizes, 82 pages scored). #47 awaits merge. Not seen live yet: the viewer and finished page on the real sourcebook at mdcs.onrender.com; arrow keys in a real browser. Follow-up: the live 'Check every page' never scored a real photograph before #46 — scores on any book measured before today are absent, not wrong.
+- **Records updated:** ERROR_LEARNING EL-157/158/159/160 shipped in their PRs; this entry.
+
 ## S-093 — 2026-10-09 07:58 GMT — Claude — session-end
 
 - **Repository:** `docs/hotfix-46-live` at `2416f9e` ("Merge pull request #46 from NarhAyiku/fix/whole-objects"), working tree clean
