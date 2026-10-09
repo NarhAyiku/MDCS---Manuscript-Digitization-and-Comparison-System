@@ -203,6 +203,31 @@ approval. Open questions are at the end.
   pages follow the machine live through CSS; the application follows it on
   its next run.
 
+## ADR-016 — The finished page is proved against its photograph, in numbers a person can read (owner, 2026-10-08)
+- **Decision:** before a book is downloaded, every finished page can be
+  measured against the photograph it came from and shown beside it. The
+  measure is the same on both sides — lines of type, where the text
+  block starts and ends, its margins, ink density, line pitch — plus what
+  the stored reading knew (footnotes, emphasis, running head, folio). The
+  result is a score out of 100 and notes in plain English; below 70 the
+  page is flagged. The result lives on the page row (`fidelity`).
+- **Reason:** the owner asked why anyone would pay for an AI whose book
+  does not look like the picture they uploaded. Nothing in MDCS could
+  say whether it did: the proof was left to whoever opened the PDF.
+  A number beside each page turns 'does it look right?' into a list of
+  pages to fix, and the same number says whether a fix helped.
+- **Alternatives considered:** a model judging the two images (costly per
+  page, not repeatable, no number to compare across releases); text
+  diffing only (says nothing about the page's shape, which is what the
+  owner saw); trusting the reading's own confidence (it has no view of
+  the finished page at all).
+- **Consequence:** `mdcs/fidelity.py` is the one measure; it is run from
+  the cloud page after the files are prepared, and the PDF builder now
+  reports which PDF page holds each source page. Photographs are read
+  from R2 at check time; measuring them at read time on Modal is the
+  next saving. The score is a witness, not a judge: a page can score
+  100 with a wrong word, and the reading's unclear marks still matter.
+
 ---
 
 ## Open — need owner decision
@@ -215,7 +240,7 @@ approval. Open questions are at the end.
 - ~~D-OPEN-4 CI~~ — **decided 2026-10-01:** yes. A GitHub Actions workflow
   running pytest and pyflakes on pull requests. Proposal pending (TASKS T-015).
 
-## ADR-015 — A notice carries its own weight; the page only arranges (owner, 2026-10-08)
+## ADR-017 — A notice carries its own weight; the page only arranges (owner, 2026-10-08)
 - **Decision:** every sentence the assembler writes into `draft.notices`
   is a `complete_book.Notice` — a `str` that also carries `tier` (`check`,
   `handled`, `record`) and `details` (the full list of named things when
@@ -231,9 +256,9 @@ approval. Open questions are at the end.
   weight cannot be decided by the renderer from the wording, so it travels
   with the sentence. A `str` subclass was chosen over a new dataclass so
   that nothing which prints, joins or matches the sentences had to change
-  (EL-150).
+  (EL-153).
 - **Consequences:** a new notice site should name its tier; one that does
   not lands on the "look" side, which is safe. `review_of` must keep the
-  objects (`str()` would erase the tier — EL-150). The sentence inline cap
+  objects (`str()` would erase the tier — EL-153). The sentence inline cap
   is `complete_book.INLINE_NAMED` (3); longer lists are shown by the page
   from `details`.

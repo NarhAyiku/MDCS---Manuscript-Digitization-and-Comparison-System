@@ -143,9 +143,21 @@ DONE. Nothing here is approved for work until the owner says so.
 - **Priority:** P1 · **Status:** DONE — live 13:52 GMT at `5cf1eca` (PR #21; BUILD_STATUS step 29; ADR-015). Under System the application follows the machine on its next run, the pages live.
 
 ### T-026 — Stay signed in between the two products (owner, 2026-10-08)
-- **Priority:** P0 · **Status:** DONE in code, live 14:19 GMT at `7352eff` (PR #23; BUILD_STATUS step 30; EL-149). Awaiting the owner's next sign-in as the live proof (last_seen_at advancing). Two tabs then share the one session; sign-out ends it everywhere.
+- **Priority:** P0 · **Status:** DONE — live 14:19 GMT at `7352eff` (PR #23; BUILD_STATUS step 30; EL-149); proven live 14:24 GMT (session 14:23:20 restored by a later page load). Two tabs then share the one session; sign-out ends it everywhere.
 
-### T-027 — Make "Before you download" readable (owner, 2026-10-08)
-- **Priority:** P1 · **Status:** DONE in code on `feature/review-triage`, PR open, awaiting the owner's merge (BUILD_STATUS step 31; EL-150; ADR-015).
+### T-027 — One reading route: the cloud, no 'where' question (owner, 2026-10-08)
+- **Priority:** P1 · **Status:** DONE — live 14:42 GMT at `bf409d1` (PR #25; BUILD_STATUS step 31).
+
+### T-028 — One rectangle past the page edge lost a page and kept the book a draft (owner, 2026-10-08)
+- **Priority:** P0 · **Status:** DONE in code on `fix/page-box-overflow` (PR #28), merged on the owner's word. Page 280 of Volume Two (Part II) (book `2782009f`) failed on `BoundingBox` validation, not on its photograph; one unread page makes the whole 1,104-page edition a draft. `BoundingBox` now trims to the page edge; the cloud sidebar's empty band and four bracketed-plural sentences fixed alongside. 1,427 tests pass, new regression tests fail without each fix. **Still to do after the merge and deploy:** re-read page 280 (~4¢) so the volume stops being a draft. **Not done:** ~12 more `page(s)` sentences in `mdcs/complete_book.py`'s assembler notices, which show in the same ledger — named in the PR, left for a change of their own.
+
+### T-029 — Repair the reading order instead of losing the page to it (assistant, 2026-10-08)
+- **Priority:** P1 · **Status:** DONE in code on `fix/reading-order-repair`. Found by counting failures after T-028: all three pages this system has ever lost died in the schema, not on their photographs — one bounding box (EL-150) and two reading orders (EL-151). The reading-order rule contradicted `extraction_to_document`, which already appends blocks the order forgot. **After the merge and deploy:** re-read page 280 of `2782009f` and pages 88 and 108 of the 731-page sourcebook; all three then stop being gaps and their books stop being drafts.
+
+### T-030 — Prove the book against its photographs: every page beside its picture, scored (owner, 2026-10-08)
+- **Priority:** P0 · **Status:** first deliverable Live 2026-10-08 15:23 GMT at `cfb2f12` (PR #31; BUILD_STATUS step 34). Owner: 'if a user sent in a picture like this and an AI can't do better and make the user's work easy then why does the user have to pay for an AI like this' (page 1,078, Boampong v. Aboagye). Done: `mdcs/fidelity.py` measures and compares; the cloud page shows every finished page beside its photograph with a score out of 100 and notes, flags pages below 70, and keeps the result on the page row. **Still to do in the approved plan:** (2) fix what the scores expose — running head drawn as a title, verso/recto mirroring, the footnote rule, heading classes (T-020); (3) a 20-page proof set the owner signs off; optionally measure photographs at read time on Modal so the check costs nothing at download.
+
+### T-031 — Make "Before you download" readable (owner, 2026-10-08)
+- **Priority:** P1 · **Status:** DONE in code on `feature/review-triage`, PR open, awaiting the owner's merge (BUILD_STATUS step 35; EL-153; ADR-017).
 - **Owner's words:** "this page is long and boring". Eleven bullets at one weight, two duplicated, six of them things MDCS had already handled.
 - **Done:** notices carry a tier and their full list; the page shows counts, then what needs eyes, then what was handled behind a fold, then what is only for the record; duplicates removed; the studio page weighted the same way. Suite 1,406 passed, 206 subtests.

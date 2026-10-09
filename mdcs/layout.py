@@ -85,7 +85,50 @@ class StrictModel(BaseModel):
         return _clean_unicode(value)
 
 
+#: Below this, a trimmed side is no side at all. Subtracting floats leaves
+#: dust — a box starting exactly at the page edge trims to 5.5e-17 rather
+#: than to nought — and dust is worse than zero here, because the facsimile
+#: planner skips a box with no area (``box_height <= 0``) and would
+#: otherwise try to set a paragraph in a rectangle a quintillionth of a
+#: page tall.
+_NO_SIDE_LEFT = 1e-9
+
+
+def _trimmed(start: float, length: float) -> float:
+    """``length``, cut back so the side ends at the page edge at the latest."""
+
+    overshoot = start + length - 1.0
+    if overshoot <= 0:
+        return length
+    remaining = length - overshoot
+    return remaining if remaining > _NO_SIDE_LEFT else 0.0
+
+
 class BoundingBox(StrictModel):
+    """Where on the photograph a block was seen, in fractions of the page.
+
+    Trimmed to the page rather than refused when it overruns it. The box is
+    a placement hint — where to draw the text on the facsimile page, and
+    where to crop for a close second look — and nothing in the reading
+    depends on it: the words are in the block, not in the rectangle.
+
+    Refusing cost a page of a real book. Page 280 of a 1,104-page volume
+    came back with a footnote box ending at y 0.97 + height 0.068 = 1.038,
+    four hundredths of a page past the bottom edge, and the whole
+    extraction was thrown away over it — every paragraph of a page that had
+    been read perfectly well — which left a gap in the book and, because a
+    book with a gap is a draft, held back the other 1,103 pages too
+    (EL-150). A reader describing the last line above the page edge will
+    overrun it as a matter of course, and the only sane reading of "this
+    text sits at the very bottom" is the bottom.
+
+    Trimming is also what the rest of the code already does with these
+    numbers: ``mdcs.vlm`` clamps the same box to the image when it crops,
+    and the facsimile planner drops a box with no area left and falls back
+    to the book's own measurements, so a box trimmed to nothing costs
+    placement and never text.
+    """
+
     x: Unit
     y: Unit
     width: Unit
@@ -93,8 +136,8 @@ class BoundingBox(StrictModel):
 
     @model_validator(mode="after")
     def stays_inside_page(self) -> "BoundingBox":
-        if self.x + self.width > 1.000001 or self.y + self.height > 1.000001:
-            raise ValueError("A bounding box extends beyond the page.")
+        self.width = _trimmed(self.x, self.width)
+        self.height = _trimmed(self.y, self.height)
         return self
 
 
@@ -213,6 +256,32 @@ class OverlayFragment(StrictModel):
         return self
 
 
+def _reading_order_note(dangling: int, repeated: int, missing: int) -> str:
+    """Say what had to be put right, in the page's own warnings.
+
+    A repair nobody is told about is indistinguishable from a reading that
+    was right the first time, and this one can move a block: a paragraph
+    the order forgot is set after the ones it remembered.
+    """
+    parts = []
+    if missing:
+        parts.append(
+            f"{missing} block{'' if missing == 1 else 's'} the reading order "
+            "left out, added at the end"
+        )
+    if repeated:
+        parts.append(
+            f"{repeated} block{'' if repeated == 1 else 's'} named twice, "
+            "kept once"
+        )
+    if dangling:
+        parts.append(
+            f"{dangling} reference{'' if dangling == 1 else 's'} to a block "
+            "that is not on the page, dropped"
+        )
+    return "The reading order was completed: " + "; ".join(parts) + "."
+
+
 class ManuscriptPageExtraction(StrictModel):
     """Exact structured response expected from the page-reading service."""
 
@@ -230,31 +299,64 @@ class ManuscriptPageExtraction(StrictModel):
 
     @model_validator(mode="after")
     def validate_reading_order(self) -> "ManuscriptPageExtraction":
+        """Make the reading order cover every block exactly once.
+
+        It used to demand that instead, and refuse the page otherwise —
+        which lost two real pages of the sourcebook (88 and 108) to
+        "Reading order must include every extracted text block exactly
+        once". Those pages were read; only the list saying what order to
+        put the blocks in was short of an entry.
+
+        Demanding it was already a contradiction. The next function to
+        touch this, ``extraction_to_document``, appends any block the
+        order forgot — in this same canonical order — so the pipeline was
+        written to tolerate the very thing the schema was throwing pages
+        away for. All three of the pages this system has ever lost died in
+        this class of check rather than on their photographs (EL-151).
+
+        The order is a presentation hint; the words are in the blocks. So
+        a reference to a block that does not exist is dropped (it would
+        otherwise be an IndexError downstream), a block named twice keeps
+        its first mention (it would otherwise be set twice), and a block
+        the order forgot is added at the end. What the page cannot do is
+        lose a block: after this, the order is exactly the set of blocks,
+        which is the invariant the rest of the code wanted all along —
+        now guaranteed rather than demanded.
+        """
         counts = {
             "page_header": len(self.page_header),
             "body_paragraphs": len(self.body_paragraphs),
             "special_passages": len(self.special_passages),
             "footnotes": len(self.footnotes),
         }
+        kept: list[BlockReference] = []
         seen: set[tuple[str, int]] = set()
+        dangling = 0
+        repeated = 0
         for reference in self.reading_order:
             identity = (reference.section, reference.index)
             if reference.index >= counts[reference.section]:
-                raise ValueError(
-                    f"Reading order points to a missing {reference.section} block."
-                )
+                dangling += 1
+                continue
             if identity in seen:
-                raise ValueError("Reading order contains the same block twice.")
+                repeated += 1
+                continue
             seen.add(identity)
-        expected = {
-            (section, index)
+            kept.append(reference)
+
+        missing = [
+            BlockReference(section=section, index=index)
             for section, count in counts.items()
             for index in range(count)
-        }
-        if seen != expected:
-            raise ValueError(
-                "Reading order must include every extracted text block exactly once."
-            )
+            if (section, index) not in seen
+        ]
+        if not (dangling or repeated or missing):
+            return self
+
+        self.reading_order = kept + missing
+        self.warnings = list(self.warnings) + [
+            _reading_order_note(dangling, repeated, len(missing))
+        ]
         for fragment in self.reconstructed_overlay_fragments:
             if fragment.target is None:
                 continue

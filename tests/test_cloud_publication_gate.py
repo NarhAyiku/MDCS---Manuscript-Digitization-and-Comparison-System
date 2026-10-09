@@ -410,8 +410,10 @@ class FilenameTests(GateCase):
         book_id = self.a_book(pages=3, failed=(2,), status="failed")
         app = self.open(book_id)
         notes = self.notes(app)
-        # The assembler's sentence, once; the page no longer repeats it.
-        self.assertEqual(notes.count("1 page(s) have not been read yet"), 1)
+        # The assembler's sentence, once, said as one page; the page no
+        # longer repeats it with a count of its own.
+        self.assertEqual(notes.count("1 page has not been read yet"), 1)
+        self.assertIn("stands in the book as a marked gap", notes)
         self.assertNotIn("have no reading at all", notes)
         self.assertIn(
             "keep these files a draft",

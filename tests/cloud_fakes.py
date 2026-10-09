@@ -150,6 +150,23 @@ class FakeDatabase:
     def ensure_title_columns(self) -> None:
         self.title_checks = getattr(self, "title_checks", 0) + 1
 
+    def ensure_fidelity_columns(self) -> None:
+        self.fidelity_checks = getattr(self, "fidelity_checks", 0) + 1
+
+    def save_page_fidelity(self, book_id: str, page_number: int, payload: dict) -> None:
+        page = self.pages.get((book_id, int(page_number)))
+        if page is None:
+            return
+        page["fidelity"] = dict(payload)
+        page["fidelity_at"] = datetime.now(timezone.utc)
+
+    def page_fidelity(self, book_id: str) -> dict[int, dict]:
+        return {
+            number: dict(page["fidelity"])
+            for (book, number), page in sorted(self.pages.items())
+            if book == book_id and page.get("fidelity")
+        }
+
     def set_book_title(self, book_id: str, title: str) -> None:
         self.books[book_id]["title"] = title.strip() or "Untitled book"
         self.books[book_id]["updated_at"] = datetime.now(timezone.utc)

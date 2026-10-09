@@ -37,9 +37,9 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from mdcs.cloud import db, objects
 from mdcs.core import (
@@ -83,6 +83,9 @@ class CloudBookFiles:
     pdf: bytes | None = None
     docx_error: str = ""
     pdf_error: str = ""
+    #: Each included page's id and the zero-based PDF page it was set on,
+    #: so a finished page can be found again beside its photograph.
+    pdf_pages: dict[str, int] = field(default_factory=dict)
 
     @property
     def any_built(self) -> bool:
@@ -717,7 +720,9 @@ def cloud_book_exports(
         # photographs fetched above and no others.
         resolver = store.image_path_for
 
-        def build(maker) -> tuple[bytes | None, str]:
+        pdf_pages: dict[str, int] = {}
+
+        def build(maker, **extra) -> tuple[bytes | None, str]:
             try:
                 return (
                     maker(
@@ -725,6 +730,7 @@ def cloud_book_exports(
                         include_images=include_images,
                         image_path_for=resolver,
                         cover=cover,
+                        **extra,
                     ),
                     "",
                 )
@@ -732,9 +738,10 @@ def cloud_book_exports(
                 return None, str(exc)
 
         docx, docx_error = build(complete_book_docx_bytes)
-        pdf, pdf_error = build(complete_book_pdf_bytes)
+        pdf, pdf_error = build(complete_book_pdf_bytes, page_map=pdf_pages)
         files = CloudBookFiles(
             title=export_title(store, draft),
+            pdf_pages=pdf_pages if pdf is not None else {},
             docx=docx,
             pdf=pdf,
             docx_error=docx_error,
@@ -875,3 +882,115 @@ __all__ = [
     "load_cloud_book",
     "review_of",
 ]
+
+
+# --- the finished pages measured against their photographs ------------------
+
+
+def page_number_of(page_id: str) -> int | None:
+    """The page number a cloud page id encodes (``<book>-p00042`` → 42)."""
+
+    head, sep, tail = page_id.rpartition("-p")
+    if not sep or not tail.isdigit():
+        return None
+    return int(tail)
+
+
+def _structure_pairs(document: Any, entry: Any) -> dict[str, tuple]:
+    """What the reading saw on the photograph, beside what the page keeps.
+
+    The reading is the photograph's witness here: its footnote blocks, its
+    emphasised spans, whether it saw a running head and a printed page
+    number (``mdcs.layout.LayoutDocument`` block kinds). The finished
+    page's side comes from the entry the book was set from.
+    """
+
+    if document is None:
+        return {}
+    blocks = list(getattr(document, "blocks", []) or [])
+    photo_footnotes = sum(1 for block in blocks if block.kind == "footnote")
+    photo_emphasis = sum(
+        len(getattr(block, "emphasis", []) or [])
+        for block in blocks
+        if block.kind != "overlay_fragment"
+    )
+    photo_running_head = any(
+        block.kind == "page_header" and getattr(block, "role", None) == "running_header"
+        for block in blocks
+    )
+    photo_folio = any(block.kind == "page_number" for block in blocks)
+
+    finished_footnotes = len(getattr(entry, "footnotes", []) or [])
+    finished_emphasis = sum(
+        len(getattr(item, "emphasis", []) or []) for item in getattr(entry, "items", [])
+    ) + sum(len(spans or []) for spans in getattr(entry, "footnote_emphasis", []) or [])
+    finished_running_head = getattr(entry, "running_header", None) is not None
+    finished_folio = getattr(entry, "printed_number", None) is not None
+
+    return {
+        "footnotes": (photo_footnotes, finished_footnotes),
+        "emphasis": (photo_emphasis, finished_emphasis),
+        "running_head": (photo_running_head, finished_running_head),
+        "folio": (photo_folio, finished_folio),
+    }
+
+
+def cloud_book_fidelity(
+    book_id: str,
+    *,
+    pdf: bytes,
+    pdf_pages: Mapping[str, int],
+    progress: Callable[[int, int], None] | None = None,
+    include_unread: bool = True,
+) -> Any:
+    """Measure every finished page of a book against its photograph.
+
+    ``pdf`` and ``pdf_pages`` are what :func:`cloud_book_exports` built. Each
+    page's photograph is fetched from the bucket, measured, and compared
+    with a rendering of the PDF page it was set on; the result is kept on
+    the page's row, so the viewer and the book list can show it without
+    another run. ``progress(done, total)`` is called after each page.
+    Returns a :class:`mdcs.fidelity.BookFidelity`.
+    """
+
+    from mdcs import fidelity
+
+    db.ensure_fidelity_columns()
+    results: list[tuple[str, int | None, Any]] = []
+    with load_cloud_book(book_id, include_unread=include_unread) as store:
+        draft = book_draft(store)
+        entries = [
+            entry
+            for entry in draft.included_entries
+            if entry.page_id in pdf_pages and getattr(entry, "has_reading", False)
+        ]
+        for done, entry in enumerate(entries, start=1):
+            metadata = store._metadata.get(entry.page_id) or {}
+            image_key = metadata.get("image_key")
+            data = objects.get_bytes(str(image_key)) if image_key else None
+            if not data:
+                if progress is not None:
+                    progress(done, len(entries))
+                continue
+            photo = fidelity.measure_bytes(data)
+            finished = fidelity.measure_image(
+                fidelity.render_pdf_page(pdf, int(pdf_pages[entry.page_id]))
+            )
+            document = store._documents.get(entry.page_id)
+            result = fidelity.compare(
+                photo, finished, structure=_structure_pairs(document, entry)
+            )
+            number = page_number_of(entry.page_id)
+            if number is not None:
+                payload = result.to_dict()
+                payload["pdf_page"] = int(pdf_pages[entry.page_id])
+                payload["printed_number"] = entry.printed_number
+                # The photograph's key travels with the result so the
+                # viewer can show the two pages side by side without
+                # another query per page.
+                payload["image_key"] = str(image_key)
+                db.save_page_fidelity(book_id, number, payload)
+            results.append((entry.page_id, entry.printed_number, result))
+            if progress is not None:
+                progress(done, len(entries))
+    return fidelity.summarise(results)

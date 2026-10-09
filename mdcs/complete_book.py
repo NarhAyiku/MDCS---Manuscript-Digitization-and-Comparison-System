@@ -3223,9 +3223,12 @@ def build_book_draft(
                 )
             )
     if draft.unread_count:
+        one = draft.unread_count == 1
         draft.notices.append(
-            f"{draft.unread_count} page(s) have not been read yet — their "
-            "text would be missing from the soft copy."
+            f"{draft.unread_count} {'page has' if one else 'pages have'} not "
+            f"been read yet and {'stands' if one else 'stand'} in the book "
+            f"as {'a marked gap' if one else 'marked gaps'}; "
+            f"{'its' if one else 'their'} text is missing from the soft copy."
         )
     if draft.rough_count:
         draft.notices.append(

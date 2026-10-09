@@ -640,14 +640,19 @@ def _render_missing_pages_notice(book: dict) -> bool:
         return False
     if not late:
         return False
+    one = len(late) == 1
     st.warning(
-        f"{len(late):,} file(s) you sent are in storage but are not in this "
-        "book yet. They arrived after its pages had been counted. Adding "
-        "them keeps every page already read exactly as it is.",
+        f"{len(late):,} {'file' if one else 'files'} you sent "
+        f"{'is' if one else 'are'} in storage but not in this book yet. "
+        f"{'It arrived' if one else 'They arrived'} after its pages had "
+        "been counted. Adding "
+        f"{'it' if one else 'them'} keeps every page already read exactly "
+        "as it is.",
         icon="📄",
     )
     if st.button(
-        f"Add those {len(late):,} page(s) to the book",
+        f"Add {'that page' if one else f'those {len(late):,} pages'} "
+        "to the book",
         key=f"cloud_reinspect_{book['id']}",
         type="primary",
     ):
@@ -878,6 +883,145 @@ def _render_review(
 USE_DETECTED_NAME = "Use this name"
 
 
+#: One finished page's rendering, kept per session so moving between pages
+#: of a checked book does not rasterise the same page twice.
+_FIDELITY_RENDERS = "cloud_fidelity_renders"
+
+
+def _finished_page_png(book_id: str, pdf: bytes, index: int) -> bytes:
+    from mdcs import fidelity
+
+    cache = st.session_state.get(_FIDELITY_RENDERS)
+    if not isinstance(cache, dict) or cache.get("book_id") != book_id:
+        cache = {"book_id": book_id}
+        st.session_state[_FIDELITY_RENDERS] = cache
+    key = int(index)
+    if key not in cache:
+        if len(cache) > 12:
+            for stale in [k for k in cache if k != "book_id"][:6]:
+                cache.pop(stale, None)
+        cache[key] = fidelity.image_png_bytes(fidelity.render_pdf_page(pdf, key))
+    return cache[key]
+
+
+def _render_fidelity(book: dict) -> None:
+    """Every finished page beside the photograph it was read from, scored.
+
+    The owner's question — does the page that comes out look like the page
+    that went in? — answered page by page with a number and a sentence
+    (``mdcs.fidelity``), not asserted. The check needs the prepared PDF,
+    because the finished page is measured from a rendering of it; the
+    results are kept on the pages' rows, so a book checked once shows its
+    scores on every later visit, and the side-by-side needs the PDF only
+    for the finished page's picture.
+    """
+
+    from mdcs import fidelity
+
+    book_id = str(book["id"])
+    prepared = st.session_state.get(_PREPARED_BOOK)
+    pdf = prepared.get("pdf") if prepared and prepared.get("book_id") == book_id else None
+    pdf_pages = (prepared or {}).get("pdf_pages") or {}
+    stored = db.page_fidelity(book_id)
+
+    st.markdown("### Pages beside their photographs")
+    if pdf and pdf_pages:
+        st.caption(
+            "Each finished page is measured against the photograph it was "
+            "read from: how many lines it carries, where its text starts "
+            "and ends, its margins, its density, its footnotes and italics. "
+            "A page scores out of 100 and says in words what differs."
+        )
+        if st.button(
+            "Check every page against its photograph",
+            key="cloud_fidelity_run",
+            help="Fetches each page's photograph once and measures it beside "
+            "the finished page. A long book takes a minute or two.",
+        ):
+            bar = st.progress(0.0, text="Measuring the pages…")
+
+            def tick(done: int, total: int) -> None:
+                bar.progress(
+                    done / max(1, total), text=f"Measured {done} of {total} pages"
+                )
+
+            try:
+                summary = store_adapter.cloud_book_fidelity(
+                    book_id, pdf=pdf, pdf_pages=pdf_pages, progress=tick
+                )
+            except Exception as exc:
+                bar.empty()
+                st.error(f"The pages could not be checked: {exc}")
+                return
+            bar.empty()
+            stored = db.page_fidelity(book_id)
+            st.success(
+                f"{len(summary.pages):,} pages measured; "
+                f"{len(summary.flagged):,} below {fidelity.FLAG_BELOW}."
+            )
+    elif not stored:
+        st.caption(
+            "Prepare the book-ready files first. Then every finished page "
+            "can be measured against the photograph it was read from."
+        )
+        return
+
+    if not stored:
+        return
+
+    numbers = sorted(stored)
+    scores = [int(stored[n].get("score", 0)) for n in numbers]
+    flagged = [n for n in numbers if int(stored[n].get("score", 0)) < fidelity.FLAG_BELOW]
+    mean = sum(scores) / len(scores)
+    line = (
+        f"{len(numbers):,} pages measured · average score {mean:.0f} of 100 · "
+        f"{len(flagged):,} below {fidelity.FLAG_BELOW}"
+    )
+    if flagged:
+        shown = ", ".join(
+            str(stored[n].get("printed_number") or n) for n in flagged[:_NAMED_PAGES]
+        )
+        more = len(flagged) - min(len(flagged), _NAMED_PAGES)
+        line += f": pages {shown}" + (f" and {more} more" if more > 0 else "")
+    st.caption(line)
+
+    def label(number: int) -> str:
+        payload = stored[number]
+        printed = payload.get("printed_number")
+        score = int(payload.get("score", 0))
+        text = f"Page {printed if printed is not None else number} · {score}/100"
+        return text + (" · look here" if score < fidelity.FLAG_BELOW else "")
+
+    chosen = st.selectbox(
+        "Page",
+        numbers,
+        index=numbers.index(flagged[0]) if flagged else 0,
+        format_func=label,
+        key="cloud_fidelity_page",
+    )
+    payload = stored[chosen]
+    photo_column, page_column = st.columns(2, gap="medium")
+    with photo_column:
+        st.caption("The photograph")
+        image_key = payload.get("image_key")
+        if image_key:
+            st.image(progress_view.image_url(str(image_key)), width="stretch")
+        else:
+            st.caption("No photograph is stored for this page.")
+    with page_column:
+        st.caption("The finished page")
+        if pdf and payload.get("pdf_page") is not None:
+            st.image(
+                _finished_page_png(book_id, pdf, int(payload["pdf_page"])),
+                width="stretch",
+            )
+        else:
+            st.caption("Prepare the book-ready files to see the finished page here.")
+    st.markdown(f"**{int(payload.get('score', 0))} of 100**")
+    for note in payload.get("notes", []):
+        st.markdown(f"- {note}")
+
+
 def _render_book_name(book: dict) -> None:
     """Let a finished book be called what its title page calls it (EL-145).
 
@@ -963,10 +1107,12 @@ def _render_download(book: dict) -> None:
         "to read, share, or print."
     )
     if progress.failed:
+        one = progress.failed == 1
         st.caption(
-            f"{progress.failed:,} page(s) could not be read. They stay in "
-            "the book as marked gaps rather than being left out of it, so "
-            "the page numbering still matches the original."
+            f"{progress.failed:,} {'page' if one else 'pages'} could not be "
+            f"read. {'It stays' if one else 'They stay'} in the book as "
+            f"{'a marked gap' if one else 'marked gaps'} rather than being "
+            "left out, so the page numbering still matches the original."
         )
     if progress.review_blocks:
         page_word = "page" if progress.review_pages == 1 else "pages"
@@ -1016,6 +1162,7 @@ def _render_download(book: dict) -> None:
             "pdf": files.pdf,
             "docx_error": files.docx_error,
             "pdf_error": files.pdf_error,
+            "pdf_pages": dict(files.pdf_pages),
         }
 
     prepared = st.session_state.get(_PREPARED_BOOK)
@@ -1232,6 +1379,7 @@ def render(store=None) -> None:
             st.rerun()
         if incomplete is None:
             _render_download(book)
+            _render_fidelity(book)
         st.divider()
 
     # A correction changes the book the download would be built from, so a

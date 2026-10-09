@@ -109,20 +109,15 @@ class LayoutModelTests(unittest.TestCase):
         )
         self.assertIn("accepted Ɛ text", layout_to_plain_text(corrected))
 
-    def test_invalid_reading_reference_and_unreviewed_repair_are_rejected(self) -> None:
-        value = sample_extraction().model_dump(mode="json")
-        value["reading_order"] = [
-            {"section": "body_paragraphs", "index": 99}
-        ]
-        with self.assertRaises(ValidationError):
-            ManuscriptPageExtraction.model_validate(value)
+    def test_an_unreviewed_repair_is_rejected(self) -> None:
+        """This one still refuses the page, and should.
 
-        value = sample_extraction().model_dump(mode="json")
-        value["reading_order"] = [
-            {"section": "page_header", "index": 0}
-        ]
-        with self.assertRaises(ValidationError):
-            ManuscriptPageExtraction.model_validate(value)
+        A reconstruction the reader invented and marked as needing no human
+        eye is a claim about the manuscript that nobody checked — unlike a
+        reading order or a bounding box, which are only ever about how the
+        page is laid out. Those two used to be refused here as well and are
+        now repaired; see ReadingOrderTests and BoundingBoxTests.
+        """
 
         value = sample_extraction().model_dump(mode="json")
         value["reconstructed_overlay_fragments"][0][
@@ -299,6 +294,194 @@ class LayoutModelTests(unittest.TestCase):
         )
         self.assertEqual(document.blocks[0].verification_status, "not_checked")
         self.assertIsNone(document.blocks[0].verification_note)
+
+
+class BoundingBoxTests(unittest.TestCase):
+    """A rectangle that overruns the page is trimmed, never fatal.
+
+    Refusing it cost a page of a real book: page 280 of a 1,104-page volume
+    came back with a footnote box four hundredths of a page below the
+    bottom edge, the whole extraction was thrown away over it, and because
+    a book with a gap in it is a draft, the other 1,103 pages were held
+    back too (EL-150).
+    """
+
+    #: The box exactly as the reader returned it for that page.
+    PAGE_280 = {"x": 0.216, "y": 0.97, "width": 0.623, "height": 0.068}
+
+    def test_the_page_that_was_lost_is_read_now(self) -> None:
+        """The regression, at the level the failure actually happened: a
+        whole page, not a rectangle on its own."""
+
+        value = sample_extraction().model_dump(mode="json")
+        value["body_paragraphs"][0]["bounding_box"] = dict(self.PAGE_280)
+
+        page = ManuscriptPageExtraction.model_validate(value)
+
+        self.assertIn("ɔ́dɔ", page.body_paragraphs[0].text)
+        box = page.body_paragraphs[0].bounding_box
+        self.assertAlmostEqual(box.y + box.height, 1.0, places=9)
+        self.assertAlmostEqual(box.height, 0.03, places=9)
+
+    def test_everything_but_the_overrun_is_left_alone(self) -> None:
+        """Trimming is not redrawing: only the side that overran moves."""
+
+        box = BoundingBox(**self.PAGE_280)
+        self.assertEqual((box.x, box.y, box.width), (0.216, 0.97, 0.623))
+
+    def test_a_box_that_fits_is_untouched(self) -> None:
+        for case in (
+            {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0},
+            {"x": 0.2, "y": 0.3, "width": 0.4, "height": 0.4},
+        ):
+            with self.subTest(**case):
+                box = BoundingBox(**case)
+                self.assertEqual(box.width, case["width"])
+                self.assertEqual(box.height, case["height"])
+
+    def test_the_right_edge_is_trimmed_like_the_bottom(self) -> None:
+        box = BoundingBox(x=0.8, y=0.1, width=0.5, height=0.2)
+        self.assertAlmostEqual(box.width, 0.2, places=9)
+        self.assertEqual(box.height, 0.2)
+
+    def test_a_box_trimmed_away_is_nothing_rather_than_dust(self) -> None:
+        """Subtracting floats leaves 5.5e-17 where nought belongs, and the
+        facsimile planner skips a box only when a side is ``<= 0``. Dust
+        would send it to set a paragraph in a rectangle a quintillionth of
+        a page tall."""
+
+        box = BoundingBox(x=1.0, y=1.0, width=0.2, height=0.2)
+        self.assertEqual(box.width, 0.0)
+        self.assertEqual(box.height, 0.0)
+
+    def test_a_box_is_never_the_reason_a_reading_is_refused(self) -> None:
+        """Whatever the reader says about the rectangle, the words stay."""
+
+        for case in (
+            {"x": 0.9, "y": 0.9, "width": 1.0, "height": 1.0},
+            {"x": 0.0, "y": 0.999, "width": 0.5, "height": 0.5},
+            dict(self.PAGE_280),
+        ):
+            with self.subTest(**case):
+                value = sample_extraction().model_dump(mode="json")
+                value["body_paragraphs"][0]["bounding_box"] = dict(case)
+                page = ManuscriptPageExtraction.model_validate(value)
+                box = page.body_paragraphs[0].bounding_box
+                self.assertLessEqual(box.x + box.width, 1.0)
+                self.assertLessEqual(box.y + box.height, 1.0)
+                self.assertIn("ɔ́dɔ", page.body_paragraphs[0].text)
+
+
+class ReadingOrderTests(unittest.TestCase):
+    """The order blocks are read in is repaired, never fatal.
+
+    Demanding it cost two pages of the sourcebook, 88 and 108, to "Reading
+    order must include every extracted text block exactly once" — pages
+    that had been read, whose list of what-comes-next was an entry short.
+    All three pages this system has ever lost died in this class of check
+    rather than on their photographs (EL-150, EL-151).
+    """
+
+    def page_with_order(self, order: list[dict]) -> ManuscriptPageExtraction:
+        value = sample_extraction().model_dump(mode="json")
+        value["reading_order"] = order
+        return ManuscriptPageExtraction.model_validate(value)
+
+    def every_block(self, page: ManuscriptPageExtraction) -> set:
+        return {
+            ("page_header", index) for index in range(len(page.page_header))
+        } | {
+            ("body_paragraphs", index)
+            for index in range(len(page.body_paragraphs))
+        }
+
+    def order_of(self, page: ManuscriptPageExtraction) -> list:
+        return [(ref.section, ref.index) for ref in page.reading_order]
+
+    def test_a_block_the_order_forgot_is_added_rather_than_fatal(self) -> None:
+        page = self.page_with_order([{"section": "page_header", "index": 0}])
+        self.assertEqual(set(self.order_of(page)), self.every_block(page))
+        self.assertIn("ɔ́dɔ", page.body_paragraphs[0].text)
+
+    def test_a_block_named_twice_keeps_its_first_place(self) -> None:
+        page = self.page_with_order(
+            [
+                {"section": "body_paragraphs", "index": 0},
+                {"section": "page_header", "index": 0},
+                {"section": "body_paragraphs", "index": 0},
+            ]
+        )
+        self.assertEqual(
+            self.order_of(page), [("body_paragraphs", 0), ("page_header", 0)]
+        )
+
+    def test_a_reference_to_nothing_is_dropped(self) -> None:
+        """It would be an IndexError in `extraction_to_document` otherwise,
+        which is a worse way to lose the page than the one being fixed."""
+
+        page = self.page_with_order(
+            [
+                {"section": "page_header", "index": 0},
+                {"section": "footnotes", "index": 9},
+                {"section": "body_paragraphs", "index": 0},
+            ]
+        )
+        self.assertEqual(set(self.order_of(page)), self.every_block(page))
+
+    def test_an_empty_order_is_rebuilt_whole(self) -> None:
+        page = self.page_with_order([])
+        self.assertEqual(set(self.order_of(page)), self.every_block(page))
+
+    def test_an_order_that_was_right_is_left_exactly_alone(self) -> None:
+        page = self.page_with_order(
+            [
+                {"section": "page_header", "index": 0},
+                {"section": "body_paragraphs", "index": 0},
+            ]
+        )
+        self.assertEqual(
+            self.order_of(page), [("page_header", 0), ("body_paragraphs", 0)]
+        )
+        self.assertEqual(page.warnings, [], "a sound page must say nothing")
+
+    def test_a_repair_is_never_silent(self) -> None:
+        """It can move a block — a forgotten paragraph is set after the
+        ones that were remembered — so the page says so."""
+
+        for order, expected in (
+            ([{"section": "page_header", "index": 0}], "left out"),
+            (
+                [
+                    {"section": "page_header", "index": 0},
+                    {"section": "body_paragraphs", "index": 0},
+                    {"section": "page_header", "index": 0},
+                ],
+                "named twice",
+            ),
+            (
+                [
+                    {"section": "page_header", "index": 0},
+                    {"section": "body_paragraphs", "index": 0},
+                    {"section": "footnotes", "index": 4},
+                ],
+                "not on the page",
+            ),
+        ):
+            with self.subTest(expected):
+                page = self.page_with_order(order)
+                self.assertEqual(len(page.warnings), 1)
+                self.assertIn(expected, page.warnings[0])
+
+    def test_the_page_still_builds_and_keeps_every_word(self) -> None:
+        """The level the failure happened at: a whole page, assembled."""
+
+        page = self.page_with_order([{"section": "body_paragraphs", "index": 0}])
+        document = extraction_to_document(
+            page, page_id="p", source_sha256="0" * 64
+        )
+        text = layout_to_plain_text(document)
+        self.assertIn("ɔ́dɔ", text)
+        self.assertIn("ƆMAN", text)
 
 
 class LayoutPersistenceTests(unittest.TestCase):
