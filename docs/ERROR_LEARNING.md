@@ -4739,3 +4739,35 @@ close-up-check failure.
   `progress_view._render_whole_book`; "Go to page", "Next page to check",
   ← → keys. Unverified in a live browser: the arrow-key script (depends on
   button text only; two lines to remove if it misbehaves).
+
+## EL-158 — The book was built again for every visit, in the browser session, while a spinner turned (2026-10-09)
+
+- **Date:** 2026-10-09
+- **Status:** Resolved in code (branch `feature/prepared-on-completion`); Modal deploy required
+- **Area:** Cloud pipeline, finished files, Modal workers
+- **Observation:** The Word and PDF files were built when a person pressed
+  "Prepare", once per browser session, in the session: on the 1,104-sheet
+  sourcebook two to three minutes to assemble and typeset the same
+  unchanged book, again for every visit and every browser. The owner's
+  plan: build them when the reading ends and store them beside the
+  photographs, so a visit downloads instead of building.
+- **Learning:** Three things make that honest. "Is what is stored still
+  right?" is answered by a content stamp measured from the pages
+  themselves (`db.book_content_stamp`), because a correction does not
+  move the book row's clock (EL-123) — and recording what is stored must
+  not move it either, or every build would invalidate itself. A build
+  nobody watches must not fall back silently: a worker image without the
+  carried typeface draws a PDF 28% wider (EL-112, EL-124) and would ship
+  it, so the worker checks for the fonts (`exporters.book_fonts_missing`)
+  and records a fault instead of keeping the file. The request to build is
+  written before the spawn and expires after 30 minutes (EL-101's rule),
+  so two visits a moment apart do not both build and a lost container does
+  not block the book for ever. The test that found the real gap had two
+  sessions: a stored copy held in one was still offered after a correction
+  in another, which is what the stamp on the session copy is for.
+- **Prevention / next check:** `store_adapter.prepare_and_store`,
+  `request_preparation`, Modal `prepare_book`; the image gains reportlab,
+  python-docx and `assets/fonts` at `/root/assets/fonts`. Unverified on a
+  live worker: that the fonts land there (the guard turns a wrong path into
+  a recorded error, not a wrong book) and the 1,800-second budget on the
+  largest book.

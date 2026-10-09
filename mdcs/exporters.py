@@ -104,6 +104,30 @@ _UNICODE_FONT_NAMES = (
 )
 
 
+#: The four faces the finished PDF is set in (``complete_book_export``),
+#: all carried in the repository so every machine draws the same book.
+BOOK_SERIF_FILES = (
+    "LiberationSerif-Regular.ttf",
+    "LiberationSerif-Bold.ttf",
+    "LiberationSerif-Italic.ttf",
+    "LiberationSerif-BoldItalic.ttf",
+)
+
+
+def book_fonts_missing() -> list[str]:
+    """The carried book faces this machine does *not* have, by file name.
+
+    Empty where the deployment is whole. A worker image built without
+    ``assets/fonts`` still draws a PDF — the candidate list falls through to
+    DejaVu Serif, 28% wider, and every page breaks in a different place
+    (EL-112, EL-124). That fallback is right for a laptop and wrong for a
+    file nobody is watching being made, so a build that is going to be
+    stored for people to download checks this first and records the fault
+    instead of shipping the wrong book.
+    """
+    return [name for name in BOOK_SERIF_FILES if not (VENDORED_FONT_DIRECTORY / name).is_file()]
+
+
 def vendored_font(name: str = "DejaVuSerif.ttf") -> Path | None:
     """One of the font files shipped with MDCS, if it is still there."""
     candidate = VENDORED_FONT_DIRECTORY / name
