@@ -99,7 +99,7 @@ class PageStop(NamedTuple):
     The viewer under a finished book walks the book in the order the
     assembler put it in — front cover first, then the sheets as the printed
     numbers say — and needs, for each stop, only enough to name it and to
-    say whether a person should look at it (EL-156). So this is ints,
+    say whether a person should look at it (EL-157). So this is ints,
     strings and flags, never the reading itself: a 1,100-sheet book is
     1,100 of these in session state, which is nothing, where 1,100 page
     documents would be the whole book held twice.

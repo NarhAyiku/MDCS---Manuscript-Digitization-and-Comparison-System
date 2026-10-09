@@ -784,7 +784,7 @@ def _known_review(book: dict) -> store_adapter.ReviewSummary | None:
     Never builds one. The viewer under the book wants the book's order,
     which rides on the review (``ReviewSummary.order``); when the review is
     not there yet the viewer walks the sheets in sheet order and says so,
-    rather than making a person wait a minute to turn a page (EL-156).
+    rather than making a person wait a minute to turn a page (EL-157).
     """
     cached = st.session_state.get(_REVIEW.format(book["id"]))
     if (
@@ -1436,7 +1436,7 @@ def render(store=None) -> None:
     # prepared edition is forgotten the moment one is saved or set aside.
     # The finished book is walked in the order the review found — cover
     # first — and "Next page to check" also stops at the sheets whose
-    # finished page scored below the line (EL-156).
+    # finished page scored below the line (EL-157).
     review = _known_review(book)
     progress_view.render_book_dashboard(
         str(book["id"]),
