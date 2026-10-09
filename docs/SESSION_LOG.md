@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-095 — 2026-10-09 08:03 GMT — Claude — session-end
+
+- **Repository:** `docs/book-reader-live` at `325967e` ("Merge pull request #49 from NarhAyiku/docs/book-reader-log-2026-10-09"), working tree clean
+- **Done:** mdcs-f9 reported PR #47 (feature/finished-page-view, 3894ec4: the finished page beside its photograph, the viewer as judge; EL-160) finished. Checked: one commit on 2416f9e, scoped to progress_view, cloud_pipeline and tests; full suite on main+#47 in a worktree 1,588 passed, 229 subtests, 0 failed. Merged at cd26ce1 08:01 GMT under the owner's standing instruction; branch deleted. That window's docs-only PR #49 (its session-log entries S-093/S-094, no markers, no duplicate numbers) merged at 325967e. The owner's three-part book-reader plan (#37, #42, #47) plus the #46 hotfix is therefore all on main.
+- **Verified:** Render deployed 325967e: /_stcore/health 200, /?app=ebook 200 at 08:03 GMT. git branch -r: origin/main only; gh pr list: 0 open; main's log: 0 markers, 0 duplicate numbers.
+- **Open / next:** Owner's word still awaited for the second Modal deploy (#46's worker-side scoring reads whole photographs); mdcs-f9 will re-prove the 82-page book after it. Still the owner's: re-reading the three recoverable pages.
+- **Records updated:** This entry.
+
 ## S-094 — 2026-10-09 07:59 GMT — Claude — checkpoint
 
 - **Repository:** `docs/book-reader-log-2026-10-09` at `8d33d3b` ("Merge pull request #48 from NarhAyiku/docs/hotfix-46-live"), working tree clean
