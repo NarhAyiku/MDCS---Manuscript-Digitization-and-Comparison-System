@@ -293,6 +293,42 @@ class PrepareAndStoreTests(FakesCase):
         self.store.delete_prefix(objects.prepared_prefix(book_id))
         self.assertIsNone(store_adapter.stored_prepared_files(record))
 
+    def test_a_stored_file_larger_than_the_markers_door_comes_back_whole(self) -> None:
+        """EL-159: the markers' door stops at 64 KiB; a book's PDF must not.
+
+        The first live build stored a 758 KB PDF and the page read back a
+        64 KiB stump through ``objects.get_bytes``. The fake store now
+        truncates like the real one, so this test fails on the old code.
+        """
+        book_id = a_read_book(self.database, self.store)
+        record = store_adapter.prepare_and_store(book_id)
+        big_pdf = b"%PDF-1.4\n" + b"x" * (300 * 1024)
+        self.store.put(record["pdf_key"], big_pdf)
+        self.assertLess(len(self.store.get_bytes(record["pdf_key"])), len(big_pdf))
+        files = store_adapter.stored_prepared_files(record)
+        self.assertEqual(len(files.pdf), len(big_pdf))
+
+    def test_a_photograph_larger_than_the_markers_door_is_still_scored(self) -> None:
+        """EL-159: a 20 MB photograph cut at 64 KiB is "image file is truncated".
+
+        The scorer streams the photograph to a file and measures it from
+        there, so a page whose photograph outgrows the markers' door still
+        gets its score — the first live build of an 82-page book scored none
+        of them.
+        """
+        book_id = a_read_book(self.database, self.store)
+        from PIL import Image
+
+        canvas = Image.effect_noise((900, 1200), 64).convert("RGB")
+        buffer = io.BytesIO()
+        canvas.save(buffer, format="PNG")
+        big_photo = buffer.getvalue()
+        self.assertGreater(len(big_photo), 64 * 1024)
+        self.store.put(objects.page_image_key(book_id, 1), big_photo)
+        record = store_adapter.prepare_and_store(book_id)
+        self.assertEqual(record["fidelity_error"], "")
+        self.assertIn(1, self.database.page_fidelity(book_id))
+
 
 class TriggerTests(FakesCase):
     def test_finishing_a_complete_book_asks_for_one_build(self) -> None:

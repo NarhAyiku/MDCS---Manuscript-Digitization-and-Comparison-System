@@ -4778,3 +4778,30 @@ close-up-check failure.
   live worker: that the fonts land there (the guard turns a wrong path into
   a recorded error, not a wrong book) and the 1,800-second budget on the
   largest book.
+
+## EL-159 — The markers' door read the book's files, and every one came back a 64 KiB stump (2026-10-09)
+
+- **Date:** 2026-10-09
+- **Status:** Resolved in code (branch `fix/whole-objects`); Modal deploy required for the page scores
+- **Area:** Cloud object store, prepared files, page scores, upload manifests
+- **Observation:** The first live build after EL-158 stored a 758 KB PDF and
+  a 690 KB Word file for an 82-page book, and the page read them back as
+  64 KiB stumps; the worker scored none of the 82 pages, recording "image
+  file is truncated". `objects.get_bytes` stops at 64 KiB on purpose — it
+  is the upload markers' door — and three callers that read large objects
+  had been sent through it: the prepared files (EL-158), the photographs the
+  scorer measures (since the fidelity check of 2026-10-08, so the live
+  "Check every page" had never scored a real photograph), and the upload
+  manifests (EL-144: a thousand files is ~100 KB, so a resume would have
+  found every file "unknown"). The fake store handed back whole objects,
+  which is how every test passed and the fault shipped.
+- **Learning:** A deliberate cap needs a second door for the things meant
+  to be large, and the fake must enforce the cap or it tests nothing:
+  `objects.get_whole` (bounded, errors past the bound rather than
+  truncating) for files and manifests; photographs streamed to a file with
+  `download_to` and measured from there. The fake's `get_bytes` now
+  truncates at 64 KiB like the real one; the three regression tests fail on
+  the old code for exactly that reason.
+- **Prevention / next check:** after deploy, prepare a book on the worker
+  and confirm `fidelity_error` is empty and the stored PDF reads back at
+  its listed size. Any new reader of bucket objects: ask which door.

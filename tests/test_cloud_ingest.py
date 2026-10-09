@@ -1810,6 +1810,24 @@ class AddMissingPagesTests(IngestTestCase):
         # or finished.
         self.assertFalse(ingest.upload_activity(session.book_id).known)
 
+    def test_a_manifest_of_a_thousand_photographs_is_read_whole(self) -> None:
+        """EL-159: a thousand-file manifest is ~100 KB, past the markers' door.
+
+        Read through ``get_bytes`` it was cut at 64 KiB, failed to parse,
+        and emptied — so every file of that visit was "unknown" on the next
+        resume and would have been added again as a new page.
+        """
+        session = self.a_book()
+        files = [
+            (f"IMG_{n:04d}_a_long_camera_filename_with_room_to_spare.jpg", 3_000_000 + n, n, False)
+            for n in range(1_200)
+        ]
+        self.a_manifest(session, "v1", files)
+        key = objects.upload_marker_key(session.book_id, "v1", ingest.MANIFEST_MARKER)
+        self.assertGreater(len(self.store.contents[key]), 64 * 1024)
+        promise = ingest.upload_promise(session.book_id)
+        self.assertEqual(len(promise.manifest), 1_200)
+
     def test_the_fill_payload_carries_the_manifests_and_room_for_new_files(
         self,
     ) -> None:

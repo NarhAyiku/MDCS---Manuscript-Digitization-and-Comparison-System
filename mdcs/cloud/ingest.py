@@ -501,9 +501,15 @@ def upload_promise(book_id: str) -> UploadPromise:
 
 
 def _marker_body(key: str) -> dict[str, Any]:
-    """A control object's JSON body, or an empty dict when it has none."""
+    """A control object's JSON body, or an empty dict when it has none.
+
+    Read whole: a visit's manifest (EL-144) lists every chosen file and
+    runs to about a hundred kilobytes for a thousand photographs, and the
+    markers' 64 KiB door would have cut it and emptied it — making every
+    file of that visit "unknown" on the next resume (EL-159).
+    """
     try:
-        raw = objects.get_bytes(key)
+        raw = objects.get_whole(key, max_bytes=16 * 1024 * 1024)
     except Exception:
         return {}
     if not raw:

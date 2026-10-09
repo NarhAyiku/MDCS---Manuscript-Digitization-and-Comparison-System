@@ -1047,12 +1047,23 @@ def cloud_book_fidelity(
         for done, entry in enumerate(entries, start=1):
             metadata = store._metadata.get(entry.page_id) or {}
             image_key = metadata.get("image_key")
-            data = objects.get_bytes(str(image_key)) if image_key else None
-            if not data:
+            # A photograph is tens of megabytes; it is streamed to a file
+            # and measured from there, never read through the markers'
+            # capped door, which cut it at 64 KiB and made every score a
+            # "image file is truncated" (EL-159).
+            if not image_key:
                 if progress is not None:
                     progress(done, len(entries))
                 continue
-            photo = fidelity.measure_bytes(data)
+            with tempfile.TemporaryDirectory() as scratch:
+                photo_path = Path(scratch) / "photo"
+                try:
+                    objects.download_to(str(image_key), photo_path)
+                except objects.ObjectStoreError:
+                    if progress is not None:
+                        progress(done, len(entries))
+                    continue
+                photo = fidelity.measure_bytes(photo_path.read_bytes())
             finished = fidelity.measure_image(
                 fidelity.render_pdf_page(pdf, int(pdf_pages[entry.page_id]))
             )
@@ -1369,15 +1380,16 @@ def stored_prepared_files(record: Mapping[str, Any]) -> CloudBookFiles | None:
     docx = pdf = None
     pdf_pages: dict[str, int] = {}
     if record.get("docx_key"):
-        docx = objects.get_bytes(str(record["docx_key"]))
+        # Whole, not through the markers' 64 KiB door (EL-159).
+        docx = objects.get_whole(str(record["docx_key"]))
         if not docx:
             return None
     if record.get("pdf_key"):
-        pdf = objects.get_bytes(str(record["pdf_key"]))
+        pdf = objects.get_whole(str(record["pdf_key"]))
         if not pdf:
             return None
         if record.get("map_key"):
-            raw = objects.get_bytes(str(record["map_key"]))
+            raw = objects.get_whole(str(record["map_key"]))
             if raw:
                 try:
                     pdf_pages = {
