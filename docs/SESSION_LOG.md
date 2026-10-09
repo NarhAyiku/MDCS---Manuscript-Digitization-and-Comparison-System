@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-086 — 2026-10-09 07:17 GMT — Claude — session-end
+
+- **Repository:** `feature/idle-timeout` at `102811a` ("Log the merge housekeeping (S-084), and carry another window's S-085 so it is not lost"), working tree clean
+- **Done:** Merge housekeeping, second round. While the first round was being logged, PR #37 (feature/book-reader, another window, created 07:11) appeared CONFLICTING: it and PR #35 had both taken EL-156 in the same hour, and #35 landed first. That window's own worktree had already moved on to a stacked branch (feature/prepared-on-completion at e3ce03b), so feature/book-reader was free: checked it out in a worktree of my own (the shared checkout stayed on feature/idle-timeout throughout), merged origin/main, kept the splash window's EL-156, renumbered the viewer lesson EL-157 in docs/ERROR_LEARNING.md and in every file the branch changes (progress_view, store_adapter, cloud_pipeline, db, three test modules — the first two passes went file by file and missed citations; the third swept git diff --name-only origin/main...HEAD, and a tree-wide grep then found none outside the splash's own files). Three commits on their branch (a07603c merge, then two citation fixes), pushed, PR #37 annotated with what was done and why. Worktree removed afterwards. On my branch: the two uncommitted log entries (my S-084 and another window's S-085, a sale-price analysis) committed as 102811a so neither is lost; pushed.
+- **Verified:** In the worktree on the merged tree: tests/test_cloud_progress.py, test_cloud_pipeline_page.py, test_cloud_store_adapter.py, test_cloud_db.py -> 385 passed, 20 subtests. pyflakes on the two swept modules: only store_adapter's pre-existing unused import. gh pr list --state open after the pushes: #36 MERGEABLE/CLEAN; #37 recomputing at the time of writing, MERGEABLE on the previous check.
+- **Open / next:** Two PRs for the owner to merge: #36 (idle timeout) and #37 (the book reader, another window's). The stacked branch feature/prepared-on-completion will need origin/feature/book-reader merged into it before its own PR — its window should do that, since it holds the worktree. Owner's call: delete the two leftover branches named in S-084. Rule worth writing: a window takes its EL / ADR / T / step / S number at merge time, not at writing time, or renumbers at merge — four collisions today.
+- **Records updated:** This entry.
+
 ## S-085 — 2026-10-09 07:12 GMT — Claude — session-end
 
 - **Repository:** `feature/idle-timeout` at `487cc1e` ("Merge main into feature/idle-timeout after the splash went in"), working tree 1 modified
