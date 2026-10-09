@@ -52,6 +52,13 @@ _FILLING = "cloud_filling_{}"
 #: share the answer.
 _ADDING_TO = "cloud_adding_to_{}"
 _PREPARED_BOOK = "cloud_prepared_book_files"
+#: The last book-ready PDF this session had, with the stamp it was built
+#: for, kept after a correction drops ``_PREPARED_BOOK`` so the viewer can
+#: go on showing the finished page — marked as prepared before the
+#: correction — while the workers build the new copy (EL-160). One book at a
+#: time: a different book's copy replaces it, and leaving the open book
+#: drops it, so a session never holds two books' PDFs.
+_LAST_FINISHED = "cloud_last_finished_copy"
 #: What the assembler noticed about a finished book, per book id, with the
 #: book's ``updated_at`` it was true for. Building it is the whole assembly
 #: — about a minute on a 750-sheet book — and this page is redrawn on every
@@ -193,6 +200,7 @@ def _forget_open_book(book_id: str) -> None:
     for key in (
         _OPEN_BOOK,
         _UPLOAD_PAYLOAD,
+        _LAST_FINISHED,
         _CHECKED.format(book_id),
         _ADDING_TO.format(book_id),
     ):
@@ -931,40 +939,63 @@ def _render_review(
 USE_DETECTED_NAME = "Use this name"
 
 
-#: One finished page's rendering, kept per session so moving between pages
-#: of a checked book does not rasterise the same page twice.
-_FIDELITY_RENDERS = "cloud_fidelity_renders"
+def _finished_copy(book: dict) -> progress_view.FinishedCopy | None:
+    """The book-ready PDF the viewer shows the finished pages from (EL-160).
 
-
-def _finished_page_png(book_id: str, pdf: bytes, index: int) -> bytes:
-    from mdcs import fidelity
-
-    cache = st.session_state.get(_FIDELITY_RENDERS)
-    if not isinstance(cache, dict) or cache.get("book_id") != book_id:
-        cache = {"book_id": book_id}
-        st.session_state[_FIDELITY_RENDERS] = cache
-    key = int(index)
-    if key not in cache:
-        if len(cache) > 12:
-            for stale in [k for k in cache if k != "book_id"][:6]:
-                cache.pop(stale, None)
-        cache[key] = fidelity.image_png_bytes(fidelity.render_pdf_page(pdf, key))
-    return cache[key]
+    The copy in hand — stored by the workers or built in this browser — is
+    the one shown, and is remembered under ``_LAST_FINISHED``. When a
+    correction has dropped it (``_forget_prepared``) or the stamp has moved
+    under it (``_offer_stored_files``), the remembered copy is handed over
+    marked stale, so the page a person just corrected keeps its finished
+    rendering beside the photograph, with a line saying a new copy is on
+    its way, instead of falling back to bare text. Nothing is fetched from
+    the bucket for this: a stale copy that is not already in the session is
+    simply not shown.
+    """
+    book_id = str(book["id"])
+    prepared = st.session_state.get(_PREPARED_BOOK)
+    if (
+        isinstance(prepared, dict)
+        and prepared.get("book_id") == book_id
+        and prepared.get("pdf")
+        and prepared.get("pdf_pages")
+    ):
+        copy = progress_view.FinishedCopy(
+            pdf=prepared["pdf"],
+            pdf_pages=dict(prepared["pdf_pages"]),
+            stale=False,
+            stamp=str(prepared.get("stamp") or ""),
+        )
+        st.session_state[_LAST_FINISHED] = {"book_id": book_id, "copy": copy}
+        return copy
+    held = st.session_state.get(_LAST_FINISHED)
+    if isinstance(held, dict) and held.get("book_id") == book_id:
+        copy = held.get("copy")
+        if isinstance(copy, progress_view.FinishedCopy):
+            return copy._replace(stale=True)
+    return None
 
 
 def _render_fidelity(book: dict) -> dict[int, dict]:
-    """Every finished page beside the photograph it was read from, scored.
+    """How the finished pages measure up against their photographs, in one
+    line, with the pages below the line one click away.
 
     Returns the scores it read (sheet → payload), so the viewer below can
-    stop at the low ones without asking the database a second time.
+    stop at the low ones and show each page's score beneath its finished
+    rendering without asking the database a second time.
 
     The owner's question — does the page that comes out look like the page
     that went in? — answered page by page with a number and a sentence
     (``mdcs.fidelity``), not asserted. The check needs the prepared PDF,
     because the finished page is measured from a rendering of it; the
     results are kept on the pages' rows, so a book checked once shows its
-    scores on every later visit, and the side-by-side needs the PDF only
-    for the finished page's picture.
+    scores on every later visit.
+
+    This section used to carry a page dropdown and its own photograph /
+    finished-page pair. The viewer under the book is that pair now, for
+    every page as it is turned to (EL-160), so the dropdown went: the page
+    being looked at is the page being judged, and a flagged page named
+    here is a button that turns the viewer to it.
     """
 
     from mdcs import fidelity
@@ -1046,41 +1077,25 @@ def _render_fidelity(book: dict) -> dict[int, dict]:
         line += f": pages {shown}" + (f" and {more} more" if more > 0 else "")
     st.caption(line)
 
-    def label(number: int) -> str:
-        payload = stored[number]
-        printed = payload.get("printed_number")
-        score = int(payload.get("score", 0))
-        text = f"Page {printed if printed is not None else number} · {score}/100"
-        return text + (" · look here" if score < fidelity.FLAG_BELOW else "")
-
-    chosen = st.selectbox(
-        "Page",
-        numbers,
-        index=numbers.index(flagged[0]) if flagged else 0,
-        format_func=label,
-        key="cloud_fidelity_page",
-    )
-    payload = stored[chosen]
-    photo_column, page_column = st.columns(2, gap="medium")
-    with photo_column:
-        st.caption("The photograph")
-        image_key = payload.get("image_key")
-        if image_key:
-            st.image(progress_view.image_url(str(image_key)), width="stretch")
-        else:
-            st.caption("No photograph is stored for this page.")
-    with page_column:
-        st.caption("The finished page")
-        if pdf and payload.get("pdf_page") is not None:
-            st.image(
-                _finished_page_png(book_id, pdf, int(payload["pdf_page"])),
+    if flagged:
+        # One button per flagged page, as many as the line names. Each sets
+        # the viewer's own chosen page, so there is one place the current
+        # page lives (progress_view.go_to_sheet).
+        named = flagged[:_NAMED_PAGES]
+        columns = st.columns(len(named))
+        for column, number in zip(columns, named):
+            printed = stored[number].get("printed_number")
+            column.button(
+                f"Page {printed if printed is not None else number}",
+                key=f"cloud_fidelity_go_{book_id}_{number}",
                 width="stretch",
+                help=(
+                    f"{int(stored[number].get('score', 0))} of 100. Shows "
+                    "this page beside its photograph in the viewer below."
+                ),
+                on_click=progress_view.go_to_sheet,
+                args=(book_id, number),
             )
-        else:
-            st.caption("Prepare the book-ready files to see the finished page here.")
-    st.markdown(f"**{int(payload.get('score', 0))} of 100**")
-    for note in payload.get("notes", []):
-        st.markdown(f"- {note}")
     return stored
 
 
@@ -1511,6 +1526,7 @@ def render(store=None) -> None:
         if st.button("← All books", key="cloud_back", width="stretch"):
             st.session_state.pop(_OPEN_BOOK, None)
             _forget_prepared(str(book["id"]))
+            st.session_state.pop(_LAST_FINISHED, None)
             st.session_state.pop(_ADDING_TO.format(book["id"]), None)
             st.session_state.pop(_FILLING.format(book["id"]), None)
             st.rerun()
@@ -1582,6 +1598,15 @@ def render(store=None) -> None:
     # first — and "Next page to check" also stops at the sheets whose
     # finished page scored below the line (EL-157).
     review = _known_review(book)
+    # The book-ready PDF, when the page has one, so each sheet is shown as
+    # the finished book sets it beside its photograph (EL-160). Only a
+    # finished book has one; a book being read is handed nothing and its
+    # strip is drawn as before, with nothing rendered on the poll.
+    finished = (
+        _finished_copy(book)
+        if status in {"failed", "complete"} and incomplete is None
+        else None
+    )
     progress_view.render_book_dashboard(
         str(book["id"]),
         advance=incomplete is None,
@@ -1589,6 +1614,8 @@ def render(store=None) -> None:
         on_page_changed=lambda: _on_page_changed(str(book["id"])),
         order=review.order if review is not None else None,
         flagged_pages=_low_scoring(scores),
+        finished=finished,
+        scores=scores,
     )
 
     if incomplete is None and str(book.get("status")) in {"failed", "complete"}:

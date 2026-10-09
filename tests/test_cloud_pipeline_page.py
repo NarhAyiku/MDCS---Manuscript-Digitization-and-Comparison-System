@@ -1347,9 +1347,20 @@ class FidelityTests(ConfiguredTests):
 
         captions = " ".join(caption.value for caption in app.caption)
         self.assertIn("1 pages measured", captions)
-        self.assertIn("The photograph", captions)
-        self.assertIn("The finished page", captions)
-        self.assertEqual(len(app.selectbox(key="cloud_fidelity_page").options), 1)
+        # EL-160: the section's own page dropdown and photograph /
+        # finished-page pair are gone. The viewer under the book is that
+        # pair now, for whichever page is turned to, so what this asserts
+        # is that the viewer shows the finished page rendered from the PDF
+        # built a moment ago — not a selectbox that no longer exists.
+        self.assertEqual(
+            [box for box in app.selectbox if box.key == "cloud_fidelity_page"], []
+        )
+        finished = [
+            image
+            for image in app.get("image")
+            if image.proto.imgs and image.proto.imgs[0].caption == "The finished page"
+        ]
+        self.assertEqual(len(finished), 1)
 
 
 if __name__ == "__main__":  # pragma: no cover
