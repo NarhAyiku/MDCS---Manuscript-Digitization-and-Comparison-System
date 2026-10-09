@@ -8,7 +8,7 @@ point.
 | What it is | Six static pages | The Streamlit workspace |
 | Where | `https://mdcs.onrender.com/` and the five other pages | `https://mdcs.onrender.com/?app=…`, the same address |
 | Served by | Caddy, from `site/`, inside the `mdcs` container | Streamlit, beside it, proxied by Caddy |
-| JavaScript a visitor downloads | none (two short inline scripts: the appearance switch and the scroll reveal) | roughly 2.1 MB before anything is drawn |
+| JavaScript a visitor downloads | none (two short inline scripts: the appearance switch with the scroll reveal and the splash) | roughly 2.2 MB before anything is drawn — prefetched by the home page, and the MDCS splash stands in front of the wait |
 | Who may read it | anyone, including crawlers | account holders only (`noindex`, `robots.txt`) |
 | Built from | `site_src/`, by `scripts/build_site.py` | the repository, by the Dockerfile |
 
@@ -186,19 +186,83 @@ the stylesheet asks for is published and that the licence is beside them.
 Everything is derived from `assets/branding` and `assets/landing`, so the
 site's icon is the application's icon. The output is committed.
 
+## The moment between a door and the workspace
+
+A door on the home page is a plain link, so every click is a full page load
+of the application's shell: 7 KB of HTML that says nothing, then about
+2.2 MB of JavaScript (670 KB compressed, 71 files), then a WebSocket, then
+the script's first element. Until 2026-10-09 the visitor watched the
+framework's own placeholder for all of it — grey bars on a near-black page
+if the machine was set to dark, since the framework paints its stock palette
+until the server has answered — and nothing at all for the first half
+second, which is how long the framework waits before drawing even the bars.
+
+Now `mdcs/splash.py` describes one splash — the seal, the name, the full
+name, "Opening the Manuscript Workspace…" or "…the E-Book Studio…", a thin
+moving rail — and two pages carry it:
+
+- **The application's shell.** `scripts/brand_app_shell.py` writes the
+  splash's stylesheet into the head and the splash itself first in the body,
+  so the browser paints it from the HTML alone, before a byte of the bundle
+  has arrived (about 30 ms after navigation on a fast link). A few lines of
+  script take it down, with a fade, once an element with height stands in
+  the main area or the sidebar — the stylesheet block the application emits
+  first has none — or a dialog has opened (Streamlit's "cannot connect" must
+  never be hidden behind the seal), or fifteen seconds have passed. The
+  framework's placeholder is retired by one CSS rule, and the page's own
+  background is the appearance's colour, so neither the instant before the
+  splash is laid out nor the instant after it has faded is white or black.
+- **The public pages.** Every page carries the same splash hidden, and a
+  plain left click on a door shows it before the browser leaves — so the
+  moment before the shell arrives looks the same as the moment after, and
+  the hand-over between the two documents is invisible. A modified click
+  (new tab) shows nothing; a return to the page from the browser's cache
+  hides it again.
+
+The appearance is settled before the first paint by the same rule the pages
+use: the `mdcs-theme` cookie, then the older `localStorage` key, then the
+machine's own setting. A visitor who chose Dark never sees a cream flash and
+one who chose Light never sees a black one.
+
+The home page also **prefetches the bundle**. Because the site and the
+application share an origin, `site/index.html` can carry one
+`<link rel="prefetch" … crossorigin>` for each file the shell will ask for,
+so the click lands on a warm cache and the splash is up for a fraction of a
+second rather than seconds. The file names are content-hashed and
+`requirements.txt` does not pin Streamlit, so the links are written when the
+image is built — the only moment the installed copy can be read — into the
+slot `<!-- MDCS app prefetch -->` that `scripts/build_site.py` leaves on the
+home page alone (the privacy notice has no reason to pull two megabytes).
+`crossorigin` matters: the shell requests its modules that way, and a
+prefetch made without it lands in a different cache slot and is fetched
+again. Safari ignores `rel="prefetch"`; it loses nothing but the head start.
+Prerendering the application (Speculation Rules) was considered and
+rejected: a prerendered page opens a WebSocket and runs `app.py`, creating a
+session for every visitor who hovers.
+
+`[data-testid="stAppSkeleton"]`, `stMain`, `stSidebar`, `stElementContainer`
+and `stDialog` are the framework's own test hooks and have been stable
+across its 1.4x–1.6x releases; `tests/test_site.py` runs the rewrite against
+the installed shell so a release that moves the anchors fails there first.
+
 ## Changing the application's shell
 
 `scripts/brand_app_shell.py` rewrites Streamlit's installed `index.html` so
-the served document carries MDCS's title, description, social card, and a
-`noindex` directive. The Dockerfile runs it during the image build, then runs
-it again with `--check`, so a Streamlit upgrade that changes the shell's shape
-fails the build instead of quietly restoring the framework's name.
+the served document carries MDCS's title, description, social card, a
+`noindex` directive, and the splash above; and it writes the bundle's
+prefetch links into the built home page (`MDCS_SITE_DIR`, default `site/`).
+The Dockerfile runs it during the image build, then runs it again with
+`--check`, so a Streamlit upgrade that changes the shell's shape fails the
+build instead of quietly restoring the framework's name — or its grey
+placeholder.
 
 To apply it to a local checkout — which makes local match production:
 
     .venv/bin/python scripts/brand_app_shell.py
 
 It is idempotent, and `pip install --force-reinstall streamlit` undoes it.
+Run it against a *copy* of `site/` (`MDCS_SITE_DIR=…`) unless you mean to
+commit the links: the committed home page carries the slot, not the links.
 
 ## Still owed by a person, not by the code
 

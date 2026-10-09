@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-10-09 (Africa/Accra)** — EL-155 added (the person saw the framework's traceback and its 502 dialog; now one calm message with a reference, and a reconnecting notice); EL-154 added (the fidelity columns were never created on the live database, and the whole finished-book page crashed with the section that read them); **2026-10-08 (Africa/Accra)** — EL-153 added (the review page said everything at one weight, twice, and `str()` erased the notice tiers); EL-152 added (a column declared only in an alter block is one the schema guard cannot see); **2026-10-08 (Africa/Accra)** — EL-151 added (all three pages ever lost died in the schema; the reading order is now repaired, not demanded); **2026-10-08 (Africa/Accra)** — EL-150 added (a bounding box 3.8% past the page edge threw away a read page, and a book with a gap is a draft); **2026-10-08 (Africa/Accra)** — EL-149 added (the sign-in cookie never reached a browser: st.iframe refuses height=0 and the error was swallowed); **2026-10-08 (Africa/Accra)** — EL-148 added (.dockerignore still excluded site/ from the image); **2026-10-08 (Africa/Accra)** — EL-146 and EL-147 added (render.yaml is live configuration; a binary copied from another image carried a capability Render refuses); **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
+Last reviewed: **2026-10-09 (Africa/Accra)** — EL-156 added (the blank dark page after a door was the browser's wait, not the script's; a ready hook on DOMContentLoaded waits for the whole bundle); **2026-10-08 (Africa/Accra)** — EL-153 added (the review page said everything at one weight, twice, and `str()` erased the notice tiers); EL-152 added (a column declared only in an alter block is one the schema guard cannot see); **2026-10-08 (Africa/Accra)** — EL-151 added (all three pages ever lost died in the schema; the reading order is now repaired, not demanded); **2026-10-08 (Africa/Accra)** — EL-150 added (a bounding box 3.8% past the page edge threw away a read page, and a book with a gap is a draft); **2026-10-08 (Africa/Accra)** — EL-149 added (the sign-in cookie never reached a browser: st.iframe refuses height=0 and the error was swallowed); **2026-10-08 (Africa/Accra)** — EL-148 added (.dockerignore still excluded site/ from the image); **2026-10-08 (Africa/Accra)** — EL-146 and EL-147 added (render.yaml is live configuration; a binary copied from another image carried a capability Render refuses); **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day Earlier: **2026-10-09 (Africa/Accra)** — EL-155 added (the person saw the framework's traceback and its 502 dialog; now one calm message with a reference, and a reconnecting notice); EL-154 added (the fidelity columns were never created on the live database, and the whole finished-book page crashed with the section that read them); **2026-10-08 (Africa/Accra)** — EL-153 added (the review page said everything at one weight, twice, and `str()` erased the notice tiers); EL-152 added (a column declared only in an alter block is one the schema guard cannot see); **2026-10-08 (Africa/Accra)** — EL-151 added (all three pages ever lost died in the schema; the reading order is now repaired, not demanded); **2026-10-08 (Africa/Accra)** — EL-150 added (a bounding box 3.8% past the page edge threw away a read page, and a book with a gap is a draft); **2026-10-08 (Africa/Accra)** — EL-149 added (the sign-in cookie never reached a browser: st.iframe refuses height=0 and the error was swallowed); **2026-10-08 (Africa/Accra)** — EL-148 added (.dockerignore still excluded site/ from the image); **2026-10-08 (Africa/Accra)** — EL-146 and EL-147 added (render.yaml is live configuration; a binary copied from another image carried a capability Render refuses); **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -4675,8 +4675,48 @@ close-up-check failure.
   Streamlit sentences and a delete dialog. The rule is in
   ENGINEERING_RULES: nobody using MDCS sees a traceback, a type, a status
   code or a framework name.
+## EL-156 — The blank dark page after a door was the browser's wait, and a "ready" hook on DOMContentLoaded waited for the whole bundle (2026-10-09)
 
-## EL-156 — A viewer built for watching a book arrive opened on the newest page when the job had become reading the book (2026-10-09)
+- **Date:** 2026-10-09
+- **Status:** Fixed on `feature/app-splash`, not merged
+- **Area:** The application's shell (`scripts/brand_app_shell.py`,
+  `mdcs/splash.py`), the public home page (`scripts/build_site.py`)
+- **Observation:** The owner clicked "Preserve a manuscript" and saw, for
+  seconds, a near-black page with a few grey bars and nothing that said
+  MDCS. On a light machine it was a cream blank instead.
+- **Evidence:** The script's first run is 10 ms (AppTest, warm), so the
+  server was not the wait. The browser was: Streamlit's shell is 7 KB with
+  an empty `<div id="root">`, the bundle it then loads is 2.2 MB in 71
+  files, the socket follows, and the framework's own placeholder
+  (`stAppSkeleton`) is not drawn until 500 ms have passed and is painted in
+  the stock palette because `config.toml`'s colours only arrive in the
+  socket's first message. Streamlit serves the bundle uncompressed on
+  purpose and expects the proxy to compress; Caddy's `encode` does, so
+  670 KB travels. Nothing in the script could shorten what happens before
+  the script runs.
+  Then, in the first cut of the fix, a throttled load showed "Opening
+  MDCS…" instead of "Opening the E-Book Studio…" for the whole load: the
+  splash script waited for `DOMContentLoaded` before naming the product,
+  and a `<script type="module">` holds that event back until it has
+  downloaded and run — so the hook that was to run first ran last.
+- **Learning:** (1) When a page is blank, measure where the time goes
+  before touching the script; here the only document MDCS controls before
+  the bundle is the shell it already rewrites, so that is where the fix
+  had to live. (2) `DOMContentLoaded` is not "the HTML has arrived" on a
+  page with module scripts; an inline script placed after the element it
+  needs can simply run. (3) A branded local shell (the documented way to
+  make local match production) versions the favicon's address, and the
+  proxy test compared the whole `href`; it had been failing on every
+  branded checkout, and the fix is to compare the path.
+- **Prevention / next check:** the splash's dismisser runs the moment its
+  element exists; `tests/test_site.py` runs the rewrite against the
+  installed shell (a moved anchor fails there before the image) and reads
+  the favicon's path without its query. The headless-Chrome timeline
+  (scratchpad `cdp/timeline.mjs`, documented in the session log) is the
+  way to see the first 300 ms of a load; keep it when the shell changes
+  again.
+
+## EL-157 — A viewer built for watching a book arrive opened on the newest page when the job had become reading the book (2026-10-09)
 
 - **Date:** 2026-10-09
 - **Status:** Resolved in code (branch `feature/book-reader`)

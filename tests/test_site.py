@@ -336,7 +336,9 @@ class OneOriginTests(unittest.TestCase):
         index = (Path(streamlit.__file__).parent / "static" / "index.html").read_text(
             encoding="utf-8"
         )
-        for ref in set(re.findall(r'(?:src|href)="\./([^"/]+)"', index)):
+        # A branded local shell (docs/WEBSITE.md) versions the favicon's
+        # address; the file the proxy must forward is the path alone.
+        for ref in set(re.findall(r'(?:src|href)="\./([^"/?]+)(?:\?[^"]*)?"', index)):
             with self.subTest(file=ref):
                 self.assertIn(f"/{ref}", self.forwarded)
 
@@ -411,6 +413,9 @@ class HomeCarriesTheLandingTests(unittest.TestCase):
 
     def test_the_home_page_says_less(self) -> None:
         text = re.sub(r"<(script|style)\b.*?</\1>", " ", self.home, flags=re.S | re.I)
+        # The splash is carried hidden and shown only once a door is clicked;
+        # its words are not words the page says.
+        text = re.sub(r'<div id="mdcs-splash"[^>]*hidden>.*?\n</div>', " ", text, flags=re.S)
         body = re.search(r"<body\b.*?</body>", text, re.S | re.I).group(0)
         words = html.unescape(re.sub(r"<[^>]+>", " ", body)).split()
         self.assertLessEqual(len(words), 650, len(words))
@@ -582,7 +587,14 @@ class AppShellTests(unittest.TestCase):
         "<!DOCTYPE html>\n<html lang='en'>\n  <head>\n"
         '    <link rel="shortcut icon" href="./favicon.png" />\n\n'
         "    <title>Streamlit</title>\n\n"
-        "    <!-- initialize -->\n  </head>\n</html>\n"
+        "    <!-- initialize -->\n"
+        '    <script type="module" crossorigin src="./static/js/index.AbC.js"></script>\n'
+        '    <link rel="modulepreload" crossorigin href="./static/js/chunk.DeF.js">\n'
+        '    <link rel="stylesheet" crossorigin href="./static/css/index.GhI.css">\n'
+        "  </head>\n  <body>\n"
+        "    <noscript>You need to enable JavaScript to run this app.</noscript>\n"
+        '    <div id="root"></div>\n'
+        "  </body>\n</html>\n"
     )
 
     def test_the_title_stops_naming_the_framework(self) -> None:
@@ -608,6 +620,105 @@ class AppShellTests(unittest.TestCase):
     def test_it_refuses_a_shell_it_does_not_recognise(self) -> None:
         with self.assertRaises(SystemExit):
             brand_app_shell.rebrand("<html><head></head></html>", "https://mdcs.test")
+
+    def test_it_refuses_a_shell_with_nowhere_to_put_the_splash(self) -> None:
+        with self.assertRaises(SystemExit):
+            brand_app_shell.rebrand(
+                "<html><head><title>Streamlit</title></head></html>",
+                "https://mdcs.test",
+            )
+
+    # --- the splash ---------------------------------------------------------
+
+    def test_the_splash_is_the_first_thing_in_the_body(self) -> None:
+        result = brand_app_shell.rebrand(self.SHELL, "https://mdcs.test")
+        body = result[result.index("<body>") :]
+        self.assertLess(body.index('id="mdcs-splash"'), body.index('id="root"'))
+        self.assertNotIn(" hidden", body[: body.index('id="root"')])
+
+    def test_the_splash_style_comes_after_the_frameworks_stylesheet(self) -> None:
+        result = brand_app_shell.rebrand(self.SHELL, "https://mdcs.test")
+        head = result[: result.index("</head>")]
+        self.assertLess(head.index("index.GhI.css"), head.index("#mdcs-splash{"))
+        self.assertIn('[data-testid="stAppSkeleton"]{display:none !important}', head)
+
+    def test_the_shell_script_takes_the_splash_down_on_the_first_element(self) -> None:
+        result = brand_app_shell.rebrand(self.SHELL, "https://mdcs.test")
+        self.assertIn('[data-testid="stElementContainer"]', result)
+        self.assertIn('[role="dialog"]', result)
+        self.assertIn("mdcs-theme=(system|light|dark)", result)
+
+    def test_the_splash_survives_a_second_run_once(self) -> None:
+        once = brand_app_shell.rebrand(self.SHELL, "https://mdcs.test")
+        twice = brand_app_shell.rebrand(once, "https://mdcs.test")
+        self.assertEqual(once, twice)
+        self.assertEqual(twice.count('id="mdcs-splash"'), 1)
+        self.assertEqual(twice.count("#mdcs-splash{position:fixed"), 1)
+
+    # --- the home page prefetches the bundle ----------------------------------
+
+    PAGE = (
+        "<!doctype html>\n<html>\n  <head>\n    <title>MDCS</title>\n"
+        f"    {brand_app_shell.PREFETCH_SLOT}\n  </head>\n  <body></body>\n</html>\n"
+    )
+
+    def test_the_shells_bundle_files_are_read_in_order(self) -> None:
+        self.assertEqual(
+            brand_app_shell.shell_assets(self.SHELL),
+            ["/static/js/index.AbC.js", "/static/js/chunk.DeF.js", "/static/css/index.GhI.css"],
+        )
+
+    def test_the_home_page_prefetches_every_file_the_shell_loads(self) -> None:
+        result = brand_app_shell.add_prefetch(self.PAGE, self.SHELL)
+        self.assertNotIn(brand_app_shell.PREFETCH_SLOT, result)
+        self.assertIn(
+            '<link rel="prefetch" href="/static/js/index.AbC.js" as="script" crossorigin />',
+            result,
+        )
+        self.assertIn(
+            '<link rel="prefetch" href="/static/js/chunk.DeF.js" as="script" crossorigin />',
+            result,
+        )
+        self.assertIn(
+            '<link rel="prefetch" href="/static/css/index.GhI.css" as="style" crossorigin />',
+            result,
+        )
+
+    def test_a_rebuilt_image_replaces_the_links_rather_than_repeating_them(self) -> None:
+        once = brand_app_shell.add_prefetch(self.PAGE, self.SHELL)
+        newer = self.SHELL.replace("index.AbC.js", "index.XyZ.js")
+        twice = brand_app_shell.add_prefetch(once, newer)
+        self.assertEqual(twice.count('rel="prefetch"'), 3)
+        self.assertIn("index.XyZ.js", twice)
+        self.assertNotIn("index.AbC.js", twice)
+        self.assertEqual(twice, brand_app_shell.add_prefetch(twice, newer))
+
+    def test_a_page_without_the_slot_is_left_alone(self) -> None:
+        page = self.PAGE.replace(brand_app_shell.PREFETCH_SLOT, "")
+        self.assertEqual(brand_app_shell.add_prefetch(page, self.SHELL), page)
+
+    def test_a_shell_naming_no_bundle_stops_the_build(self) -> None:
+        with self.assertRaises(SystemExit):
+            brand_app_shell.add_prefetch(self.PAGE, "<html><head></head></html>")
+
+    def test_the_committed_home_page_carries_the_slot_and_the_others_do_not(self) -> None:
+        site = ROOT / "site"
+        self.assertIn(
+            brand_app_shell.PREFETCH_SLOT, (site / "index.html").read_text(encoding="utf-8")
+        )
+        for path in site.rglob("*.html"):
+            if path == site / "index.html":
+                continue
+            with self.subTest(page=path):
+                self.assertNotIn(brand_app_shell.PREFETCH_SLOT, path.read_text(encoding="utf-8"))
+
+    def test_the_installed_shell_is_one_this_script_understands(self) -> None:
+        """Run against the real file, unchanged on disk, so a Streamlit
+        upgrade that moves the anchors fails here before it fails the image."""
+        shell = brand_app_shell.shell_path().read_text(encoding="utf-8")
+        result = brand_app_shell.rebrand(shell, "https://mdcs.test")
+        self.assertIn('id="mdcs-splash"', result)
+        self.assertGreaterEqual(len(brand_app_shell.shell_assets(shell)), 2)
 
 
 if __name__ == "__main__":

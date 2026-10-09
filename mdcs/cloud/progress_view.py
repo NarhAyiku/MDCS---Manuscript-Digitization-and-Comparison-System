@@ -79,7 +79,7 @@ _LAST_ADVANCE_KEY = "_cloud_last_advance"
 #: once per version of the book, not once per page turn.
 _SHEET_ORDER_KEY = "_cloud_sheet_order"
 
-#: Session keys, per book, for the reader under a finished book (EL-156):
+#: Session keys, per book, for the reader under a finished book (EL-157):
 #: which way the viewer was last drawn, what was typed into "Go to page",
 #: and the one-line answer to a jump that could not be made.
 _MODE_KEY = "cloud_page_mode_{}"
@@ -681,7 +681,7 @@ def _render_recent_pages(book_id: str) -> None:
     Newest page first, the arrows walking the two dozen that finished most
     recently. This is the poll's shape and it is deliberately unchanged by
     the whole-book reader below it: one light query, no document, every
-    two or three seconds (EL-156).
+    two or three seconds (EL-157).
     """
     finished = db.completed_pages(book_id, limit=RECENT_PAGE_LIMIT)
     if not finished:
@@ -894,7 +894,7 @@ def _render_whole_book(
     flagged_pages: Collection[int],
     on_page_changed: Callable[[], None] | None,
 ) -> None:
-    """The book itself, under a book that has finished (EL-156).
+    """The book itself, under a book that has finished (EL-157).
 
     What the owner asked for, in their words: "it should first take you to
     page 1 — the beginning of the book, the cover — so that you see where
@@ -1108,7 +1108,7 @@ def render_book_dashboard(
     every three seconds is not an editor.
 
     Once the panel has stopped polling it also stops being a strip of the
-    latest pages and becomes the book (EL-156): it opens on the first sheet
+    latest pages and becomes the book (EL-157): it opens on the first sheet
     — the front cover when the assembler recognised one — and the arrows
     walk every sheet in the order the finished book has them. ``order`` is
     that order, as :func:`mdcs.cloud.store_adapter.reading_order` reads it

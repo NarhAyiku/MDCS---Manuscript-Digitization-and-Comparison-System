@@ -551,7 +551,7 @@ def ordered_dashboard_script(order=None, flagged_pages=()) -> None:
 
 
 class ReadingTheFinishedBookTests(DashboardCase):
-    """Once a book is finished, the viewer is the book (EL-156).
+    """Once a book is finished, the viewer is the book (EL-157).
 
     The owner's words: "it should first take you to page 1 — the beginning
     of the book, the cover — so that you see where it starts from", then
