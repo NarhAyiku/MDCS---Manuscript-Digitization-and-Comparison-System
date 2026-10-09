@@ -172,10 +172,11 @@ DONE. Nothing here is approved for work until the owner says so.
 - **Owner's words:** "users do not need to see all of this" — the red traceback box and the "Connection failed with status 502" dialog. Research asked for: how professionals and large companies do it.
 - **Done:** one calm message with a reference (detail in the log), production hides tracebacks, the 502 retry dialog reads "Reconnecting…" and clears itself. Rule in ENGINEERING_RULES. Suite 1,473 passed.
 ### T-034 — No blank page between a door and the workspace (owner, 2026-10-09)
-- **Priority:** P1 · **Status:** DONE — live 2026-10-09 07:02 GMT at `1a80271` (PR #35; BUILD_STATUS step 38; EL-156; ADR-019).
+- **Priority:** P1 · **Status:** DONE — live 2026-10-09 07:03 GMT at `eae94d3` (PR #35, merged by the owner; proved live 07:40 GMT) (BUILD_STATUS step 38; EL-156; ADR-019).
 - **Owner's words:** "this blank page comes up … put the logo and the MDCS there, or make it load right into it … everything should be fast so that clients don't see that blank, dark, empty space."
 - **Done:** an MDCS splash in the shell and on the public pages (`mdcs/splash.py`), the framework's placeholder retired, the bundle prefetched from the home page at image build; proved in headless Chrome in both appearances and with the cookie overriding the machine. Suite 1,492 passed, 229 subtests. Research (Streamlit source, forum, Caddy docs) recorded in the session log.
-- **Still open:** the first look at mdcs.onrender.com after the merge is the proof on a real link from Accra; and Safari gets no head start (it ignores `rel="prefetch"`).
+- **Seen live:** splash at 370-470 ms, bundle by 1.4 s, sign-in page drawn at 3.0-4.8 s. Safari gets no head start (it ignores `rel="prefetch"`).
+- **Next:** the 1.6-3.4 s the live script takes between the bundle and its first visible element, on the sign-in path; the splash covers it, the owner's 'everything should be fast' does not stop at the splash.
 
 ### T-035 — Sign-ins end on their own after a while unused (owner, 2026-10-09)
 - **Priority:** P1 · **Status:** DONE — live 2026-10-09 07:23 GMT at `9112aa1` (PR #36, merged on the owner's word; BUILD_STATUS step 39; ADR-020).

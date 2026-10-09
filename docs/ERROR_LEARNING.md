@@ -4685,7 +4685,7 @@ close-up-check failure.
 ## EL-156 — The blank dark page after a door was the browser's wait, and a "ready" hook on DOMContentLoaded waited for the whole bundle (2026-10-09)
 
 - **Date:** 2026-10-09
-- **Status:** Fixed on `feature/app-splash`, not merged
+- **Status:** Fixed; live 2026-10-09 07:03 GMT at `eae94d3` (PR #35), proved live 07:40 GMT
 - **Area:** The application's shell (`scripts/brand_app_shell.py`,
   `mdcs/splash.py`), the public home page (`scripts/build_site.py`)
 - **Observation:** The owner clicked "Preserve a manuscript" and saw, for
