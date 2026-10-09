@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cloud_fakes import FakeDatabase, FakeObjectStore  # noqa: E402
 
 from mdcs.cloud import db, library, objects, progress_view  # noqa: E402
+from mdcs.cloud.store_adapter import PageStop  # noqa: E402
 
 
 def advancing_dashboard_script() -> None:
@@ -526,9 +527,254 @@ class CorrectionTests(DashboardCase):
             book_id=self.book_id, page_number=2, error="refused"
         )
         app = self.run_app()
-        # The newest finished page is shown, and it is the failed one.
+        # The finished book opens at its first sheet, which was read; the
+        # failed sheet is the next page to check, and it has no editor.
+        self.assertFalse(app.warning)
+        app.button(key=f"cloud_page_next_check_{self.book_id}").click().run()
+        self.assertEqual(list(app.exception), [])
         self.assertTrue(app.warning)
         self.assertNotIn("Correct this page", self.labels(app))
+
+
+def ordered_dashboard_script(order=None, flagged_pages=()) -> None:
+    """The dashboard as the pipeline page draws it under a finished book:
+    told the book's order by the review, and which sheets scored low."""
+    from mdcs.cloud import progress_view
+
+    progress_view.render_book_dashboard(
+        "book-1",
+        poll_seconds=60.0,
+        advance=False,
+        order=order,
+        flagged_pages=flagged_pages,
+    )
+
+
+class ReadingTheFinishedBookTests(DashboardCase):
+    """Once a book is finished, the viewer is the book (EL-157).
+
+    The owner's words: "it should first take you to page 1 — the beginning
+    of the book, the cover — so that you see where it starts from", then
+    let you "scroll through the book or skip through page by page, to see
+    where you need correction".
+    """
+
+    def finish(self, pages: int) -> None:
+        # The base case stubs five sheets; a longer book needs the rest.
+        self.database.create_page_stubs(
+            self.book_id,
+            [
+                db.PageStub(page_number=n, source_key="k", source_index=n - 1)
+                for n in range(6, pages + 1)
+            ],
+        )
+        for number in range(1, pages + 1):
+            self.read_page(number, f"sheet {number} text")
+        self.database.set_book_status(
+            self.book_id, "complete", total_pages=pages
+        )
+
+    @staticmethod
+    def stop(number: int, label: str = "", **flags) -> PageStop:
+        return PageStop(
+            page_number=number,
+            label=label,
+            is_cover=flags.get("is_cover", False),
+            unreadable=flags.get("unreadable", 0),
+            warnings=flags.get("warnings", 0),
+            unread=flags.get("unread", False),
+        )
+
+    def run_with(self, order=None, flagged_pages=()) -> AppTest:
+        app = AppTest.from_function(
+            ordered_dashboard_script,
+            kwargs={"order": order, "flagged_pages": flagged_pages},
+            default_timeout=30,
+        ).run()
+        self.assertEqual(list(app.exception), [])
+        return app
+
+    def shown(self, app: AppTest) -> str:
+        return app.text_area[0].value
+
+    def captions(self, app: AppTest) -> str:
+        return " ".join(caption.value for caption in app.caption)
+
+    # -- where it opens ----------------------------------------------------
+
+    def test_a_book_still_being_read_opens_on_the_newest_page(self) -> None:
+        self.read_page(1, "the first page")
+        self.read_page(4, "the fourth page")
+        app = self.run_app()
+        self.assertEqual(self.shown(app), "the fourth page")
+        self.assertIn("Page 4", self.markdown_text(app))
+
+    def test_a_finished_book_opens_on_its_first_sheet(self) -> None:
+        self.finish(3)
+        app = self.run_with()
+        self.assertEqual(self.shown(app), "sheet 1 text")
+        self.assertIn("Sheet 1", self.markdown_text(app))
+        self.assertIn("1 of 3", self.markdown_text(app))
+
+    def test_a_finished_book_opens_on_its_cover_when_one_was_recognised(
+        self,
+    ) -> None:
+        self.finish(3)
+        # The assembler put the photograph of the cover — sheet 2 — first.
+        order = [self.stop(2, is_cover=True), self.stop(1, "i"), self.stop(3, "1")]
+        app = self.run_with(order)
+        self.assertEqual(self.shown(app), "sheet 2 text")
+        self.assertIn("Sheet 2", self.markdown_text(app))
+        self.assertIn("1 of 3", self.markdown_text(app))
+        app.button(key=f"cloud_page_forward_{self.book_id}").click().run()
+        self.assertEqual(self.shown(app), "sheet 1 text")
+        self.assertIn("Page i · sheet 1", self.markdown_text(app))
+
+    def test_the_page_left_open_while_reading_is_not_where_the_book_opens(
+        self,
+    ) -> None:
+        # While the book was being read the viewer was left on sheet 3;
+        # the finished book still opens at the beginning.
+        self.finish(3)
+        app = AppTest.from_function(
+            ordered_dashboard_script, kwargs={"order": None}, default_timeout=30
+        )
+        app.session_state[f"cloud_page_choice_{self.book_id}"] = 3
+        app.session_state["cloud_page_mode_book-1"] = "recent"
+        app.run()
+        self.assertEqual(list(app.exception), [])
+        self.assertEqual(self.shown(app), "sheet 1 text")
+
+    def test_before_the_review_exists_the_sheets_are_walked_in_sheet_order_and_it_says_so(
+        self,
+    ) -> None:
+        self.finish(2)
+        app = self.run_with(order=None)
+        self.assertIn("sheet order for now", self.captions(app))
+        app = self.run_with(order=[self.stop(1, "1"), self.stop(2, "2")])
+        self.assertNotIn("sheet order for now", self.captions(app))
+        self.assertNotIn("finished most recently", self.captions(app))
+
+    # -- walking the whole book ---------------------------------------------
+
+    def test_the_arrows_walk_past_the_strip_s_two_dozen(self) -> None:
+        pages = progress_view.RECENT_PAGE_LIMIT + 6
+        self.finish(pages)
+        app = self.run_with()
+        self.assertIn(f"1 of {pages}", self.markdown_text(app))
+        app.text_input(key=f"cloud_page_goto_{self.book_id}").input(
+            f"sheet {pages - 1}"
+        ).run()
+        self.assertEqual(list(app.exception), [])
+        self.assertEqual(self.shown(app), f"sheet {pages - 1} text")
+        app.button(key=f"cloud_page_forward_{self.book_id}").click().run()
+        self.assertEqual(self.shown(app), f"sheet {pages} text")
+        self.assertIn(f"{pages} of {pages}", self.markdown_text(app))
+        self.assertTrue(app.button(key=f"cloud_page_forward_{self.book_id}").disabled)
+        # The whole book never went through the poll's query, and each turn
+        # fetched the page shown and its neighbours, nothing more.
+        self.assertEqual(self.database.recent_page_queries, [])
+        self.assertEqual(self.database.page_lookups[-1], [pages - 1, pages])
+
+    def test_the_poll_s_own_query_is_unchanged_while_the_book_is_read(
+        self,
+    ) -> None:
+        self.read_page(1)
+        self.run_app()
+        self.assertEqual(
+            self.database.recent_page_queries,
+            [(self.book_id, progress_view.RECENT_PAGE_LIMIT, 0)],
+        )
+        self.assertEqual(self.database.page_lookups, [])
+
+    def test_the_label_puts_the_printed_number_first(self) -> None:
+        self.finish(3)
+        order = [self.stop(1), self.stop(2, "142"), self.stop(3, "143")]
+        app = self.run_with(order)
+        self.assertIn("Sheet 1", self.markdown_text(app))
+        app.button(key=f"cloud_page_forward_{self.book_id}").click().run()
+        self.assertIn("Page 142 · sheet 2", self.markdown_text(app))
+        self.assertIn("2 of 3", self.markdown_text(app))
+
+    # -- skipping -------------------------------------------------------------
+
+    def test_go_to_page_takes_a_printed_number(self) -> None:
+        self.finish(3)
+        order = [self.stop(1), self.stop(2, "142"), self.stop(3, "143")]
+        app = self.run_with(order)
+        app.text_input(key=f"cloud_page_goto_{self.book_id}").input("143").run()
+        self.assertEqual(list(app.exception), [])
+        self.assertEqual(self.shown(app), "sheet 3 text")
+        self.assertEqual(app.text_input(key=f"cloud_page_goto_{self.book_id}").value, "")
+
+    def test_go_to_page_takes_a_sheet(self) -> None:
+        self.finish(3)
+        order = [self.stop(1), self.stop(2, "142"), self.stop(3, "143")]
+        app = self.run_with(order)
+        app.text_input(key=f"cloud_page_goto_{self.book_id}").input("sheet 2").run()
+        self.assertEqual(self.shown(app), "sheet 2 text")
+
+    def test_a_number_the_book_does_not_have_is_answered_not_guessed(
+        self,
+    ) -> None:
+        self.finish(3)
+        order = [self.stop(1), self.stop(2, "142"), self.stop(3, "143")]
+        app = self.run_with(order)
+        app.text_input(key=f"cloud_page_goto_{self.book_id}").input("900").run()
+        self.assertEqual(self.shown(app), "sheet 1 text")
+        self.assertIn("No page in this book is numbered 900", self.captions(app))
+
+    def test_next_page_to_check_lands_on_the_next_flagged_sheet(self) -> None:
+        self.finish(5)
+        order = [
+            self.stop(1, "1"),
+            self.stop(2, "2"),
+            self.stop(3, "3", unreadable=2),
+            self.stop(4, "4"),
+            self.stop(5, "5", warnings=1),
+        ]
+        app = self.run_with(order)
+        self.assertIn("2 of 5 pages have something to check", self.captions(app))
+        app.button(key=f"cloud_page_next_check_{self.book_id}").click().run()
+        self.assertEqual(self.shown(app), "sheet 3 text")
+        app.button(key=f"cloud_page_next_check_{self.book_id}").click().run()
+        self.assertEqual(self.shown(app), "sheet 5 text")
+        app.button(key=f"cloud_page_next_check_{self.book_id}").click().run()
+        self.assertEqual(self.shown(app), "sheet 5 text")
+        self.assertIn("No more pages to check", self.captions(app))
+        app.button(key=f"cloud_page_previous_check_{self.book_id}").click().run()
+        self.assertEqual(self.shown(app), "sheet 3 text")
+
+    def test_a_low_fidelity_score_is_a_reason_to_check_too(self) -> None:
+        self.finish(4)
+        order = [self.stop(n, str(n)) for n in range(1, 5)]
+        app = self.run_with(order, flagged_pages=frozenset({4}))
+        app.button(key=f"cloud_page_next_check_{self.book_id}").click().run()
+        self.assertEqual(self.shown(app), "sheet 4 text")
+
+    def test_with_nothing_to_check_the_buttons_are_quiet(self) -> None:
+        self.finish(2)
+        app = self.run_with([self.stop(1, "1"), self.stop(2, "2")])
+        self.assertTrue(app.button(key=f"cloud_page_next_check_{self.book_id}").disabled)
+
+    def test_the_arrow_keys_press_the_arrows(self) -> None:
+        self.finish(2)
+        with patch("mdcs.browser_script.components.html") as embed:
+            self.run_with()
+        embed.assert_called()
+        script = embed.call_args[0][0]
+        self.assertIn("ArrowLeft", script)
+        self.assertIn("ArrowRight", script)
+        self.assertIn("\\u25c0".encode().decode("unicode_escape"), script)
+        self.assertIn('tag === "TEXTAREA"', script)
+        self.assertEqual(embed.call_args[1], {"height": 0})
+
+    def test_correcting_still_works_on_whatever_page_is_shown(self) -> None:
+        self.finish(3)
+        app = self.run_with([self.stop(n, str(n)) for n in range(1, 4)])
+        app.button(key=f"cloud_page_forward_{self.book_id}").click().run()
+        self.assertIn("Correct this page", [button.label for button in app.button])
+        self.assertTrue(app.button(key=f"cloud_page_edit_{self.book_id}_2"))
 
 
 class FailedPagePreviewTests(unittest.TestCase):

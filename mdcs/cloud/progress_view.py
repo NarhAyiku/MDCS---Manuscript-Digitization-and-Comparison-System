@@ -35,13 +35,16 @@ climbs.
 
 from __future__ import annotations
 
+import re
 import time
 from datetime import datetime
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Collection, Mapping, Sequence
 
 import streamlit as st
 
+from mdcs import browser_script
 from mdcs.cloud import db, ingest, library, objects
+from mdcs.cloud.store_adapter import PageStop
 from mdcs.layout import document_fingerprint
 
 #: How often the live panel asks the database what has changed. Fast enough
@@ -70,6 +73,62 @@ _DEFAULT_URL_TTL_SECONDS = objects.DEFAULT_DOWNLOAD_TTL_SECONDS
 #: Session keys for the two things the viewer remembers between reruns.
 _URL_CACHE_KEY = "_cloud_image_urls"
 _LAST_ADVANCE_KEY = "_cloud_last_advance"
+
+#: Where a finished book's sheet-order fallback is kept, per book, with the
+#: ``updated_at`` it was true for — so the one query that builds it runs
+#: once per version of the book, not once per page turn.
+_SHEET_ORDER_KEY = "_cloud_sheet_order"
+
+#: Session keys, per book, for the reader under a finished book (EL-157):
+#: which way the viewer was last drawn, what was typed into "Go to page",
+#: and the one-line answer to a jump that could not be made.
+_MODE_KEY = "cloud_page_mode_{}"
+_GOTO_KEY = "cloud_page_goto_{}"
+_NOTE_KEY = "cloud_page_note_{}"
+
+#: What "Go to page" understands: a printed page number ("142", "xii") or
+#: a sheet ("sheet 150", "s150"). Anything else is answered, not guessed.
+_SHEET_REQUEST = re.compile(r"^(?:sheet|s)\s*(\d+)$", re.IGNORECASE)
+
+#: The two arrows, by the glyph each button shows. The keyboard script
+#: below finds the buttons by this text — not by a Streamlit class name or
+#: test id, which change between releases — and clicks them.
+_BACK_GLYPH = "\u25c0"
+_FORWARD_GLYPH = "\u25b6"
+
+#: Runs once per page in the visitor's browser: the left and right arrow
+#: keys turn the page. It is a convenience layered over the buttons, never
+#: the only way to move, and it stays out of the way while a person is
+#: typing in a box (the editor, "Go to page", the title). The flag on the
+#: parent document keeps a fragment rerun — which rebuilds this frame —
+#: from adding a second listener that would turn two pages per press.
+_ARROW_KEYS_SCRIPT = f"""
+<script>
+(function () {{
+  var doc = window.parent && window.parent.document;
+  if (!doc || doc.__mdcsPageKeys) {{ return; }}
+  doc.__mdcsPageKeys = true;
+  doc.addEventListener("keydown", function (event) {{
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) {{ return; }}
+    var target = event.target;
+    var tag = target && target.tagName ? target.tagName.toUpperCase() : "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" ||
+        (target && target.isContentEditable)) {{ return; }}
+    var glyph = event.key === "ArrowLeft" ? "{_BACK_GLYPH}"
+              : event.key === "ArrowRight" ? "{_FORWARD_GLYPH}" : "";
+    if (!glyph) {{ return; }}
+    var buttons = doc.querySelectorAll("button");
+    for (var i = 0; i < buttons.length; i++) {{
+      if ((buttons[i].textContent || "").trim() === glyph && !buttons[i].disabled) {{
+        buttons[i].click();
+        event.preventDefault();
+        return;
+      }}
+    }}
+  }});
+}})();
+</script>
+"""
 
 #: The most minted URLs kept per session before the oldest are dropped.
 _URL_CACHE_LIMIT = 64
@@ -616,6 +675,379 @@ def render_progress(book: Mapping[str, Any], progress: db.BookProgress) -> None:
     failed_column.metric("Could not be read", f"{progress.failed:,}")
 
 
+def _render_recent_pages(book_id: str) -> None:
+    """The strip under a book that is still being read: the latest pages.
+
+    Newest page first, the arrows walking the two dozen that finished most
+    recently. This is the poll's shape and it is deliberately unchanged by
+    the whole-book reader below it: one light query, no document, every
+    two or three seconds (EL-157).
+    """
+    finished = db.completed_pages(book_id, limit=RECENT_PAGE_LIMIT)
+    if not finished:
+        st.caption(
+            "The first page will appear here as soon as it has been "
+            "read — you do not have to wait for the whole book."
+        )
+        return
+
+    st.divider()
+    pages_by_number = {
+        int(page["page_number"]): page for page in finished
+    }
+    # ``finished`` is newest-first; the arrows walk the book, so they
+    # walk page numbers.
+    numbers = sorted(pages_by_number)
+    newest = int(finished[0]["page_number"])
+    choice_key = f"cloud_page_choice_{book_id}"
+    # The strip is drawn while the book is being read; the first draw of the
+    # finished book starts again from the beginning, so the mode is noted.
+    st.session_state[_MODE_KEY.format(book_id)] = "recent"
+    chosen = st.session_state.get(choice_key)
+    if not isinstance(chosen, int) or chosen not in pages_by_number:
+        chosen = newest
+    position = numbers.index(chosen)
+    st.session_state[choice_key] = numbers[position]
+
+    _render_arrows(book_id, numbers, position)
+    _render_position(
+        f"Page {numbers[position]:,}",
+        f"{position + 1} of {len(numbers)} read",
+    )
+    if len(numbers) >= RECENT_PAGE_LIMIT:
+        st.caption(
+            "The arrows walk the pages that finished most recently; "
+            "the whole book can be read through once it is finished."
+        )
+    _offer_arrow_keys()
+    render_page_preview(
+        pages_by_number[numbers[position]],
+        preload=[
+            pages_by_number[numbers[offset]]
+            for offset in (position - 1, position + 1)
+            if 0 <= offset < len(numbers)
+        ],
+    )
+
+
+def _step(choice_key: str, order: Sequence[int], offset: int) -> None:
+    """Move the choice by ``offset`` stops, staying inside the book.
+
+    The move is made in the click's own callback, which Streamlit runs
+    before the panel is drawn again. So the single rerun a click already
+    costs is the one that draws the new page — there is no second pass,
+    and both arrows are drawn knowing where they now are.
+    """
+    here = st.session_state.get(choice_key)
+    index = order.index(here) if here in order else len(order) - 1
+    st.session_state[choice_key] = order[
+        max(0, min(len(order) - 1, index + offset))
+    ]
+
+
+def _render_arrows(book_id: str, numbers: Sequence[int], position: int) -> None:
+    """The two arrows, drawn knowing where in the book they stand."""
+    choice_key = f"cloud_page_choice_{book_id}"
+    back_column, _, forward_column = st.columns(
+        (1, 6, 1), vertical_alignment="center"
+    )
+    back_column.button(
+        _BACK_GLYPH,
+        key=f"cloud_page_back_{book_id}",
+        disabled=position == 0,
+        width="stretch",
+        help="The page before this one (or press the left arrow key)",
+        on_click=_step,
+        args=(choice_key, tuple(numbers), -1),
+    )
+    forward_column.button(
+        _FORWARD_GLYPH,
+        key=f"cloud_page_forward_{book_id}",
+        disabled=position >= len(numbers) - 1,
+        width="stretch",
+        help="The page after this one (or press the right arrow key)",
+        on_click=_step,
+        args=(choice_key, tuple(numbers), 1),
+    )
+
+
+def _render_position(name: str, place: str) -> None:
+    """"Page 142 · sheet 150" and, quieter, "23 of 747"."""
+    st.markdown(
+        f"<div style='text-align:center'>{name}"
+        f"<span style='opacity:0.55'> · {place}</span></div>",
+        unsafe_allow_html=True,
+    )
+
+
+def _offer_arrow_keys() -> None:
+    """Let the left and right arrow keys press the arrows.
+
+    A browser that will not take the script loses the shortcut and nothing
+    else; the buttons are still there. The failure is said, not swallowed
+    (EL-149).
+    """
+    try:
+        browser_script.run_in_browser(_ARROW_KEYS_SCRIPT)
+    except Exception:
+        st.caption("The arrow keys are not available in this browser; the buttons are.")
+
+
+def _sheet_order(book_id: str, book: Mapping[str, Any]) -> list[PageStop]:
+    """The finished sheets in sheet-number order, for before the book's own
+    order is known.
+
+    One short query per version of the book: the answer is kept in the
+    session against the book's ``updated_at`` and read back on every page
+    turn until the book changes.
+    """
+    held = st.session_state.get(_SHEET_ORDER_KEY)
+    if not isinstance(held, dict):
+        held = {}
+        st.session_state[_SHEET_ORDER_KEY] = held
+    stamp = str(book.get("updated_at") or "")
+    kept = held.get(book_id)
+    if isinstance(kept, tuple) and kept[0] == stamp:
+        return list(kept[1])
+    stops = [
+        PageStop(
+            page_number=int(row["page_number"]),
+            label="",
+            is_cover=False,
+            unreadable=int(row.get("unclear_count") or 0),
+            warnings=0,
+            unread=str(row.get("status") or "") == "failed",
+        )
+        for row in db.finished_page_numbers(book_id)
+    ]
+    held[book_id] = (stamp, tuple(stops))
+    return stops
+
+
+def _jump_to_check(
+    choice_key: str,
+    note_key: str,
+    numbers: Sequence[int],
+    wanted: Sequence[int],
+    direction: int,
+) -> None:
+    """Move to the next (or previous) sheet somebody should look at."""
+    here = st.session_state.get(choice_key)
+    index = numbers.index(here) if here in numbers else 0
+    candidates = (
+        range(index + 1, len(numbers))
+        if direction > 0
+        else range(index - 1, -1, -1)
+    )
+    for candidate in candidates:
+        if numbers[candidate] in wanted:
+            st.session_state[choice_key] = numbers[candidate]
+            return
+    st.session_state[note_key] = (
+        "No more pages to check after this one."
+        if direction > 0
+        else "No pages to check before this one."
+    )
+
+
+def _go_to_page(
+    choice_key: str,
+    goto_key: str,
+    note_key: str,
+    stops: Sequence[PageStop],
+) -> None:
+    """Jump to what was typed: a printed page number, or "sheet 150"."""
+    typed = str(st.session_state.get(goto_key) or "").strip()
+    st.session_state[goto_key] = ""
+    if not typed:
+        return
+    asked_sheet = _SHEET_REQUEST.match(typed)
+    if asked_sheet:
+        sheet = int(asked_sheet.group(1))
+        if any(stop.page_number == sheet for stop in stops):
+            st.session_state[choice_key] = sheet
+        else:
+            st.session_state[note_key] = f"There is no sheet {sheet:,} in this book."
+        return
+    wanted = typed.lower()
+    for stop in stops:
+        if stop.label and stop.label.lower() == wanted:
+            st.session_state[choice_key] = stop.page_number
+            return
+    # No sheet prints that number. A bare number can still mean a sheet —
+    # in a book with no printed numbers it is the only number there is.
+    if typed.isdigit() and any(stop.page_number == int(typed) for stop in stops):
+        st.session_state[choice_key] = int(typed)
+        return
+    st.session_state[note_key] = (
+        f"No page in this book is numbered {typed}. To go by sheet, type "
+        f"\u201csheet {typed}\u201d." if typed.isdigit()
+        else f"No page in this book is numbered {typed}."
+    )
+
+
+def _render_whole_book(
+    book_id: str,
+    book: Mapping[str, Any],
+    *,
+    order: Sequence[PageStop] | None,
+    flagged_pages: Collection[int],
+    on_page_changed: Callable[[], None] | None,
+) -> None:
+    """The book itself, under a book that has finished (EL-157).
+
+    What the owner asked for, in their words: "it should first take you to
+    page 1 — the beginning of the book, the cover — so that you see where
+    it starts from", and then let them "scroll through the book or skip
+    through page by page, to see where you need correction". So this opens
+    on the first sheet of the assembled book, walks every sheet in that
+    order, and offers two ways to skip: to a page by its number, and to the
+    next page that has something to check.
+
+    What it costs: the order comes in from the review the page already
+    keeps, and each page turn is one light query for the sheet shown and
+    the two beside it. The structured document is never fetched here.
+    """
+    stops = list(order) if order else _sheet_order(book_id, book)
+    if not stops:
+        st.caption("No page of this book has been read yet.")
+        return
+
+    st.divider()
+    numbers = [stop.page_number for stop in stops]
+    index_of = {number: index for index, number in enumerate(numbers)}
+    first = next(
+        (index for index, stop in enumerate(stops) if stop.is_cover), 0
+    )
+    choice_key = f"cloud_page_choice_{book_id}"
+    mode_key = _MODE_KEY.format(book_id)
+    note_key = _NOTE_KEY.format(book_id)
+    goto_key = _GOTO_KEY.format(book_id)
+    # The first time the finished book is drawn, it opens at the beginning
+    # — whatever page the strip was left on while it was being read.
+    chosen = st.session_state.get(choice_key)
+    if (
+        st.session_state.get(mode_key) != "book"
+        or not isinstance(chosen, int)
+        or chosen not in index_of
+    ):
+        chosen = numbers[first]
+    st.session_state[mode_key] = "book"
+    st.session_state[choice_key] = chosen
+    position = index_of[chosen]
+    stop = stops[position]
+
+    to_check = {
+        s.page_number
+        for s in stops
+        if s.needs_a_look or s.page_number in flagged_pages
+    }
+
+    _render_arrows(book_id, numbers, position)
+    name = (
+        f"Page {stop.label} · sheet {stop.page_number:,}"
+        if stop.label
+        else f"Sheet {stop.page_number:,}"
+    )
+    _render_position(name, f"{position + 1} of {len(numbers)}")
+
+    previous_column, goto_column, next_column = st.columns(
+        (2, 3, 2), vertical_alignment="bottom"
+    )
+    previous_column.button(
+        "Previous to check",
+        key=f"cloud_page_previous_check_{book_id}",
+        width="stretch",
+        disabled=not to_check,
+        help="Back to the nearest earlier page with something to look at.",
+        on_click=_jump_to_check,
+        args=(choice_key, note_key, tuple(numbers), frozenset(to_check), -1),
+    )
+    goto_column.text_input(
+        "Go to page",
+        key=goto_key,
+        placeholder="142, or sheet 150",
+        help=(
+            "A printed page number as the book prints it, or \u201csheet "
+            "150\u201d for the 150th photograph."
+        ),
+        on_change=_go_to_page,
+        args=(choice_key, goto_key, note_key, tuple(stops)),
+    )
+    next_column.button(
+        "Next page to check",
+        key=f"cloud_page_next_check_{book_id}",
+        width="stretch",
+        disabled=not to_check,
+        help=(
+            "On to the nearest later page with an unreadable place, a note "
+            "from the assembler, no reading, or a low score beside its "
+            "photograph."
+        ),
+        on_click=_jump_to_check,
+        args=(choice_key, note_key, tuple(numbers), frozenset(to_check), 1),
+    )
+    note = st.session_state.pop(note_key, None)
+    if note:
+        st.caption(str(note))
+    if not order:
+        st.caption(
+            "The pages are in sheet order for now. Once the book has been "
+            "checked above, they follow the book's own order: the cover "
+            "first, then its printed page numbers."
+        )
+    elif to_check:
+        st.caption(
+            f"{len(to_check):,} of {len(numbers):,} pages have something "
+            "to check."
+        )
+    _offer_arrow_keys()
+
+    # The page on screen and the one on either side of it, in one query, so
+    # the neighbours' photographs are in the browser before they are asked
+    # for and a page turn feels like a page turn.
+    wanted = [
+        numbers[offset]
+        for offset in (position - 1, position, position + 1)
+        if 0 <= offset < len(numbers)
+    ]
+    try:
+        rows = {
+            int(row["page_number"]): row
+            for row in db.pages_by_number(book_id, wanted)
+        }
+    except Exception as exc:
+        st.caption(f"This page could not be fetched just now: {exc}")
+        return
+    page = rows.get(chosen)
+    if page is None:
+        st.caption(
+            f"Sheet {chosen:,} is in the book's order but not in the "
+            "database any more."
+        )
+        return
+    render_page_preview(
+        page,
+        preload=[rows[number] for number in wanted if number != chosen and number in rows],
+        editable=True,
+        on_changed=on_page_changed,
+    )
+
+
+def forget_reader(book_id: str) -> None:
+    """Drop what this browser remembers about reading one book's pages."""
+    for key in (
+        f"cloud_page_choice_{book_id}",
+        _MODE_KEY.format(book_id),
+        _GOTO_KEY.format(book_id),
+        _NOTE_KEY.format(book_id),
+    ):
+        st.session_state.pop(key, None)
+    held = st.session_state.get(_SHEET_ORDER_KEY)
+    if isinstance(held, dict):
+        held.pop(book_id, None)
+
+
 def _advance_is_due(book_id: str, poll_seconds: float) -> bool:
     """Whether this run of the panel should also push the book along.
 
@@ -646,6 +1078,8 @@ def render_book_dashboard(
     on_missing: Callable[[], None] | None = None,
     keep_live: bool = False,
     on_page_changed: Callable[[], None] | None = None,
+    order: Sequence[PageStop] | None = None,
+    flagged_pages: Collection[int] = (),
 ) -> None:
     """Watch one book, live, and keep it moving while anyone is watching.
 
@@ -672,6 +1106,17 @@ def render_book_dashboard(
     sets a correction aside. Pages can be corrected only once the panel has
     stopped polling — a finished book — because an editor that is redrawn
     every three seconds is not an editor.
+
+    Once the panel has stopped polling it also stops being a strip of the
+    latest pages and becomes the book (EL-157): it opens on the first sheet
+    — the front cover when the assembler recognised one — and the arrows
+    walk every sheet in the order the finished book has them. ``order`` is
+    that order, as :func:`mdcs.cloud.store_adapter.reading_order` reads it
+    off the assembled draft; the page passes it from the review it already
+    keeps, so it costs this panel nothing. Without it the sheets are walked
+    in sheet-number order and the panel says so. ``flagged_pages`` names
+    the sheets whose finished page scored below the fidelity line, so
+    "Next page to check" stops at them too.
     """
 
     try:
@@ -763,82 +1208,16 @@ def render_book_dashboard(
                 st.caption(said)
         render_progress(book, progress)
 
-        finished = db.completed_pages(book_id, limit=RECENT_PAGE_LIMIT)
-        if not finished:
-            st.caption(
-                "The first page will appear here as soon as it has been "
-                "read — you do not have to wait for the whole book."
+        if editable:
+            _render_whole_book(
+                book_id,
+                book,
+                order=order,
+                flagged_pages=flagged_pages,
+                on_page_changed=on_page_changed,
             )
-            return
-
-        st.divider()
-        pages_by_number = {
-            int(page["page_number"]): page for page in finished
-        }
-        # ``finished`` is newest-first; the arrows walk the book, so they
-        # walk page numbers.
-        numbers = sorted(pages_by_number)
-        newest = int(finished[0]["page_number"])
-        choice_key = f"cloud_page_choice_{book_id}"
-        chosen = st.session_state.get(choice_key)
-        if not isinstance(chosen, int) or chosen not in pages_by_number:
-            chosen = newest
-        position = numbers.index(chosen)
-
-        # The move is made in the click's own callback, which Streamlit runs
-        # before the panel is drawn again. So the single rerun a click
-        # already costs is the one that draws the new page — there is no
-        # second pass, and both arrows are drawn knowing where they now are.
-        def step(offset: int, order: Sequence[int] = tuple(numbers)) -> None:
-            here = st.session_state.get(choice_key)
-            index = order.index(here) if here in order else len(order) - 1
-            st.session_state[choice_key] = order[
-                max(0, min(len(order) - 1, index + offset))
-            ]
-
-        st.session_state[choice_key] = numbers[position]
-        back_column, label_column, forward_column = st.columns(
-            (1, 6, 1), vertical_alignment="center"
-        )
-        back_column.button(
-            "◀",
-            key=f"cloud_page_back_{book_id}",
-            disabled=position == 0,
-            width="stretch",
-            help="The page before this one",
-            on_click=step,
-            args=(-1,),
-        )
-        forward_column.button(
-            "▶",
-            key=f"cloud_page_forward_{book_id}",
-            disabled=position >= len(numbers) - 1,
-            width="stretch",
-            help="The page after this one",
-            on_click=step,
-            args=(1,),
-        )
-        label_column.markdown(
-            f"<div style='text-align:center'>Page {numbers[position]:,}"
-            f"<span style='opacity:0.55'> · {position + 1} of "
-            f"{len(numbers)} read</span></div>",
-            unsafe_allow_html=True,
-        )
-        if len(numbers) >= RECENT_PAGE_LIMIT:
-            st.caption(
-                "The arrows walk the pages that finished most recently; "
-                "the whole book is in the finished copy."
-            )
-        render_page_preview(
-            pages_by_number[numbers[position]],
-            preload=[
-                pages_by_number[numbers[offset]]
-                for offset in (position - 1, position + 1)
-                if 0 <= offset < len(numbers)
-            ],
-            editable=editable,
-            on_changed=on_page_changed,
-        )
+        else:
+            _render_recent_pages(book_id)
 
     _panel()
 
@@ -950,6 +1329,7 @@ def render_book_list(
 __all__ = [
     "DEFAULT_POLL_SECONDS",
     "RECENT_PAGE_LIMIT",
+    "forget_reader",
     "image_url",
     "render_book_dashboard",
     "render_book_list",

@@ -317,6 +317,25 @@ class DownloadTests(ConfiguredTests):
         self.assertIn("Revise the book in the Word file", captions)
         self.assertIn("fixed copy for reading", captions)
 
+    def test_the_viewer_opens_on_the_first_page_in_the_book_s_own_order(
+        self,
+    ) -> None:
+        # The review is built on this draw and the viewer under it reads
+        # the book's order off it: the label names the printed page, the
+        # sheet, and the place in the book (EL-157).
+        book_id = self.a_read_book()
+        app = AppTest.from_function(page_script, default_timeout=60)
+        app.session_state["cloud_open_book_id"] = book_id
+        app.run()
+        self.assertEqual(list(app.exception), [])
+        shown = " ".join(element.value for element in app.markdown)
+        self.assertIn("sheet 1", shown)
+        self.assertIn("1 of 1", shown)
+        captions = " ".join(caption.value for caption in app.caption)
+        self.assertNotIn("sheet order for now", captions)
+        self.assertEqual(self.database.recent_page_queries, [])
+        self.assertEqual(self.database.page_lookups, [[1]])
+
     def test_a_book_that_cannot_be_assembled_says_so(self) -> None:
         # The check before download is the assembly itself, so a book that
         # cannot be assembled is found out on the first draw — before any

@@ -1193,6 +1193,59 @@ def completed_pages(
     ) or []
 
 
+def pages_by_number(
+    book_id: str, numbers: Sequence[int]
+) -> list[dict[str, Any]]:
+    """The named pages, as the live viewer shows them, in sheet order.
+
+    This is what the viewer under a *finished* book asks for on each turn
+    of a page: the page being looked at and the one on either side of it,
+    so their photographs can be fetched before they are asked for (EL-157).
+    One statement for the three, because this module opens a connection
+    per statement and a page turn that cost three round trips would feel
+    like three. The structured document is left out for the same reason it
+    is left out of :func:`completed_pages` — the viewer shows the plain
+    text, and the editor fetches the document itself when it is opened.
+    """
+    wanted = sorted({int(number) for number in numbers})
+    if not wanted:
+        return []
+    placeholders = ", ".join(["%s"] * len(wanted))
+    return _execute(
+        f"""
+        select {_PAGE_SUMMARY_COLUMNS}
+          from mdcs_pages
+         where book_id = %s
+           and page_number in ({placeholders})
+         order by page_number
+        """,
+        [book_id, *wanted],
+        fetch="all",
+    ) or []
+
+
+def finished_page_numbers(book_id: str) -> list[dict[str, Any]]:
+    """Every finished page's number, status and unclear count, in sheet order.
+
+    Three small columns per page and nothing else: the viewer needs this to
+    walk a finished book from its first sheet while the assembler has not
+    yet said what the book's own order is (EL-157). On an 1,100-page book
+    it is 1,100 short rows, fetched once per version of the book and kept
+    in the session, not on every poll.
+    """
+    return _execute(
+        """
+        select page_number, status, unclear_count
+          from mdcs_pages
+         where book_id = %s
+           and status in ('done', 'failed')
+         order by page_number
+        """,
+        (book_id,),
+        fetch="all",
+    ) or []
+
+
 def get_page(book_id: str, page_number: int) -> dict[str, Any] | None:
     """One page including its structured document, for a detailed view.
 
@@ -1319,6 +1372,7 @@ __all__ = [
     "claim_stalled_book",
     "clear_page_correction",
     "completed_pages",
+    "finished_page_numbers",
     "connection",
     "create_book",
     "create_page_stubs",
@@ -1341,6 +1395,7 @@ __all__ = [
     "last_page_activity",
     "list_books",
     "mark_page_running",
+    "pages_by_number",
     "pages_in_order",
     "planned_source_keys",
     "pending_page_jobs",

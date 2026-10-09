@@ -778,6 +778,51 @@ class ReviewKeepsTheDoubtTests(AdapterTestCase):
         self.assertNotIn("Original page number unclear", text)
 
 
+class ReadingOrderTests(AdapterTestCase):
+    """The viewer walks the book in the assembler's order (EL-157)."""
+
+    def test_the_review_carries_every_included_sheet_in_book_order(self) -> None:
+        with self.open_book() as store:
+            draft = store_adapter.book_draft(store)
+        review = store_adapter.review_of(draft)
+        self.assertEqual(
+            [stop.page_number for stop in review.order],
+            [
+                int(entry.page_id.rsplit("-p", 1)[1])
+                for entry in draft.included_entries
+            ],
+        )
+        self.assertTrue(all(isinstance(stop.label, str) for stop in review.order))
+        # A sheet with no reading is a stop the person should look at.
+        self.assertTrue(any(stop.unread for stop in review.order), review.order)
+        self.assertTrue(any(stop.needs_a_look for stop in review.order))
+
+    def test_a_front_cover_is_marked_and_a_back_cover_is_not(self) -> None:
+        from mdcs.complete_book import BookPageEntry
+
+        def entry(number: int, side: str | None) -> BookPageEntry:
+            made = BookPageEntry(
+                page_id=f"b-p{number:05d}",
+                name=f"{number}.jpg",
+                position=number,
+                printed_number=None,
+                display_number="",
+                number_source="none",
+                section="FRONT_MATTER",
+            )
+            made.is_cover = side is not None
+            made.cover_side = side
+            made.has_reading = True
+            return made
+
+        class Draft:
+            included_entries = [entry(1, "front"), entry(2, None), entry(3, "back")]
+
+        order = store_adapter.reading_order(Draft())
+        self.assertEqual([stop.is_cover for stop in order], [True, False, False])
+        self.assertEqual([stop.page_number for stop in order], [1, 2, 3])
+
+
 def _photograph_bytes(colour: tuple[int, int, int]) -> bytes:
     from PIL import Image
 

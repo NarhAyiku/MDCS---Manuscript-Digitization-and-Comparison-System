@@ -143,6 +143,12 @@ class FakeDatabase:
         self.pages: dict[tuple[str, int], dict[str, Any]] = {}
         self._next = 0
         self.schema_checks = 0
+        #: What the live viewer asked for, so a test can say what one poll
+        #: or one page turn cost: ``(book_id, limit, after_page)`` per call
+        #: of ``completed_pages``, and the sheet numbers per call of
+        #: ``pages_by_number``.
+        self.recent_page_queries: list[tuple[str, int, int]] = []
+        self.page_lookups: list[list[int]] = []
 
     def ensure_correction_columns(self) -> None:
         self.schema_checks += 1
@@ -543,6 +549,7 @@ class FakeDatabase:
         )
 
     def completed_pages(self, book_id: str, *, limit=12, after_page=0):
+        self.recent_page_queries.append((book_id, limit, after_page))
         rows = [
             dict(page)
             for key, page in self.pages.items()
@@ -556,6 +563,25 @@ class FakeDatabase:
     def get_page(self, book_id: str, page_number: int):
         page = self.pages.get((book_id, int(page_number)))
         return dict(page) if page else None
+
+    def pages_by_number(self, book_id: str, numbers):
+        self.page_lookups.append(sorted({int(n) for n in numbers}))
+        return [
+            dict(self.pages[(book_id, int(n))])
+            for n in sorted({int(n) for n in numbers})
+            if (book_id, int(n)) in self.pages
+        ]
+
+    def finished_page_numbers(self, book_id: str):
+        return [
+            {
+                "page_number": int(page["page_number"]),
+                "status": page["status"],
+                "unclear_count": page.get("unclear_count"),
+            }
+            for key, page in sorted(self.pages.items())
+            if key[0] == book_id and page["status"] in {"done", "failed"}
+        ]
 
     def pages_in_order(self, book_id: str, *, statuses=()):
         rows = [

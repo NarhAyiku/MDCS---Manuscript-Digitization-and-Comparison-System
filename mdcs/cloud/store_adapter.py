@@ -35,11 +35,12 @@ and the ones with no reading arrive as pages with no reading — which
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, NamedTuple, Sequence
 
 from mdcs.cloud import db, objects
 from mdcs.core import (
@@ -92,6 +93,76 @@ class CloudBookFiles:
         return bool(self.docx) or bool(self.pdf)
 
 
+class PageStop(NamedTuple):
+    """One sheet of the finished book, as the viewer's arrows stop on it.
+
+    The viewer under a finished book walks the book in the order the
+    assembler put it in — front cover first, then the sheets as the printed
+    numbers say — and needs, for each stop, only enough to name it and to
+    say whether a person should look at it (EL-157). So this is ints,
+    strings and flags, never the reading itself: a 1,100-sheet book is
+    1,100 of these in session state, which is nothing, where 1,100 page
+    documents would be the whole book held twice.
+
+    ``page_number`` is the sheet — the row in the database and the number
+    on the photograph. ``label`` is what the finished book prints on the
+    sheet ("142", "xii"), or "" where it prints nothing (covers, the title
+    page, blank leaves). The three counts and ``unread`` are the reasons
+    "Next page to check" would stop here.
+    """
+
+    page_number: int
+    label: str
+    is_cover: bool
+    unreadable: int
+    warnings: int
+    unread: bool
+
+    @property
+    def needs_a_look(self) -> bool:
+        return bool(self.unreadable or self.warnings or self.unread)
+
+
+#: The sheet number at the end of a cloud page's id (``<book id>-p00042``),
+#: which is how :func:`_page_id` and the worker both name a page.
+_SHEET_IN_PAGE_ID = re.compile(r"-p(\d+)$")
+
+
+def _sheet_of(entry: Any) -> int | None:
+    """The sheet (row) number an assembled entry came from, or ``None``."""
+    found = _SHEET_IN_PAGE_ID.search(str(getattr(entry, "page_id", "") or ""))
+    return int(found.group(1)) if found else None
+
+
+def reading_order(draft: Any) -> list[PageStop]:
+    """The finished book's sheets, in the order the finished book has them.
+
+    Taken from the same assembled draft the exports and the review are
+    built from, so the viewer walks exactly the book the person will
+    download: a sheet the assembler set aside as a repeat photograph is
+    not here, and the front cover it recognised comes first. Pure, like
+    :func:`review_of`; ``book_review`` does the one expensive assembly and
+    this is read off it for nothing.
+    """
+    stops: list[PageStop] = []
+    for entry in draft.included_entries:
+        sheet = _sheet_of(entry)
+        if sheet is None:
+            continue
+        stops.append(
+            PageStop(
+                page_number=sheet,
+                label=str(getattr(entry, "printed_label", "") or "").strip(),
+                is_cover=bool(getattr(entry, "is_cover", False))
+                and getattr(entry, "cover_side", None) != "back",
+                unreadable=int(getattr(entry, "unreadable_spans", 0) or 0),
+                warnings=len(getattr(entry, "warnings", ()) or ()),
+                unread=not bool(getattr(entry, "has_reading", False)),
+            )
+        )
+    return stops
+
+
 @dataclass(frozen=True)
 class ReviewSummary:
     """What the assembler found wrong, or doubtful, about one finished book.
@@ -121,6 +192,11 @@ class ReviewSummary:
     unreadable_places: int
     failed_pages: int
     generated_contents_pages: int
+    #: The sheets in book order, for the viewer to walk (:class:`PageStop`).
+    #: Carried on the review because the review is the one assembly the
+    #: page keeps per version of the book; the order falls out of it free,
+    #: and an order built any other way could disagree with the files.
+    order: tuple[PageStop, ...] = ()
 
     @property
     def draft_only(self) -> bool:
@@ -811,6 +887,7 @@ def review_of(draft: Any) -> ReviewSummary:
         generated_contents_pages=(
             contents_pages if (draft.regenerate_toc and draft.toc) else 0
         ),
+        order=tuple(reading_order(draft)),
     )
 
 
@@ -867,6 +944,7 @@ __all__ = [
     "CloudBookError",
     "CloudBookFiles",
     "CloudBookStore",
+    "PageStop",
     "ReviewSummary",
     "IDENTITY_SHEETS",
     "book_draft",
@@ -878,6 +956,7 @@ __all__ = [
     "export_title",
     "is_placeholder_title",
     "name_book_from_pages",
+    "reading_order",
     "fetch_photographs_for",
     "load_cloud_book",
     "review_of",

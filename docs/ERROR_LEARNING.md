@@ -4715,3 +4715,27 @@ close-up-check failure.
   (scratchpad `cdp/timeline.mjs`, documented in the session log) is the
   way to see the first 300 ms of a load; keep it when the shell changes
   again.
+
+## EL-157 — A viewer built for watching a book arrive opened on the newest page when the job had become reading the book (2026-10-09)
+
+- **Date:** 2026-10-09
+- **Status:** Resolved in code (branch `feature/book-reader`)
+- **Area:** Cloud pipeline page, the page viewer
+- **Observation:** The live viewer opened on the newest finished page and
+  walked only the last two dozen — right while a book is being read, wrong
+  the moment it finished, when the owner's job becomes reading it from the
+  cover to find what needs correcting. The owner: "it should first take you
+  to page 1, the cover, and let you scroll or skip through page by page".
+- **Learning:** A panel that serves two moments must know which one it is
+  in: "finished" flips it from a feed to the book. The book's order belongs
+  with the expensive artefact already in hand — the cached review, one
+  assembly per `updated_at` — carried as a few ints and strings per sheet
+  (`PageStop`), so it costs nothing extra and cannot disagree with the
+  files. Keep the poll's query untouched; pay for the whole-book walk only
+  on page turns, with one light query for the page and its neighbours.
+  The schema-agreement test rejects SQL vocabulary it has not seen
+  (`any(%s)`), so new queries use the module's existing `in (%s, …)` shape.
+- **Prevention / next check:** `store_adapter.reading_order`,
+  `progress_view._render_whole_book`; "Go to page", "Next page to check",
+  ← → keys. Unverified in a live browser: the arrow-key script (depends on
+  button text only; two lines to remove if it misbehaves).
