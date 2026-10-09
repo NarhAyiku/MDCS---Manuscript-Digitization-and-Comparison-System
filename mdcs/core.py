@@ -27,7 +27,7 @@ from .evaluation import (
     format_report_markdown,
     local_reading,
 )
-from .intake import UnreadableUpload, expand_upload
+from .intake import UnreadableUpload, expand_upload, page_frames
 from .layout import (
     LayoutDocument,
     document_fingerprint,
@@ -330,8 +330,16 @@ def _validate_image(data: bytes) -> tuple[str, int, int]:
         with Image.open(io.BytesIO(data)) as image:
             image_format = (image.format or "").upper()
             width, height = image.size
-            frames = int(getattr(image, "n_frames", 1))
             image.verify()
+        # A frame is a page only where a frame means a sheet of paper. A
+        # phone with two lenses writes a second frame that is the other lens
+        # (an MPO — what every recent iPhone and many Android phones write
+        # for one shutter press), an animation's frames are its motion. The
+        # rule is the intake module's, shared with the cloud reader, so the
+        # two products cannot disagree about what one photograph is (EL-082,
+        # EL-161). Opened afresh because a verified image cannot be read on.
+        with Image.open(io.BytesIO(data)) as image:
+            frames = page_frames(image)
     except Exception as exc:
         if not heif_ready and data[4:12] in (
             b"ftypheic",
