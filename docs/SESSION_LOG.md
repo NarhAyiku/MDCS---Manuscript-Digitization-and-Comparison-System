@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-090 — 2026-10-09 07:33 GMT — Claude — session-end
+
+- **Repository:** `docs/merge-day-close` at `046010c` ("Merge pull request #41 from NarhAyiku/docs/log-repair-2026-10-09"), working tree clean
+- **Done:** Closing the merge day. After the two feature merges (S-089): all five peer windows answered that the three uncommitted docs edits in the shared checkout were not theirs; the S-087 window (repository found private) had ended leaving them 'for the owner'. Re-checked the fact (gh repo view: PRIVATE at 07:33 GMT), carried the edits on docs/repository-private-2026-10-09 attributed to that window in the commit message, PR #40 merged under the owner's 07:22 instruction. Mistake, mine: the patch applied to docs/SESSION_LOG.md with a conflict (the splash window's S-087 of 07:28 on one side, the orphan's 07:21 on the other) and my chained command committed and merged the file with the markers in — git apply's exit code went unchecked and the grep I ran counted headers, not markers. Caught within minutes from main; PR #41 removed the markers and renumbered: the orphan is S-088, the merges-live entry S-089; main has 0 markers and no duplicate numbers; S-087 left free for the splash window's open PR #39, which it was told. The shared checkout is on main, clean, the local feature/idle-timeout deleted; the merged wt-box worktree removed at its owner's offer. Records PR #38 (steps 38-40 live) also merged. Lesson saved to memory: take record numbers from origin/main at merge time; after git apply, check its exit and grep for markers before any add.
+- **Verified:** git show origin/main:docs/SESSION_LOG.md | grep -c markers -> 0; headers S-089, S-088, S-086 … unique. gh pr list --state open: #39 (docs/splash-live, another window's). git branch -r: origin/main only. Live: health 200, /?app=ebook 200 at 07:27 GMT on aa2d654; later merges are [skip render] records.
+- **Open / next:** Owner's decisions, surfaced by the S-074 window: three pages are now recoverable by re-reading (page 280 of book 2782009f; pages 88 and 108 of the 731-page sourcebook, ~4c each) since the Modal workers carry EL-150/EL-151 — nobody has run them and nobody should without the owner's yes. PR #39 is the splash window's to merge. Rule still to write: record numbers taken at merge time.
+- **Records updated:** This entry.
+
 ## S-087 — 2026-10-09 07:30 GMT — Claude — session-end
 
 - **Repository:** `docs/splash-live` at `aa2d654` ("Merge pull request #37 from NarhAyiku/feature/book-reader"), working tree 3 modified, 1 untracked
