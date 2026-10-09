@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-082 — 2026-10-09 06:59 GMT — Claude — checkpoint
+
+- **Repository:** `feature/app-splash` at `4cb92aa` ("Drop the duplicate step 35 row the merge left in BUILD_STATUS"), working tree 1 untracked
+- **Done:** Owner wrote 'merged and deployed'. Checked before believing it: PR #35 was OPEN and CONFLICTING; what had merged and gone live was PR #34 (calm errors, 91d8565) — the live shell at mdcs.onrender.com carried no splash and the home page no prefetch links. Merged origin/main into feature/app-splash: five record files conflicted (both sides appended); kept theirs then mine, combined the two last-verified / last-reviewed lines, renumbered this window's log entry S-081 above their S-080/S-079, and removed a duplicate step-35 row the merge left. Live bundle is index.CKCTizkM.js, not the venv's ByR4Z2EF — a different Streamlit in the image, which is why the prefetch links are written at image build.
+- **Verified:** set -o pipefail; .venv/bin/python -m pytest tests -q -p no:warnings on the merged tree -> 1,505 passed, 229 subtests in 55 s. Live: /_stcore/health 200; bundle served gzip through Caddy (527 KB -> 143 KB) with immutable caching.
+- **Open / next:** PR #35 pushed at the merge (4cb92aa); the owner presses Merge again. Nothing of the splash is live yet.
+- **Records updated:** This entry; BUILD_STATUS, ERROR_LEARNING, DECISIONS, TASKS, SESSION_LOG conflict-resolved in the merge commit 1a80271.
+
 ## S-081 — 2026-10-09 06:53 GMT — Claude — session-end
 
 - **Repository:** `feature/app-splash` at `393deae` ("Merge pull request #27 from NarhAyiku/feature/review-triage"), working tree 15 modified, 3 untracked
