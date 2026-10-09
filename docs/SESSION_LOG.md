@@ -97,6 +97,24 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-085 — 2026-10-09 07:12 GMT — Claude — session-end
+
+- **Repository:** `feature/idle-timeout` at `487cc1e` ("Merge main into feature/idle-timeout after the splash went in"), working tree 1 modified
+- **Done:**
+  - Brief warned that 15f9df4 (idle timeout commit) landed after S-081; S-081 already describes that work in full, written minutes before the commit — nothing unlogged. Working tree clean; briefly saw conflict markers in docs/BUILD_STATUS.md at ~07:10 GMT that were gone a minute later — another window's merge in flight, not touched.
+  - Owner asked for a sale-price breakdown: a client wants to buy MDCS. Read-only analysis, no code or docs changed. Evidence gathered from the repo: 120 commits 2026-07-27..2026-10-09, all by the owner under two git identities; 83 logged sessions; ~45k lines app Python in mdcs/, ~28k lines tests in 61 files, 1,484 tests passing, ~11k lines of docs and 20 ADRs; proven 757-page end-to-end read (738 pages in 10 min); running cost ~$27.50/mo Render + cents R2/Modal + ~$0.037/page reading. Sale-relevant risks named to the owner: GitHub repo is public with no LICENSE file; Manuscript Workspace has no per-account isolation (EL-066) while sign-in copy claims privacy; accuracy unmeasured (no CER/WER ground truth); Google sign-in and reset unproven live; no CI; PyMuPDF (AGPL) in requirements-cloud.txt for the Modal workers; BUILD_STATUS still says 'not production-ready'. Delivered in chat: asset inventory, replacement-cost band, value-to-buyer formula, three deal structures, a recommended ask and floor, and a fix-before-sale list.
+- **Verified:** No tests run — read-only analysis. git status clean on feature/idle-timeout at 15f9df4.
+- **Open / next:** Owner decides the price and deal shape. If a sale proceeds: make the repo private and write an IP assignment first; pre-sale fixes that raise the price are EL-066 isolation, a 20-page CER/WER measurement, swapping PyMuPDF for pypdfium2 in the workers (or disclosing AGPL), proving Google sign-in live, CI.
+- **Records updated:** None — no capability, verification or deployment state changed.
+
+## S-084 — 2026-10-09 07:12 GMT — Claude — checkpoint
+
+- **Repository:** `feature/idle-timeout` at `487cc1e` ("Merge main into feature/idle-timeout after the splash went in"), working tree clean
+- **Done:** Owner: check across the context windows for what else needs attention with merging, and fix it. Looked at: open PRs and their merge state, every remote branch not in main, the shared log's open lines, the local tree. Found three things. (1) PR #36 (feature/idle-timeout) had gone CONFLICTING the moment PR #35 (feature/app-splash, another window) merged at 07:02 — both windows had taken ADR-019, T-034, step 38 and S-081. Merged origin/main into the branch, kept the splash window's numbers, renumbered mine ADR-020 / T-035 / step 39 / S-083, kept my 'live' row 37 (the splash window's copy still said #34 was open), fixed the references in ENGINEERING_RULES and docs/SECURITY.md; merge commit 487cc1e pushed. (2) origin/docs/site-deploy-2026-10-08: one records-only commit (S-063, step 23 live) from 30 hours ago, PR #10 CLOSED unmerged, 70 behind main — but main already carries that S-063 word for word and step 23 as live, so nothing is lost; the branch is just a leftover. (3) origin/feature/owner-review-fixes: one merge commit of PR #6, zero diff against main, PR #5 MERGED — a leftover. Both are safe to delete; deleting a remote branch is the owner's call, so recommended rather than done.
+- **Verified:** set -o pipefail; .venv/bin/python -m pytest tests -q -p no:warnings on the merged tree -> 1,516 passed, 229 subtests, 0 failed. The test_site favicon failure that stood through three branches is gone: #35 changed the proxy test to read the path alone, exactly as its ADR-019 said. diff of S-063 between the stale branch and main: one trailing blank line. gh pr list --state open: only #36.
+- **Open / next:** PR #36 for the owner to merge (its body carries the merge note). Owner's call: delete origin/docs/site-deploy-2026-10-08 and origin/feature/owner-review-fixes (git push origin --delete <branch>, or the Delete branch button on PRs #10 and #5). Pattern worth a rule: two windows writing records at the same hour will keep colliding on ADR/T/step/S numbers — the fix is to take the number at merge time, as both windows did today.
+- **Records updated:** This entry; the renumbering inside merge commit 487cc1e.
+
 ## S-083 — 2026-10-09 07:01 GMT — Claude — session-end
 
 - **Repository:** `feature/idle-timeout` at `91d8565` ("Merge pull request #34 from NarhAyiku/fix/calm-errors"), working tree 12 modified
