@@ -171,9 +171,9 @@ def _forget_open_book(book_id: str) -> None:
         _UPLOAD_PAYLOAD,
         _CHECKED.format(book_id),
         _ADDING_TO.format(book_id),
-        f"cloud_page_choice_{book_id}",
     ):
         st.session_state.pop(key, None)
+    progress_view.forget_reader(book_id)
 
 
 def _notice(level: str, message: str) -> None:
@@ -778,6 +778,24 @@ def _book_review(book: dict) -> store_adapter.ReviewSummary | None:
     return summary
 
 
+def _known_review(book: dict) -> store_adapter.ReviewSummary | None:
+    """The review already built for this version of the book, or nothing.
+
+    Never builds one. The viewer under the book wants the book's order,
+    which rides on the review (``ReviewSummary.order``); when the review is
+    not there yet the viewer walks the sheets in sheet order and says so,
+    rather than making a person wait a minute to turn a page (EL-156).
+    """
+    cached = st.session_state.get(_REVIEW.format(book["id"]))
+    if (
+        isinstance(cached, dict)
+        and cached.get("stamp") == str(book.get("updated_at") or "")
+        and isinstance(cached.get("summary"), store_adapter.ReviewSummary)
+    ):
+        return cached["summary"]
+    return None
+
+
 #: How many of the sheets with a note are named on the page. Enough to find
 #: the first few in the viewer and judge what kind of notes they are; the
 #: rest are in the viewer, one page at a time, which is where they belong.
@@ -910,8 +928,11 @@ def _finished_page_png(book_id: str, pdf: bytes, index: int) -> bytes:
     return cache[key]
 
 
-def _render_fidelity(book: dict) -> None:
+def _render_fidelity(book: dict) -> dict[int, dict]:
     """Every finished page beside the photograph it was read from, scored.
+
+    Returns the scores it read (sheet → payload), so the viewer below can
+    stop at the low ones without asking the database a second time.
 
     The owner's question — does the page that comes out look like the page
     that went in? — answered page by page with a number and a sentence
@@ -938,7 +959,7 @@ def _render_fidelity(book: dict) -> None:
             "The page scores could not be read from the database: "
             f"{exc}"
         )
-        return
+        return {}
 
     st.markdown("### Pages beside their photographs")
     if pdf and pdf_pages:
@@ -968,7 +989,7 @@ def _render_fidelity(book: dict) -> None:
             except Exception as exc:
                 bar.empty()
                 st.error(f"The pages could not be checked: {exc}")
-                return
+                return stored
             bar.empty()
             stored = db.page_fidelity(book_id)
             st.success(
@@ -980,10 +1001,10 @@ def _render_fidelity(book: dict) -> None:
             "Prepare the book-ready files first. Then every finished page "
             "can be measured against the photograph it was read from."
         )
-        return
+        return {}
 
     if not stored:
-        return
+        return {}
 
     numbers = sorted(stored)
     scores = [int(stored[n].get("score", 0)) for n in numbers]
@@ -1036,6 +1057,18 @@ def _render_fidelity(book: dict) -> None:
     st.markdown(f"**{int(payload.get('score', 0))} of 100**")
     for note in payload.get("notes", []):
         st.markdown(f"- {note}")
+    return stored
+
+
+def _low_scoring(scores: dict[int, dict]) -> frozenset[int]:
+    """The sheets whose finished page scored below the fidelity line."""
+    from mdcs import fidelity
+
+    return frozenset(
+        number
+        for number, payload in scores.items()
+        if int(payload.get("score", 0)) < fidelity.FLAG_BELOW
+    )
 
 
 def _render_book_name(book: dict) -> None:
@@ -1367,6 +1400,7 @@ def render(store=None) -> None:
     # page-by-page inspection strip. On a long book the download should not
     # be hidden below the viewer after progress reaches 100%.
     incomplete = None
+    scores: dict[int, dict] = {}
     if status in {"failed", "complete"}:
         incomplete = (
             None if adding else _render_incomplete_finished_book(book)
@@ -1395,16 +1429,22 @@ def render(store=None) -> None:
             st.rerun()
         if incomplete is None:
             _render_download(book)
-            _render_fidelity(book)
+            scores = _render_fidelity(book)
         st.divider()
 
     # A correction changes the book the download would be built from, so a
     # prepared edition is forgotten the moment one is saved or set aside.
+    # The finished book is walked in the order the review found — cover
+    # first — and "Next page to check" also stops at the sheets whose
+    # finished page scored below the line (EL-156).
+    review = _known_review(book)
     progress_view.render_book_dashboard(
         str(book["id"]),
         advance=incomplete is None,
         keep_live=adding or filling,
         on_page_changed=lambda: _forget_prepared(str(book["id"])),
+        order=review.order if review is not None else None,
+        flagged_pages=_low_scoring(scores),
     )
 
     if incomplete is None and str(book.get("status")) in {"failed", "complete"}:
