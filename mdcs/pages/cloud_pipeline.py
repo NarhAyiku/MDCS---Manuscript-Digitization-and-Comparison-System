@@ -118,12 +118,18 @@ def _ensure_correction_columns() -> None:
         # And the column a book's own title is kept in (EL-145), by the same
         # route: one idempotent statement, run once per process.
         db.ensure_title_columns()
+        # And the two the page-fidelity scores are kept in. The function
+        # shipped with the scores (PR #31) and nothing called it, so the
+        # first finished book drawn on the live database crashed on
+        # `fidelity` being an undefined column (EL-154).
+        db.ensure_fidelity_columns()
     except Exception as exc:
         st.warning(
-            "The database could not be checked for the page-correction "
-            f"and book-title columns: {exc} Run mdcs/cloud/schema.sql "
-            "against it once; until then, the page viewer, corrections "
-            "and the book's own name may fail."
+            "The database could not be checked for the page-correction, "
+            f"book-title and page-fidelity columns: {exc} Run "
+            "mdcs/cloud/schema.sql against it once; until then, the page "
+            "viewer, corrections, the book's own name and the page scores "
+            "may fail."
         )
         return
     _SCHEMA_READY = True
@@ -922,7 +928,17 @@ def _render_fidelity(book: dict) -> None:
     prepared = st.session_state.get(_PREPARED_BOOK)
     pdf = prepared.get("pdf") if prepared and prepared.get("book_id") == book_id else None
     pdf_pages = (prepared or {}).get("pdf_pages") or {}
-    stored = db.page_fidelity(book_id)
+    # A database that cannot answer — the columns missing, the connection
+    # gone — costs this section, not the page. The review above it and the
+    # downloads are what the person came for (EL-154).
+    try:
+        stored = db.page_fidelity(book_id)
+    except Exception as exc:
+        st.caption(
+            "The page scores could not be read from the database: "
+            f"{exc}"
+        )
+        return
 
     st.markdown("### Pages beside their photographs")
     if pdf and pdf_pages:

@@ -97,6 +97,16 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-079 — 2026-10-09 06:32 GMT — Claude — session-end
+
+- **Repository:** `fix/fidelity-columns` at `393deae` ("Merge pull request #27 from NarhAyiku/feature/review-triage"), working tree 8 modified
+- **Done:**
+  - Owner merged PR #27 (393deae, 06:16 GMT) and sent a screenshot: the review section draws as designed — counts line, Needs your eyes, Handled for you (3), For the record — and beneath it the page crashed: psycopg.errors.UndefinedColumn from _render_fidelity -> db.page_fidelity. Traced: PR #31 added the fidelity columns to schema.sql and db.ensure_fidelity_columns(), and nothing called it (EL-152 claimed otherwise); the one guard _ensure_correction_columns ran the correction and title DDL only, so the live database never got the columns and every finished book's page died. fix/fidelity-columns: the guard calls all three ensure-functions (warning names all three); _render_fidelity catches a database that cannot answer and leaves a caption, so the review and downloads survive. Tests: SchemaCheckTests counts fidelity_checks and title_checks; FidelityDoesNotCostThePageTests opens a finished book with page_fidelity raising and asserts the review, the prepare button and the caption. EL-154.
+  - Owner: commit messages must make plenty sense so anyone can get them. Rule written into ENGINEERING_RULES.md (Git and deploy) with a failing and a passing example, a pointer in AGENTS.md, and the owner-working-agreement memory. Applied to this branch's two commits.
+- **Verified:** Both new tests run against the unfixed cloud_pipeline.py (stashed): 2 failed. On the fix: set -o pipefail; .venv/bin/python -m pytest tests -q -p no:warnings -> 1,462 passed, 214 subtests in 59.4s. pyflakes clean on the three touched files.
+- **Open / next:** PR on fix/fidelity-columns for the owner to merge; merging deploys and the live sourcebook page should then draw whole (the guard adds the two columns on the first draw). Not deployed. Still unanswered from the sourcebook: 5 page breaks where a photograph may be missing (0335->0336, 0412->0413, 0541->0542, 0994->0995, 1018->1019) and 1 page unread.
+- **Records updated:** ERROR_LEARNING EL-154 and last-reviewed line; BUILD_STATUS step 35 marked live, step 36 added, last-verified line; TASKS T-031 live, T-032; ENGINEERING_RULES and AGENTS commit-message rule; this entry.
+
 ## S-078 — 2026-10-09 06:13 GMT — Claude — session-end
 
 - **Repository:** `feature/review-triage` at `e9675e9` ("Log the window's end"), working tree 19 staged, 8 modified
