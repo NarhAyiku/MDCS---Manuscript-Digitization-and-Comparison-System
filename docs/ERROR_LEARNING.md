@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-10-08 (Africa/Accra)** — EL-153 added (the review page said everything at one weight, twice, and `str()` erased the notice tiers); EL-152 added (a column declared only in an alter block is one the schema guard cannot see); **2026-10-08 (Africa/Accra)** — EL-151 added (all three pages ever lost died in the schema; the reading order is now repaired, not demanded); **2026-10-08 (Africa/Accra)** — EL-150 added (a bounding box 3.8% past the page edge threw away a read page, and a book with a gap is a draft); **2026-10-08 (Africa/Accra)** — EL-149 added (the sign-in cookie never reached a browser: st.iframe refuses height=0 and the error was swallowed); **2026-10-08 (Africa/Accra)** — EL-148 added (.dockerignore still excluded site/ from the image); **2026-10-08 (Africa/Accra)** — EL-146 and EL-147 added (render.yaml is live configuration; a binary copied from another image carried a capability Render refuses); **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
+Last reviewed: **2026-10-09 (Africa/Accra)** — EL-154 added (the fidelity columns were never created on the live database, and the whole finished-book page crashed with the section that read them); **2026-10-08 (Africa/Accra)** — EL-153 added (the review page said everything at one weight, twice, and `str()` erased the notice tiers); EL-152 added (a column declared only in an alter block is one the schema guard cannot see); **2026-10-08 (Africa/Accra)** — EL-151 added (all three pages ever lost died in the schema; the reading order is now repaired, not demanded); **2026-10-08 (Africa/Accra)** — EL-150 added (a bounding box 3.8% past the page edge threw away a read page, and a book with a gap is a draft); **2026-10-08 (Africa/Accra)** — EL-149 added (the sign-in cookie never reached a browser: st.iframe refuses height=0 and the error was swallowed); **2026-10-08 (Africa/Accra)** — EL-148 added (.dockerignore still excluded site/ from the image); **2026-10-08 (Africa/Accra)** — EL-146 and EL-147 added (render.yaml is live configuration; a binary copied from another image carried a capability Render refuses); **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -4588,3 +4588,37 @@ close-up-check failure.
   sentence appears exactly once. A new notice site in `complete_book.py`
   should say its tier; if it does not, it lands under "Needs your eyes",
   which is the safe side.
+
+## EL-154 — A column the page reads was added to the code and never to the database, and the whole page went with it (2026-10-09)
+
+- **Date:** 2026-10-09
+- **Status:** Fixed on `fix/fidelity-columns`, not merged
+- **Area:** Cloud page (`mdcs/pages/cloud_pipeline.py`), database guard
+  (`mdcs/cloud/db.py`)
+- **Observation:** The owner opened the sourcebook after PR #27 went live.
+  The review section drew as designed, and beneath it the page died:
+  `psycopg.errors.UndefinedColumn` out of `_render_fidelity` →
+  `db.page_fidelity`. Every finished book's page, not this one.
+- **Evidence:** PR #31 (page fidelity, live 2026-10-08 15:23) added the two
+  columns to `schema.sql`, added `db.ensure_fidelity_columns()` — and
+  nothing called it. The page's one schema guard,
+  `_ensure_correction_columns`, runs the correction and title DDL only.
+  EL-152, written for that PR, says "the application adds them on first
+  use the same way"; it did not. The live database had never been given
+  the columns, and the first `select … fidelity` found them absent.
+- **Learning:** Two faults. (1) A guard that has to be *called* is a guard
+  only where somebody remembered; the three ensure-functions were three
+  separate things to remember, and the third was forgotten the first time
+  a fourth person added one. (2) A section that is an *addition* to the
+  page — scores beside the photographs — took the whole page down with it,
+  including the review and the download the owner had come for. A section
+  that reads the database must fail as a section.
+- **Prevention / next check:** `_ensure_correction_columns` now calls all
+  three (and its warning names all three); `_render_fidelity` catches a
+  database that cannot answer and leaves a caption rather than an
+  exception. Two tests: the fake database counts `fidelity_checks`, and
+  the gate opens a finished book with `page_fidelity` raising
+  UndefinedColumn's message and asserts the review, the prepare button and
+  the caption are all there. Both fail on the unfixed page. Next time a
+  column is added: the DDL, the ensure-function, *and* the call in the
+  guard, and the test that counts it.

@@ -1114,6 +1114,15 @@ class SchemaCheckTests(ConfiguredTests):
         self.run_app()
         self.assertEqual(self.database.schema_checks, 1)
 
+    def test_the_fidelity_columns_are_checked_with_the_others(self) -> None:
+        # PR #31 shipped ensure_fidelity_columns and nothing called it, so
+        # the first finished book drawn on the live database crashed on an
+        # undefined column (EL-154). Every column the page reads is added
+        # by the one guard.
+        self.run_app()
+        self.assertEqual(getattr(self.database, "fidelity_checks", 0), 1)
+        self.assertEqual(getattr(self.database, "title_checks", 0), 1)
+
     def test_a_database_that_cannot_be_altered_is_reported_not_fatal(
         self,
     ) -> None:
