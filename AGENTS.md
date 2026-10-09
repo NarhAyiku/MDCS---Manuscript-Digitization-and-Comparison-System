@@ -160,6 +160,12 @@ approval on new tasks; trace bugs to their root cause before fixing; never
 commit, push or deploy without an explicit instruction. Keep
 `PROJECT_STATE.md` and `TASKS.md` current when status changes.
 
+**Commit messages are for anyone (owner, 2026-10-09):** write the subject
+and body so that a person who has never opened the code understands what
+changed for them and why — what was wrong, what was done, what it means.
+Plain words first; a file or function name may follow them, never stand in
+for them. The full rule is in `ENGINEERING_RULES.md` under *Git and deploy*.
+
 **Branching (owner decision 2026-10-01, `DECISIONS.md` ADR-010):** every
 change goes on a `feature/<short-description>` or `fix/<short-description>`
 branch. `main` is production — Render deploys whatever is merged to it — so

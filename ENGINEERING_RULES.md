@@ -95,7 +95,14 @@ protocol in [`AGENTS.md`](AGENTS.md) is authoritative where the two overlap.
   `fix/<short>` branches. `main` is production and merging to it is the
   deploy. **Agents never push to `main`; the owner merges.** Until
   2026-09-30 commits landed on `main` directly; that practice is over.
-- Commit subjects are plain-English and imperative. Bodies cite EL/step
+- **Commit messages make sense to anyone (owner, 2026-10-09).** The
+  subject says what changed for the person using MDCS, in plain words, and
+  the body says what was wrong, what was done about it and why — readable
+  by someone who has never opened the code. Jargon only where no plain
+  word exists; a function or file name may follow the plain words, never
+  replace them. "Fix fidelity columns" fails this test; "Stop the finished
+  book's page crashing: the database was never given the columns the page
+  scores live in" passes it. Subjects are imperative. Bodies cite EL/step
   numbers and end with a Co-Authored-By line. Records-only commits carry
   `[skip render]`.
 - Merging to `main` auto-deploys the Render web service. Modal is deployed
