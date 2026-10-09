@@ -969,8 +969,8 @@ def _render_sign_in() -> None:
               <div class="mdcs-auth__name">MDCS</div>
               <div class="mdcs-auth__tag">Manuscript Digitization</div>
               <p class="mdcs-auth__lede">Your pages, your transcriptions and
-              your e-books are private to your account. Sign in to open
-              them.</p>
+              your e-books live in a workspace only your account can open.
+              Sign in to open it.</p>
             </div>
             """,
             unsafe_allow_html=True,
