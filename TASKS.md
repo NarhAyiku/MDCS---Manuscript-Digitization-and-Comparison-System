@@ -163,6 +163,11 @@ DONE. Nothing here is approved for work until the owner says so.
 - **Done:** notices carry a tier and their full list; the page shows counts, then what needs eyes, then what was handled behind a fold, then what is only for the record; duplicates removed; the studio page weighted the same way. Suite 1,406 passed, 206 subtests.
 
 ### T-032 — The finished-book page crashed on the page-score columns (owner, 2026-10-09)
-- **Priority:** P0 · **Status:** DONE in code on `fix/fidelity-columns`, PR open, awaiting the owner's merge (BUILD_STATUS step 36; EL-154).
+- **Priority:** P0 · **Status:** DONE — live 2026-10-09 at `540c477` (PR #33, merged by the owner; BUILD_STATUS step 36; EL-154).
 - **What happened:** after #27 went live the owner's sourcebook page died under the review: `UndefinedColumn` on `fidelity`. PR #31's `ensure_fidelity_columns` was never called.
 - **Done:** the schema guard runs it; the fidelity section fails as a section, not as the page; two regression tests. Suite 1,462 passed, 214 subtests.
+
+### T-033 — Nobody using MDCS sees a traceback, a status code or a framework name (owner, 2026-10-09)
+- **Priority:** P0 · **Status:** DONE in code on `fix/calm-errors`, PR open, awaiting the owner's merge (BUILD_STATUS step 37; EL-155; ADR-018).
+- **Owner's words:** "users do not need to see all of this" — the red traceback box and the "Connection failed with status 502" dialog. Research asked for: how professionals and large companies do it.
+- **Done:** one calm message with a reference (detail in the log), production hides tracebacks, the 502 retry dialog reads "Reconnecting…" and clears itself. Rule in ENGINEERING_RULES. Suite 1,473 passed.

@@ -68,6 +68,34 @@ class StreamlitSmokeTests(unittest.TestCase):
                 app.run()
                 self.assertEqual(app.title[0].value, "Overview")
 
+    def test_an_error_inside_a_page_is_an_apology_with_a_reference(self) -> None:
+        """Not a traceback. The owner read psycopg.errors.UndefinedColumn
+        where their book should have been (EL-154); from now on the detail
+        is in the log under a reference and the person sees one calm
+        sentence with that reference (EL-155)."""
+
+        from mdcs import shell_manuscript, trouble
+
+        def explode(store) -> None:
+            raise RuntimeError('column "fidelity" does not exist')
+
+        with tempfile.TemporaryDirectory() as project_directory:
+            with patch.dict(os.environ, {"MDCS_PROJECT_DIR": project_directory}):
+                with patch.object(shell_manuscript, "render", explode):
+                    with self.assertLogs("mdcs.trouble", level="ERROR") as log:
+                        app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
+        self.assertEqual(list(app.exception), [])
+        shown = " ".join(element.value for element in app.error)
+        self.assertIn(trouble.TITLE, shown)
+        self.assertIn("Nothing you uploaded or read is lost", shown)
+        for leak in ("RuntimeError", "Traceback", "fidelity", "psycopg"):
+            self.assertNotIn(leak, shown)
+        reference = shown.rsplit("(", 1)[1].rstrip(").")
+        self.assertEqual(len(reference), 4)
+        self.assertIn(f"[reference {reference}]", "\n".join(log.output))
+        self.assertIn('column "fidelity" does not exist', "\n".join(log.output))
+        self.assertIn(trouble.TRY_AGAIN, [button.label for button in app.button])
+
     def test_a_shortcut_naming_no_stage_is_ignored(self) -> None:
         with tempfile.TemporaryDirectory() as project_directory:
             with patch.dict(os.environ, {"MDCS_PROJECT_DIR": project_directory}):

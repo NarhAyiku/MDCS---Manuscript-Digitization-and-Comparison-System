@@ -51,6 +51,29 @@ _BODY = (
     "browser tab. Reload to pick up where you left off."
 )
 
+#: The other thing Streamlit shows: "Connection error — Connection failed
+#: with status 502, and response """. It is not an outage. It is the moment
+#: during a deploy when the old server has gone and the new one is not yet
+#: answering, or a connection that paused; Streamlit keeps retrying and
+#: takes the box down itself once it is through. The person needs to know
+#: that, in plain words, and needs nothing else — a status code is for the
+#: log (EL-155). Only the sentence is matched, never the title, because
+#: "Connection error" is also the outage dialog's title.
+_RECONNECT_PHRASES = ("Connection failed with status",)
+
+_RECONNECT_TITLE = "Reconnecting…"
+
+_RECONNECT_BODY = (
+    "MDCS is updating, or your connection paused. Nothing is lost — your "
+    "work is kept on the server, not in this tab. This clears by itself in "
+    "a moment."
+)
+
+#: How long a "reconnecting" notice stands before it offers a reload. A
+#: deploy's hand-over takes seconds; a minute without the link coming back
+#: is something the person should be able to act on.
+_RELOAD_AFTER_SECONDS = 60
+
 _SCRIPT = """
 <script>
 (function () {
@@ -67,21 +90,42 @@ _SCRIPT = """
   var PHRASES = __PHRASES__;
   var TITLE = __TITLE__;
   var BODY = __BODY__;
+  var RECONNECT_PHRASES = __RECONNECT_PHRASES__;
+  var RECONNECT_TITLE = __RECONNECT_TITLE__;
+  var RECONNECT_BODY = __RECONNECT_BODY__;
+  var RELOAD_AFTER = __RELOAD_AFTER__ * 1000;
 
-  function matches(text) {
-    for (var i = 0; i < PHRASES.length; i++) {
-      if (text.indexOf(PHRASES[i]) !== -1) { return true; }
+  function anyOf(text, phrases) {
+    for (var i = 0; i < phrases.length; i++) {
+      if (text.indexOf(phrases[i]) !== -1) { return true; }
     }
     return false;
   }
 
+  // Which of Streamlit's two connection boxes this is: "outage" for the
+  // server not responding, "reconnect" for a failed attempt while it is
+  // still trying, null for any other dialog. The outage phrases are asked
+  // first, because both boxes carry the title "Connection error".
+  function kindOf(text) {
+    if (anyOf(text, PHRASES)) { return "outage"; }
+    if (anyOf(text, RECONNECT_PHRASES)) { return "reconnect"; }
+    return null;
+  }
+
+  function matches(text) {
+    return anyOf(text, PHRASES) || anyOf(text, RECONNECT_PHRASES);
+  }
+
   function rewrite(dialog) {
     if (dialog.dataset.mdcsRewritten === "1") { return; }
-    if (!matches(dialog.textContent || "")) { return; }
+    var kind = kindOf(dialog.textContent || "");
+    if (!kind) { return; }
     dialog.dataset.mdcsRewritten = "1";
+    var title = kind === "reconnect" ? RECONNECT_TITLE : TITLE;
+    var body = kind === "reconnect" ? RECONNECT_BODY : BODY;
 
     var heading = dialog.querySelector('[slot="title"]');
-    if (heading) { heading.textContent = TITLE; }
+    if (heading) { heading.textContent = title; }
 
     // The local-run variant carries a code block telling the reader to run
     // `streamlit run yourscript.py`, which is not a thing an MDCS user owns.
@@ -96,12 +140,26 @@ _SCRIPT = """
     var node, replaced = false;
     while ((node = walker.nextNode())) {
       if (matches(node.data)) {
-        node.data = replaced ? "" : BODY;
+        node.data = replaced ? "" : body;
         replaced = true;
       }
     }
     if (!replaced) { return; }
 
+    // An outage gets the reload button at once. A reconnect gets it only
+    // if the box is still standing after RELOAD_AFTER — Streamlit takes
+    // it down itself the moment the link is back, and a button that
+    // appears and vanishes within seconds is noise.
+    if (kind === "reconnect") {
+      setTimeout(function () {
+        if (doc.contains(dialog)) { addReload(dialog); }
+      }, RELOAD_AFTER);
+      return;
+    }
+    addReload(dialog);
+  }
+
+  function addReload(dialog) {
     if (!dialog.querySelector(".mdcs-reload")) {
       var button = doc.createElement("button");
       button.className = "mdcs-reload";
@@ -113,18 +171,19 @@ _SCRIPT = """
       button.addEventListener("click", function () {
         window.parent.location.reload();
       });
-      var body = dialog.querySelector('[slot="title"]');
-      (body && body.parentNode ? body.parentNode : dialog).appendChild(button);
+      var heading = dialog.querySelector('[slot="title"]');
+      (heading && heading.parentNode ? heading.parentNode : dialog).appendChild(button);
     }
   }
 
   function scan(root) {
     if (!root || root.nodeType !== 1) { return; }
-    if (root.matches && root.matches('[data-testid="stDialog"]')) {
+    var SELECTOR = '[data-testid="stDialog"], [role="dialog"], [role="alertdialog"]';
+    if (root.matches && root.matches(SELECTOR)) {
       rewrite(root);
     }
     if (!root.querySelectorAll) { return; }
-    var found = root.querySelectorAll('[data-testid="stDialog"]');
+    var found = root.querySelectorAll(SELECTOR);
     for (var i = 0; i < found.length; i++) { rewrite(found[i]); }
   }
 
@@ -165,6 +224,10 @@ def _script() -> str:
         _SCRIPT.replace("__PHRASES__", json.dumps(list(_STREAMLIT_PHRASES)))
         .replace("__TITLE__", json.dumps(_TITLE))
         .replace("__BODY__", json.dumps(_BODY))
+        .replace("__RECONNECT_PHRASES__", json.dumps(list(_RECONNECT_PHRASES)))
+        .replace("__RECONNECT_TITLE__", json.dumps(_RECONNECT_TITLE))
+        .replace("__RECONNECT_BODY__", json.dumps(_RECONNECT_BODY))
+        .replace("__RELOAD_AFTER__", str(int(_RELOAD_AFTER_SECONDS)))
     )
 
 

@@ -21,7 +21,8 @@ streamlit run app.py \
   --server.address=127.0.0.1 \
   --server.headless=true \
   --server.runOnSave=false \
-  --server.disconnectedSessionTTL=7200 &
+  --server.disconnectedSessionTTL=7200 \
+  --client.showErrorDetails=none &
 streamlit_pid=$!
 
 caddy run --config /app/deploy/Caddyfile --adapter caddyfile &
