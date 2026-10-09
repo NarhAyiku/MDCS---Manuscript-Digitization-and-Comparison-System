@@ -600,21 +600,10 @@ def _secret_from_mapping(secrets: Mapping[str, Any] | Any) -> str | None:
     return nested
 
 
-def resolve_openai_api_key(
-    api_key: str | None = None,
-    *,
+def _configured_openai_key(
     secrets: Mapping[str, Any] | Any | None = None,
 ) -> str | None:
-    """Resolve a key without logging or persisting it.
-
-    Resolution order is an explicit argument, ``OPENAI_API_KEY``, then a
-    supplied mapping or Streamlit secrets.  Passing ``secrets={}`` explicitly
-    disables the Streamlit lookup, which is useful for tests and non-UI use.
-    """
-    explicit = _clean_secret(api_key)
-    if explicit:
-        return explicit
-
+    """What is filed under this service's name — environment, then secrets."""
     environment = _clean_secret(os.environ.get("OPENAI_API_KEY"))
     if environment:
         return environment
@@ -646,20 +635,10 @@ def _claude_secret_from_mapping(secrets: Mapping[str, Any] | Any) -> str | None:
     return nested
 
 
-def resolve_claude_api_key(
-    api_key: str | None = None,
-    *,
+def _configured_claude_key(
     secrets: Mapping[str, Any] | Any | None = None,
 ) -> str | None:
-    """Resolve a Claude (Anthropic) key without logging or persisting it.
-
-    Resolution order is an explicit argument, ``ANTHROPIC_API_KEY``, then a
-    supplied mapping or Streamlit secrets, mirroring the OpenAI resolver.
-    """
-    explicit = _clean_secret(api_key)
-    if explicit:
-        return explicit
-
+    """What is filed under this service's name — environment, then secrets."""
     environment = _clean_secret(os.environ.get("ANTHROPIC_API_KEY"))
     if environment:
         return environment
@@ -692,21 +671,10 @@ def _gemini_secret_from_mapping(secrets: Mapping[str, Any] | Any) -> str | None:
     return nested
 
 
-def resolve_gemini_api_key(
-    api_key: str | None = None,
-    *,
+def _configured_gemini_key(
     secrets: Mapping[str, Any] | Any | None = None,
 ) -> str | None:
-    """Resolve a Gemini (Google GenAI) key without logging or persisting it.
-
-    Resolution order is an explicit argument, ``GEMINI_API_KEY``, then
-    ``GOOGLE_API_KEY``, then a supplied mapping or Streamlit secrets,
-    mirroring the OpenAI and Claude resolvers.
-    """
-    explicit = _clean_secret(api_key)
-    if explicit:
-        return explicit
-
+    """What is filed under this service's name — environment, then secrets."""
     for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
         environment = _clean_secret(os.environ.get(name))
         if environment:
@@ -721,6 +689,129 @@ def resolve_gemini_api_key(
         return _gemini_secret_from_mapping(st.secrets)
     except Exception:
         return None
+
+
+#: What a key's first characters say about who issued it. OpenAI keys begin
+#: ``sk-`` (``sk-proj-`` for project keys), Anthropic's ``sk-ant-``, and
+#: Google's ``AIza``. A key of any other shape says nothing about itself and
+#: is believed under whatever name it was given.
+_KEY_ISSUERS: tuple[tuple[str, VLMProvider], ...] = (
+    ("sk-ant-", "claude"),
+    ("sk-", "openai"),
+    ("AIza", "gemini"),
+)
+
+_VARIABLE_FOR: dict[VLMProvider, str] = {
+    "openai": "OPENAI_API_KEY",
+    "claude": "ANTHROPIC_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+}
+
+_SERVICE_NAME: dict[VLMProvider, str] = {
+    "openai": "OpenAI",
+    "claude": "Claude (Anthropic)",
+    "gemini": "Gemini (Google)",
+}
+
+
+def key_issuer(key: str | None) -> VLMProvider | None:
+    """Which service a key was issued by, judged from its shape, or None."""
+    text = _clean_secret(key)
+    if not text:
+        return None
+    for prefix, provider in _KEY_ISSUERS:
+        if text.startswith(prefix):
+            return provider
+    return None
+
+
+_CONFIGURED_KEYS = {
+    "openai": _configured_openai_key,
+    "claude": _configured_claude_key,
+    "gemini": _configured_gemini_key,
+}
+
+
+def _key_for(
+    provider: VLMProvider,
+    api_key: str | None,
+    secrets: Mapping[str, Any] | Any | None,
+) -> str | None:
+    """A key is used with the service that issued it, whatever it was named.
+
+    An explicit argument is taken as given. Otherwise the key filed under
+    this service's own name is used unless its shape says another service
+    issued it; and a key of this service's shape filed under another
+    service's name is found and used. A Google key pasted into
+    ``OPENAI_API_KEY`` therefore reads pages through Gemini instead of being
+    sent to OpenAI and refused (EL-162).
+    """
+    explicit = _clean_secret(api_key)
+    if explicit:
+        return explicit
+    own = _CONFIGURED_KEYS[provider](secrets)
+    if own and key_issuer(own) in (None, provider):
+        return own
+    for other, lookup in _CONFIGURED_KEYS.items():
+        if other == provider:
+            continue
+        candidate = lookup(secrets)
+        if candidate and key_issuer(candidate) == provider:
+            return candidate
+    return None
+
+
+def _wrong_service_hint(
+    provider: VLMProvider,
+    secrets: Mapping[str, Any] | Any | None,
+) -> str | None:
+    """Why this service has no key, when the key it was given is another's."""
+    own = _CONFIGURED_KEYS[provider](secrets)
+    issuer = key_issuer(own)
+    if not own or issuer in (None, provider):
+        return None
+    return (
+        f"{_VARIABLE_FOR[provider]} holds a {_SERVICE_NAME[issuer]} key, not "
+        f"a {_SERVICE_NAME[provider]} one. Move it to "
+        f"{_VARIABLE_FOR[issuer]}, or leave MDCS_VLM_PROVIDER unset so the "
+        "key is used with the service that issued it."
+    )
+
+
+def resolve_openai_api_key(
+    api_key: str | None = None,
+    *,
+    secrets: Mapping[str, Any] | Any | None = None,
+) -> str | None:
+    """Resolve an OpenAI key without logging or persisting it.
+
+    Resolution order is an explicit argument, ``OPENAI_API_KEY``, then a
+    supplied mapping or Streamlit secrets — then an OpenAI-shaped key filed
+    under another service's name. Passing ``secrets={}`` explicitly disables
+    the Streamlit lookup, which is useful for tests and non-UI use.
+    """
+    return _key_for("openai", api_key, secrets)
+
+
+def resolve_claude_api_key(
+    api_key: str | None = None,
+    *,
+    secrets: Mapping[str, Any] | Any | None = None,
+) -> str | None:
+    """Resolve a Claude (Anthropic) key; see ``resolve_openai_api_key``."""
+    return _key_for("claude", api_key, secrets)
+
+
+def resolve_gemini_api_key(
+    api_key: str | None = None,
+    *,
+    secrets: Mapping[str, Any] | Any | None = None,
+) -> str | None:
+    """Resolve a Gemini (Google) key; see ``resolve_openai_api_key``.
+
+    ``GEMINI_API_KEY`` is read before ``GOOGLE_API_KEY``.
+    """
+    return _key_for("gemini", api_key, secrets)
 
 
 def select_gemini_vlm_model(model: str | None = None) -> str:
@@ -742,6 +833,7 @@ def create_gemini_client(
     resolved_key = resolve_gemini_api_key(api_key, secrets=secrets)
     if not resolved_key:
         raise VLMConfigurationError(
+            _wrong_service_hint("gemini", secrets) or
             "A Gemini (Google GenAI) API key is required for online page "
             "reconstruction with the gemini provider."
         )
@@ -816,6 +908,7 @@ def create_claude_client(
     resolved_key = resolve_claude_api_key(api_key, secrets=secrets)
     if not resolved_key:
         raise VLMConfigurationError(
+            _wrong_service_hint("claude", secrets) or
             "A Claude (Anthropic) API key is required for online page "
             "reconstruction with the claude provider."
         )
@@ -923,6 +1016,7 @@ def create_openai_client(
     resolved_key = resolve_openai_api_key(api_key, secrets=secrets)
     if not resolved_key:
         raise VLMConfigurationError(
+            _wrong_service_hint("openai", secrets) or
             "An OpenAI API key is required for online page reconstruction."
         )
     try:
