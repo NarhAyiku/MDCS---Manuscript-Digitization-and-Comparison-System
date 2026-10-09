@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-093 — 2026-10-09 07:58 GMT — Claude — session-end
+
+- **Repository:** `docs/hotfix-46-live` at `2416f9e` ("Merge pull request #46 from NarhAyiku/fix/whole-objects"), working tree clean
+- **Done:** mdcs-f9 reported an urgent hotfix, PR #46 (fix/whole-objects, c13d88c): proving the deployed worker on the 82-page book showed #42 read the prepared files back through objects.get_bytes, which stops at 64 KiB by design — a worker-prepared book downloaded as a 64 KiB stump, and the page scorer (since 2026-10-08) never read a whole photograph. Checked it myself: one commit, scoped to objects.py (get_whole, photographs streamed to a file), ingest.py, store_adapter.py, the fake store truncating like production, three tests failing on the old code, EL-159; full suite on main+#46 in a worktree 1,578 passed, 229 subtests, 0 failed. Merged at 2416f9e 07:56 GMT under the owner's standing instruction, branch deleted; GitHub holds only main, no PRs open.
+- **Verified:** Render deployed 2416f9e: /_stcore/health 200, /?app=ebook 200 at 07:58 GMT. The download side is therefore fixed live.
+- **Open / next:** The worker side (per-page scoring reading whole photographs) needs the Modal deploy run again. That is a second deploy beyond the owner's 'deploy Modal' of 07:42, so it is asked for explicitly and not run; mdcs-f9 will not run it either, and will re-prove the 82-page book once it is. Still the owner's: re-reading the three recoverable pages.
+- **Records updated:** This entry.
+
 ## S-092 — 2026-10-09 07:44 GMT — Claude — session-end
 
 - **Repository:** `docs/modal-deployed-2026-10-09` at `3317831` ("Merge pull request #44 from NarhAyiku/docs/merge-day-close-2"), working tree 1 modified
