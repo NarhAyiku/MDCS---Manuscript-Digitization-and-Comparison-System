@@ -4805,3 +4805,31 @@ close-up-check failure.
 - **Prevention / next check:** after deploy, prepare a book on the worker
   and confirm `fidelity_error` is empty and the stored PDF reads back at
   its listed size. Any new reader of bucket objects: ask which door.
+
+## EL-160 — The reader's plain text was shown where the owner expected the typeset page (2026-10-09)
+
+- **Date:** 2026-10-09
+- **Status:** Resolved in code (branch `feature/finished-page-view`)
+- **Area:** Cloud pipeline page, the page viewer
+- **Observation:** Beside each photograph the viewer showed the reading's
+  plain text, so the italics, the (i)–(iv) under their paragraph, the
+  folios and the titles — all already typeset in the PDF — were never seen
+  on the website, and the finished book looked worse there than it is. The
+  owner: "the format should be automatic; we should see on the side how
+  the book has been copied, so it looks good even on the website". A
+  separate fidelity section had its own page dropdown, a second place that
+  "knew" which page was current.
+- **Learning:** Not a new renderer but routing: the viewer that already
+  walks the book draws the page from the PDF it already has in the session
+  (stored by the workers, EL-158, or built in the browser), with the page's
+  score beneath and the editor opening below the picture; the fidelity
+  dropdown is retired and its flagged pages become jumps into the viewer's
+  own choice key. A rendering done on the server during a draw is not a
+  preload — pre-rendering neighbours would cost every page turn what it
+  tried to save — so only the page on screen is rendered, and cached. When
+  a correction makes the prepared files stale, keep the last copy in the
+  session and label it, rather than collapsing to bare text; never fetch a
+  stale copy from the bucket just to show it.
+- **Prevention / next check:** `progress_view.FinishedCopy`,
+  `finished_page_png`, `go_to_sheet`. Unmeasured: render time per page and
+  the look of real typeset pages in a live browser (fakes only).

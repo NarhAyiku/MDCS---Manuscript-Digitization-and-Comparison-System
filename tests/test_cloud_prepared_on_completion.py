@@ -476,12 +476,23 @@ class PageTests(GateCase):
     def test_the_finished_page_picture_comes_from_the_stored_pdf(self) -> None:
         book_id = self.a_prepared_book()
         app = self.open(book_id)
-        # The scores were written by the worker, so the section is drawn
-        # with its selectbox and no "prepare first" caption.
-        self.assertTrue(app.selectbox(key="cloud_fidelity_page"))
+        # The scores were written by the worker, so the summary line is
+        # drawn and the viewer shows the first sheet as the finished book
+        # sets it, from the stored PDF. (EL-160 retired the section's own
+        # selectbox; the viewer is the side-by-side now, and
+        # tests/test_cloud_finished_page_view.py covers it in full.)
+        self.assertEqual(
+            [box for box in app.selectbox if box.key == "cloud_fidelity_page"], []
+        )
         captions = " ".join(caption.value for caption in app.caption)
-        self.assertNotIn("Prepare the book-ready files to see the finished page", captions)
+        self.assertNotIn("once the book-ready files are prepared", captions)
         self.assertIn("pages measured", captions)
+        finished = [
+            image
+            for image in app.get("image")
+            if image.proto.imgs and image.proto.imgs[0].caption == "The finished page"
+        ]
+        self.assertEqual(len(finished), 1)
 
     def test_a_build_in_progress_is_said_and_the_button_stays(self) -> None:
         book_id = a_read_book(self.database, self.store)

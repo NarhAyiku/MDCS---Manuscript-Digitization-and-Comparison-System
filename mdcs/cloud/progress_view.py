@@ -38,13 +38,13 @@ from __future__ import annotations
 import re
 import time
 from datetime import datetime
-from typing import Any, Callable, Collection, Mapping, Sequence
+from typing import Any, Callable, Collection, Mapping, NamedTuple, Sequence
 
 import streamlit as st
 
 from mdcs import browser_script
 from mdcs.cloud import db, ingest, library, objects
-from mdcs.cloud.store_adapter import PageStop
+from mdcs.cloud.store_adapter import PageStop, page_number_of
 from mdcs.layout import document_fingerprint
 
 #: How often the live panel asks the database what has changed. Fast enough
@@ -85,6 +85,95 @@ _SHEET_ORDER_KEY = "_cloud_sheet_order"
 _MODE_KEY = "cloud_page_mode_{}"
 _GOTO_KEY = "cloud_page_goto_{}"
 _NOTE_KEY = "cloud_page_note_{}"
+
+#: One finished page's rendering, kept per session so moving between pages
+#: of a finished book does not rasterise the same page twice (EL-160). The
+#: key is the one the fidelity section used to keep its own copy under, so a
+#: session that spans the change does not hold two caches of the same pages.
+_FINISHED_RENDERS = "cloud_fidelity_renders"
+
+#: How many rendered pages the session keeps. A page is 100-300 KB as PNG,
+#: so a dozen is a few megabytes per browser and covers a person moving back
+#: and forth over the stretch of the book they are checking.
+_FINISHED_RENDER_LIMIT = 12
+
+
+class FinishedCopy(NamedTuple):
+    """The book-ready PDF the viewer shows the finished page from (EL-160).
+
+    ``pdf_pages`` is the exporter's map of page id to zero-based PDF page,
+    as :class:`mdcs.cloud.store_adapter.CloudBookFiles` carries it. ``stale``
+    says the copy was prepared before a correction that has since been saved
+    — the viewer still shows it, and says so, rather than showing nothing
+    while the workers build the new one. ``stamp`` is the content stamp the
+    copy was built for, or empty for files built in the browser; it keeps
+    renderings of one copy from being shown for another.
+    """
+
+    pdf: bytes
+    pdf_pages: Mapping[str, int]
+    stale: bool = False
+    stamp: str = ""
+
+    def sheet_index(self, sheet: int) -> int | None:
+        """The PDF page the given sheet was set on, or ``None`` when the
+        sheet is not in the finished book — a repeat set aside, a page with
+        no reading."""
+        for page_id, index in self.pdf_pages.items():
+            if page_number_of(str(page_id)) == int(sheet):
+                return int(index)
+        return None
+
+    @property
+    def token(self) -> str:
+        """What tells one copy's renderings from another's in the cache.
+
+        A stored copy has its stamp. A copy built in the browser has none,
+        so the bytes object itself stands in: it lives in session state for
+        as long as the copy does, and a different copy is a different object.
+        """
+        return self.stamp or f"built-{len(self.pdf)}-{id(self.pdf)}"
+
+
+def finished_page_png(book_id: str, copy: FinishedCopy, index: int) -> bytes:
+    """One page of the finished book as a PNG, rendered once per session.
+
+    Rendering a page takes on the order of 50-150 ms and the result is a
+    few hundred kilobytes, so the last dozen are kept in the session and a
+    page turned back to costs nothing. The cache belongs to one copy of one
+    book: a different book, or a new copy of the same book after a
+    correction, starts it afresh, so a stale rendering is never shown as the
+    new page (EL-160).
+    """
+    from mdcs import fidelity
+
+    cache = st.session_state.get(_FINISHED_RENDERS)
+    owner = (str(book_id), copy.token)
+    if not isinstance(cache, dict) or cache.get("owner") != owner:
+        cache = {"owner": owner, "renders": {}}
+        st.session_state[_FINISHED_RENDERS] = cache
+    renders = cache["renders"]
+    key = int(index)
+    if key not in renders:
+        if len(renders) >= _FINISHED_RENDER_LIMIT:
+            for stale in list(renders)[: len(renders) - _FINISHED_RENDER_LIMIT + 1]:
+                renders.pop(stale, None)
+        renders[key] = fidelity.image_png_bytes(
+            fidelity.render_pdf_page(copy.pdf, key)
+        )
+    return renders[key]
+
+
+def go_to_sheet(book_id: str, sheet: int) -> None:
+    """Make the viewer under a finished book show the given sheet.
+
+    A click callback for anything outside the viewer that names a page —
+    the fidelity summary's flagged pages, for one — so the page being
+    looked at lives in one place, the viewer's own choice key, and nothing
+    else keeps a page of its own (EL-160).
+    """
+    st.session_state[f"cloud_page_choice_{book_id}"] = int(sheet)
+    st.session_state[_MODE_KEY.format(book_id)] = "book"
 
 #: What "Go to page" understands: a printed page number ("142", "xii") or
 #: a sheet ("sheet 150", "s150"). Anything else is answered, not guessed.
@@ -569,12 +658,61 @@ def _render_page_editor(
         st.rerun()
 
 
+def _score_line(score: Mapping[str, Any] | None) -> str:
+    """"87 of 100 · The finished page has 2 fewer lines than the photograph."
+
+    The number and the first two notes, which is what a person deciding
+    whether to look closer needs; the full list is on the page's row.
+    """
+    if not score:
+        return ""
+    try:
+        number = int(score.get("score", 0))
+    except (TypeError, ValueError):
+        return ""
+    notes = [str(note).strip() for note in (score.get("notes") or []) if str(note).strip()]
+    return " · ".join([f"{number} of 100", *notes[:2]])
+
+
+def _render_finished_page(
+    page: Mapping[str, Any],
+    copy: FinishedCopy,
+    index: int,
+    *,
+    score: Mapping[str, Any] | None,
+) -> None:
+    """The page as the finished book sets it, rendered from the PDF.
+
+    What the owner asked to see beside the photograph (EL-160): the italics,
+    how the (i)-(iv) sit under their paragraph, the page number, the title —
+    the typeset page, not the words alone. A copy prepared before a
+    correction is still shown, and says so, until the new one is ready.
+    """
+    book_id = str(page.get("book_id"))
+    try:
+        png = finished_page_png(book_id, copy, index)
+    except Exception as exc:
+        st.caption(f"The finished page could not be drawn just now: {exc}")
+        return
+    st.image(png, caption="The finished page", width="stretch")
+    if copy.stale:
+        st.caption(
+            "This page was prepared before your correction; a new copy is "
+            "being prepared and will take its place here."
+        )
+    line = _score_line(score)
+    if line:
+        st.caption(line)
+
+
 def render_page_preview(
     page: Mapping[str, Any],
     *,
     preload: Sequence[Mapping[str, Any]] = (),
     editable: bool = False,
     on_changed: Callable[[], None] | None = None,
+    finished: FinishedCopy | None = None,
+    score: Mapping[str, Any] | None = None,
 ) -> None:
     """Draw one finished page: the photograph beside what was read from it.
 
@@ -586,6 +724,14 @@ def render_page_preview(
     With ``editable`` the text can be corrected in place, section by
     section; ``on_changed`` is told when a correction was saved or set
     aside, so whatever was built from the old text can be forgotten.
+
+    With ``finished`` — the book-ready PDF — the right-hand side is the
+    page as the finished book sets it, rendered from that PDF, rather than
+    the plain text (EL-160); ``score`` is the page's fidelity row, shown
+    beneath it as a number and a sentence. The editor still opens on the
+    text, below the picture, so the correction is made against the page it
+    will change. A sheet the PDF does not have — a repeat set aside, a page
+    with no reading — falls back to the text, with a line saying why.
     """
     image_column, text_column = st.columns(2, gap="medium")
     with image_column:
@@ -618,22 +764,50 @@ def render_page_preview(
             )
             return
         editing_key = _editing_key(page)
-        if editable and st.session_state.get(editing_key):
+        editing = editable and bool(st.session_state.get(editing_key))
+        index = (
+            finished.sheet_index(int(page.get("page_number") or 0))
+            if finished is not None
+            else None
+        )
+        if finished is not None and index is not None:
+            # The finished page stays on screen while its text is edited
+            # below it: the correction is made against the page it changes.
+            _render_finished_page(page, finished, index, score=score)
+            if editing:
+                _render_page_editor(page, editing_key, on_changed=on_changed)
+                return
+        elif editing:
             _render_page_editor(page, editing_key, on_changed=on_changed)
             return
         corrected = str(page.get("corrected_text") or "").strip()
         text = corrected or str(page.get("text") or "").strip()
-        if not text:
-            st.caption("This page was read as blank.")
-            return
-        st.text_area(
-            f"Page {int(page.get('page_number') or 0)}",
-            value=text,
-            height=380,
-            disabled=True,
-            label_visibility="collapsed",
-            key=f"cloud_page_text_{page.get('book_id')}_{page.get('page_number')}",
-        )
+        if index is None:
+            if not text:
+                st.caption("This page was read as blank.")
+                return
+            st.text_area(
+                f"Page {int(page.get('page_number') or 0)}",
+                value=text,
+                height=380,
+                disabled=True,
+                label_visibility="collapsed",
+                key=f"cloud_page_text_{page.get('book_id')}_{page.get('page_number')}",
+            )
+            if editable:
+                # Only under a finished book: while the book is still being
+                # read there are no files to wait for, and the strip stays
+                # the strip it was.
+                st.caption(
+                    "The finished page appears here once the book-ready "
+                    "files are prepared."
+                    if finished is None
+                    else "This sheet is not in the finished book, so its "
+                    "text is shown instead."
+                )
+            line = _score_line(score)
+            if line:
+                st.caption(line)
         source = " · ".join(
             part
             for part in (page.get("provider"), page.get("model"))
@@ -893,6 +1067,8 @@ def _render_whole_book(
     order: Sequence[PageStop] | None,
     flagged_pages: Collection[int],
     on_page_changed: Callable[[], None] | None,
+    finished: FinishedCopy | None = None,
+    scores: Mapping[int, Mapping[str, Any]] | None = None,
 ) -> None:
     """The book itself, under a book that has finished (EL-157).
 
@@ -907,6 +1083,13 @@ def _render_whole_book(
     What it costs: the order comes in from the review the page already
     keeps, and each page turn is one light query for the sheet shown and
     the two beside it. The structured document is never fetched here.
+
+    With ``finished`` the right-hand side is the page as the book sets it
+    (EL-160), rendered from the PDF once per session and page. Only the
+    sheet on screen is rendered: the neighbours' photographs are preloaded
+    because the browser fetches them for free in the background, but a
+    rendering is done here, on the draw, so rendering the neighbours too
+    would add their cost to every page turn rather than hide it.
     """
     stops = list(order) if order else _sheet_order(book_id, book)
     if not stops:
@@ -1031,6 +1214,8 @@ def _render_whole_book(
         preload=[rows[number] for number in wanted if number != chosen and number in rows],
         editable=True,
         on_changed=on_page_changed,
+        finished=finished,
+        score=(scores or {}).get(chosen),
     )
 
 
@@ -1046,6 +1231,9 @@ def forget_reader(book_id: str) -> None:
     held = st.session_state.get(_SHEET_ORDER_KEY)
     if isinstance(held, dict):
         held.pop(book_id, None)
+    renders = st.session_state.get(_FINISHED_RENDERS)
+    if isinstance(renders, dict) and (renders.get("owner") or ("",))[0] == book_id:
+        st.session_state.pop(_FINISHED_RENDERS, None)
 
 
 def _advance_is_due(book_id: str, poll_seconds: float) -> bool:
@@ -1080,6 +1268,8 @@ def render_book_dashboard(
     on_page_changed: Callable[[], None] | None = None,
     order: Sequence[PageStop] | None = None,
     flagged_pages: Collection[int] = (),
+    finished: FinishedCopy | None = None,
+    scores: Mapping[int, Mapping[str, Any]] | None = None,
 ) -> None:
     """Watch one book, live, and keep it moving while anyone is watching.
 
@@ -1117,6 +1307,12 @@ def render_book_dashboard(
     in sheet-number order and the panel says so. ``flagged_pages`` names
     the sheets whose finished page scored below the fidelity line, so
     "Next page to check" stops at them too.
+
+    ``finished`` is the book-ready PDF, when the page has one in hand; under
+    a finished book the viewer then shows each sheet as the book sets it
+    beside its photograph, with its ``scores`` row beneath (EL-160). It is
+    used only once the panel has stopped polling: a book still being read
+    has no finished pages, and nothing is rendered on the poll.
     """
 
     try:
@@ -1215,6 +1411,8 @@ def render_book_dashboard(
                 order=order,
                 flagged_pages=flagged_pages,
                 on_page_changed=on_page_changed,
+                finished=finished,
+                scores=scores,
             )
         else:
             _render_recent_pages(book_id)
@@ -1328,8 +1526,11 @@ def render_book_list(
 
 __all__ = [
     "DEFAULT_POLL_SECONDS",
+    "FinishedCopy",
     "RECENT_PAGE_LIMIT",
+    "finished_page_png",
     "forget_reader",
+    "go_to_sheet",
     "image_url",
     "render_book_dashboard",
     "render_book_list",
