@@ -314,6 +314,27 @@ def control_prefix(book_id: str) -> str:
     return f"books/{safe_segment(book_id, fallback='book')}/control/"
 
 
+def prepared_prefix(book_id: str, stamp: str = "") -> str:
+    """Where the book-ready files the workers built for a book live (EL-158).
+
+    Like :func:`control_prefix`, deliberately *outside* ``source_prefix``:
+    these are the finished PDF, Word file and page map, not pages of a
+    book, and the inspection task must never count one as a photograph.
+    Each build goes under its own content stamp, so a visit can tell the
+    files for the book as it is now from the files for the book as it was,
+    and the old folder can be removed once the new one is complete.
+    """
+    root = f"books/{safe_segment(book_id, fallback='book')}/prepared/"
+    if not stamp:
+        return root
+    return f"{root}{safe_segment(stamp, fallback='stamp')}/"
+
+
+def prepared_key(book_id: str, stamp: str, name: str) -> str:
+    """One of the prepared files: ``book.pdf``, ``book.docx`` or ``pages.json``."""
+    return f"{prepared_prefix(book_id, stamp)}{safe_segment(name, fallback='file')}"
+
+
 def upload_marker_key(book_id: str, visit: str, name: str) -> str:
     """One marker for one visit to the upload panel.
 
@@ -713,6 +734,8 @@ __all__ = [
     "object_store_settings",
     "page_image_key",
     "compact_upload_pool",
+    "prepared_key",
+    "prepared_prefix",
     "presigned_download",
     "presigned_upload",
     "put_bytes",

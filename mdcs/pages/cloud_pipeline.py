@@ -20,6 +20,8 @@ this loses nothing by having the file present.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import streamlit as st
 
 from mdcs.auth import auth_configured, current_user
@@ -123,6 +125,10 @@ def _ensure_correction_columns() -> None:
         # first finished book drawn on the live database crashed on
         # `fidelity` being an undefined column (EL-154).
         db.ensure_fidelity_columns()
+        # And the column the workers record the prepared files in
+        # (EL-158), before the page reads it: EL-154 is what happens when
+        # a column reaches the code and not the database.
+        db.ensure_prepared_columns()
     except Exception as exc:
         st.warning(
             "The database could not be checked for the page-correction, "
@@ -161,6 +167,24 @@ def _forget_prepared(book_id: str) -> None:
         _SIGNED_OFF.format(book_id),
     ):
         st.session_state.pop(key, None)
+
+
+def _on_page_changed(book_id: str) -> None:
+    """A page was corrected or a correction set aside.
+
+    The prepared edition, the review and the tick are forgotten as before.
+    Then the workers are asked to build the files again, once (EL-158): the
+    correction has already changed the book's content stamp, so the stored
+    files are stale by themselves; this is only the request. A deployment
+    without Modal is told "unavailable" and keeps its button; a request
+    that cannot be made must not cost the person the correction they just
+    saved, so nothing here is allowed to raise into the viewer.
+    """
+    _forget_prepared(book_id)
+    try:
+        store_adapter.request_preparation(book_id)
+    except Exception:
+        pass
 
 
 def _forget_open_book(book_id: str) -> None:
@@ -1123,6 +1147,134 @@ def _render_book_name(book: dict) -> None:
         st.rerun()
 
 
+def _as_prepared(
+    book: dict, files: store_adapter.CloudBookFiles, *, source: str, stamp: str = ""
+) -> dict:
+    """The session's copy of the finished files, however they were made."""
+    return {
+        "book_id": str(book["id"]),
+        "edition": _BOOK_EXPORT_EDITION,
+        "title": files.title,
+        "docx": files.docx,
+        "pdf": files.pdf,
+        "docx_error": files.docx_error,
+        "pdf_error": files.pdf_error,
+        "pdf_pages": dict(files.pdf_pages),
+        "source": source,
+        "stamp": stamp,
+    }
+
+
+def _minutes_ago(moment) -> str:
+    """"less than a minute ago", "1 minute ago", "12 minutes ago"."""
+    then = store_adapter._moment(moment)
+    seconds = (datetime.now(timezone.utc) - then).total_seconds() if then else 0.0
+    minutes = int(max(0.0, seconds) // 60)
+    if minutes < 1:
+        return "less than a minute ago"
+    return f"{minutes} minute{'' if minutes == 1 else 's'} ago"
+
+
+def _offer_stored_files(book: dict) -> bool:
+    """Put the files the workers built into the session, if they fit the
+    book as it is now, and say whether the Prepare button is still needed.
+
+    The book is prepared without a button (EL-158): when the reading ends
+    the workers build the Word and PDF files and the page map and keep
+    them beside the photographs. A visit finds a record whose stamp equals
+    the book's current content stamp, fetches the files once into this
+    session, and offers them — no build, no button. While a build is in
+    progress the page says so, with the button kept as a way to have the
+    files now instead. A record for an older version of the book, or none
+    at all, asks the workers for one build and keeps the button too. Where
+    Modal is not configured, or the database cannot say, this is exactly
+    the page it always was.
+    """
+    book_id = str(book["id"])
+    try:
+        state = store_adapter.preparation_state(book_id)
+    except Exception:
+        # A database without the column, or one that will not answer: the
+        # section this page has always drawn, not an error over the book.
+        return True
+    held = st.session_state.get(_PREPARED_BOOK)
+    if (
+        isinstance(held, dict)
+        and held.get("book_id") == book_id
+        and held.get("edition") == _BOOK_EXPORT_EDITION
+        and held.get("source") == "stored"
+    ):
+        if held.get("stamp") == state.stamp:
+            return False
+        # The book changed underneath a copy this session fetched — a
+        # correction saved in another browser, a rename. A stored copy
+        # carries the stamp it was built for precisely so that this can be
+        # seen; the stale files are dropped here rather than offered.
+        # (Files built in this session carry no stamp and are forgotten by
+        # the correction that changes the book, as they always were.)
+        st.session_state.pop(_PREPARED_BOOK, None)
+    if state.status == "ready" and state.record is not None:
+        record = state.record
+        files = None
+        if record.get("docx_key") or record.get("pdf_key"):
+            with st.spinner("Fetching the prepared files…"):
+                try:
+                    files = store_adapter.stored_prepared_files(record)
+                except Exception:
+                    files = None
+        if files is not None:
+            st.session_state[_PREPARED_BOOK] = _as_prepared(
+                book, files, source="stored", stamp=state.stamp
+            )
+            st.caption(
+                "These files were prepared by the workers when the reading "
+                f"finished, {_minutes_ago(record.get('built_at'))}. A "
+                "correction has them prepared again."
+            )
+            return False
+        # A finished build with nothing to show for it: say why, and let
+        # the person build here instead.
+        reason = record.get("docx_error") or record.get("pdf_error")
+        if reason:
+            st.warning(
+                "The workers could not prepare the files when the reading "
+                f"finished: {reason} You can prepare them here instead."
+            )
+        return True
+    if state.status == "building":
+        st.info(
+            "The book-ready files are being prepared (started "
+            f"{_minutes_ago(state.building_since)}). They will be offered "
+            "here as soon as they are ready; the page checks on each "
+            "refresh. To have them now, prepare them in this browser "
+            "instead."
+        )
+        return True
+    # Nothing recorded for the book as it is now: ask the workers once.
+    # The answer decides what to say, and the button stays either way.
+    try:
+        asked = store_adapter.request_preparation(book_id)
+    except Exception:
+        asked = "unavailable"
+    if asked == "started":
+        st.info(
+            "The book-ready files are being prepared by the workers. They "
+            "will be offered here as soon as they are ready; the page "
+            "checks on each refresh. To have them now, prepare them in "
+            "this browser instead."
+        )
+    elif asked == "failed":
+        try:
+            reason = (db.prepared_record(book_id) or {}).get("request_error")
+        except Exception:
+            reason = ""
+        st.caption(
+            "The workers could not be asked to prepare the files: "
+            f"{reason or 'no reason was recorded.'}"
+        )
+    return True
+
+
 def _render_download(book: dict) -> None:
     """Offer the finished e-book, built from the rows the workers wrote.
 
@@ -1188,7 +1340,8 @@ def _render_download(book: dict) -> None:
     if review is None:
         return
     signed_off = _render_review(book, review, sheets=progress.total)
-    if st.button(
+    offer_button = _offer_stored_files(book)
+    if offer_button and st.button(
         "Prepare the book-ready files",
         key=f"cloud_build_docx_{book['id']}",
         type="primary",
@@ -1203,16 +1356,7 @@ def _render_download(book: dict) -> None:
             except Exception as exc:
                 st.error(f"The e-book could not be built: {exc}")
                 return
-        st.session_state[_PREPARED_BOOK] = {
-            "book_id": str(book["id"]),
-            "edition": _BOOK_EXPORT_EDITION,
-            "title": files.title,
-            "docx": files.docx,
-            "pdf": files.pdf,
-            "docx_error": files.docx_error,
-            "pdf_error": files.pdf_error,
-            "pdf_pages": dict(files.pdf_pages),
-        }
+        st.session_state[_PREPARED_BOOK] = _as_prepared(book, files, source="built")
 
     prepared = st.session_state.get(_PREPARED_BOOK)
     if (
@@ -1442,7 +1586,7 @@ def render(store=None) -> None:
         str(book["id"]),
         advance=incomplete is None,
         keep_live=adding or filling,
-        on_page_changed=lambda: _forget_prepared(str(book["id"])),
+        on_page_changed=lambda: _on_page_changed(str(book["id"])),
         order=review.order if review is not None else None,
         flagged_pages=_low_scoring(scores),
     )

@@ -1180,6 +1180,32 @@ def start_reading(book_id: str) -> str:
     return "local"
 
 
+def start_preparation(book_id: str) -> str:
+    """Have the workers build a finished book's files, without waiting (EL-158).
+
+    On Modal the ``prepare_book`` function is spawned and this returns
+    ``"modal"``. Without Modal it returns ``"skipped"`` and does nothing:
+    the pipeline page keeps its own "Prepare the book-ready files" button
+    for exactly that deployment, so a laptop loses nothing, and a detached
+    local process building a 1,100-page book behind a Streamlit rerun is
+    the thing this function exists to stop happening in the browser.
+
+    The caller records that a build was asked for *before* calling this
+    (``store_adapter.request_preparation``), for the same reason a book's
+    status is written before its reading is spawned (EL-101): two visits a
+    moment apart must not both start the same build.
+    """
+    if not modal_configured():
+        return "skipped"
+    import modal  # pragma: no cover - needs a live Modal app
+
+    function = modal.Function.from_name(  # pragma: no cover
+        os.environ["MDCS_MODAL_APP"].strip(), "prepare_book"
+    )
+    function.spawn(book_id)  # pragma: no cover
+    return "modal"  # pragma: no cover
+
+
 def _seconds_since(timestamp: Any) -> float:
     """How long ago a moment was, or a large number if it cannot be read.
 
@@ -1622,6 +1648,7 @@ __all__ = [
     "discover_uploads",
     "inspect_uploads",
     "modal_configured",
+    "start_preparation",
     "open_upload",
     "open_upload_destinations",
     "upload_gaps",

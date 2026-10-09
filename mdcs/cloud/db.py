@@ -112,6 +112,18 @@ alter table mdcs_pages
     add column if not exists fidelity_at timestamptz
 """
 
+#: Where the book-ready files are recorded once the workers have built them
+#: (EL-158). One JSON document per book: the content stamp the files were
+#: built from, the bucket keys of the PDF, the Word file and the page map,
+#: when they were built, why an edition could not be, and when a build was
+#: last started. Nullable and additive, created on first use like the
+#: others, so a database that predates it needs no manual step.
+#: ``schema.sql`` carries the same statement for the manual path.
+BOOK_PREPARED_DDL = """
+alter table mdcs_books
+    add column if not exists prepared jsonb
+"""
+
 #: The title a book is given when the person left the box blank. Named so
 #: the code that decides whether to adopt the title page's name can
 #: recognise the placeholder instead of matching a string in three places.
@@ -416,6 +428,114 @@ def ensure_title_columns() -> None:
 def ensure_fidelity_columns() -> None:
     """Add the page-fidelity columns to a database that predates them."""
     _execute(PAGE_FIDELITY_DDL)
+
+
+def ensure_prepared_columns() -> None:
+    """Add the prepared-files column to a database that predates it."""
+    _execute(BOOK_PREPARED_DDL)
+
+
+def content_stamp_from(parts: Iterable[Any]) -> str:
+    """Reduce what a book's finished files depend on to one short string.
+
+    The pieces are whatever the caller measured — counts and moments — and
+    the result changes whenever any of them does. It is a digest rather
+    than the pieces joined, because it names a folder in the bucket
+    (``books/<id>/prepared/<stamp>/``) and a folder name made of five
+    timestamps is long and full of characters a key should not carry.
+    Shared with the test fake so both compute the stamp the same way.
+    """
+    import hashlib
+
+    text = "|".join("" if part is None else str(part) for part in parts)
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+
+
+def book_content_stamp(book_id: str) -> str:
+    """A string that changes whenever the book-ready files would differ.
+
+    One query over the book's row and its pages (EL-158). The files are
+    built from the pages' readings and corrections and carry the book's
+    title, so the stamp takes the moment the last page was read, the moment
+    the last correction was saved or set aside, the pages' latest change,
+    the book row's own ``updated_at`` (which a rename moves), and how many
+    pages there are in each state. A correction does *not* move the book's
+    ``updated_at`` (EL-123's history), which is why the pages are measured
+    directly rather than through the row.
+
+    What must *not* be in here is anything the preparation itself writes:
+    the page scores set ``fidelity_at`` only, and the prepared record is
+    written without touching ``updated_at``, or every build would change
+    the stamp it was built for and the files would be stale for ever.
+    """
+    row = _execute(
+        """
+        select mdcs_books.updated_at as book_updated,
+               count(mdcs_pages.page_number) as total,
+               count(mdcs_pages.page_number)
+                   filter (where mdcs_pages.status = 'done') as done,
+               count(mdcs_pages.page_number)
+                   filter (where mdcs_pages.status = 'failed') as failed,
+               max(mdcs_pages.completed_at) as last_completed,
+               max(mdcs_pages.corrected_at) as last_corrected,
+               max(mdcs_pages.updated_at) as last_changed
+          from mdcs_books
+          left join mdcs_pages on mdcs_pages.book_id = mdcs_books.id
+         where mdcs_books.id = %s
+         group by mdcs_books.id, mdcs_books.updated_at
+        """,
+        (book_id,),
+        fetch="one",
+    )
+    if not row:
+        raise DatabaseError(f"Book {book_id} is not in the database.")
+    return content_stamp_from(
+        row.get(name)
+        for name in (
+            "book_updated",
+            "total",
+            "done",
+            "failed",
+            "last_completed",
+            "last_corrected",
+            "last_changed",
+        )
+    )
+
+
+def set_prepared(book_id: str, record: dict | None) -> None:
+    """Record what is prepared for a book, or clear it.
+
+    Deliberately leaves ``updated_at`` alone: the record describes the
+    book's files, it is not a change to the book, and moving the row's
+    clock here would change the content stamp the record was just written
+    for (see :func:`book_content_stamp`).
+    """
+    _execute(
+        """
+        update mdcs_books
+           set prepared = %s::jsonb
+         where id = %s
+        """,
+        (json.dumps(record) if record is not None else None, book_id),
+        must_change=f"Book {book_id}",
+    )
+
+
+def prepared_record(book_id: str) -> dict | None:
+    """What was last recorded as prepared for a book, or ``None``."""
+    row = _execute(
+        "select prepared from mdcs_books where id = %s",
+        (book_id,),
+        fetch="one",
+    )
+    payload = (row or {}).get("prepared")
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            return None
+    return dict(payload) if isinstance(payload, dict) else None
 
 
 def save_page_fidelity(book_id: str, page_number: int, payload: dict) -> None:
@@ -1362,10 +1482,12 @@ __all__ = [
     "DatabaseNotConfigured",
     "PAGE_STATUSES",
     "PAGE_CORRECTION_DDL",
+    "BOOK_PREPARED_DDL",
     "PageStub",
     "SCHEMA_PATH",
     "STALE_RUNNING_MINUTES",
     "apply_schema",
+    "book_content_stamp",
     "book_progress",
     "books_in_flight",
     "claim_book_status",
@@ -1381,7 +1503,9 @@ __all__ = [
     "diagnose_connection_failure",
     "delete_book",
     "detected_title",
+    "content_stamp_from",
     "ensure_correction_columns",
+    "ensure_prepared_columns",
     "ensure_session_table",
     "ensure_title_columns",
     "set_book_title",
@@ -1399,6 +1523,8 @@ __all__ = [
     "pages_in_order",
     "planned_source_keys",
     "pending_page_jobs",
+    "prepared_record",
+    "set_prepared",
     "save_page_correction",
     "set_book_sources",
     "set_book_status",
