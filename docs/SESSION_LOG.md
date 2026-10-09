@@ -107,6 +107,25 @@ the entry.
 - **Open / next:** Found while proving: 1.6-3.4 s of the live load is the script's own first run before the sign-in page draws — after the bundle, before anything visible. The splash hides it; it is the next thing to make fast (where it goes: auth restore, Supabase, store on /data — to be measured, not guessed). Worktree wt-splash (feature/app-splash, merged) can be removed.
 - **Records updated:** BUILD_STATUS step 38 marked live with the live numbers, last-verified line; TASKS T-034 done, next named; ERROR_LEARNING EL-156 status live; this entry.
 
+## S-089 — 2026-10-09 07:28 GMT — Claude — session-end
+
+- **Repository:** `docs/merges-live-2026-10-09` at `aa2d654` ("Merge pull request #37 from NarhAyiku/feature/book-reader"), working tree 2 modified
+- **Done:** Owner: 'Merge what you have to merge and delete what you have to delete.' Done, in this order: PR #36 (idle timeout) merged 07:23 GMT -> 9112aa1; PR #37 (book reader, another window's) re-checked against the new main, MERGEABLE, merged 07:24 -> aa2d654; then every remote branch already merged into main deleted — 30 of them, including the two leftovers from S-084 — so GitHub holds only main. gh pr merge's --delete-branch aborted because the shared checkout was on feature/idle-timeout; the merge itself had gone through, the deletion was done with git push --delete. First deletion loop deleted nothing: zsh does not word-split a multi-line variable — rewritten as a while-read loop. The shared checkout could not be moved to main: it holds three uncommitted docs edits that are not mine (SECURITY.md and ERROR_LEARNING.md on the repository turning private, S-087 in the log); git checkout refuses because main's ERROR_LEARNING differs. Left in place; all five peer sessions messaged with what was merged, what was deleted, and that whoever owns those edits should commit them on a docs/ branch off origin/main. These records are written in a worktree off origin/main on docs/merges-live-2026-10-09.
+- **Verified:** gh pr view 36/37: MERGED. git branch -r after --prune: origin/main only. Live after Render's deploy of aa2d654: /_stcore/health 200 and /?app=ebook 200 at 07:27 GMT (502 at 07:25 while the two back-to-back deploys were swapping). Not driven live: the idle sign-out itself and the book reader's first-page opening — the owner is the first to see both.
+- **Open / next:** The shared checkout sits on local feature/idle-timeout (remote gone) with a peer's uncommitted docs edits; that peer moves it. feature/prepared-on-completion (a peer's local branch) needs origin/main merged in before its PR. Rule still unwritten: take EL/ADR/T/step/S numbers at merge time or renumber at merge — four collisions today. The idle timeout's numbers are the owner's to change in Render's environment.
+- **Records updated:** BUILD_STATUS steps 38 and 39 live, step 40 added for PR #37, last-verified line; TASKS T-034 and T-035 live; this entry.
+
+## S-088 — 2026-10-09 07:21 GMT — Claude — session-end
+
+- **Repository:** `feature/idle-timeout` at `ad10dc3` ("Log the second round of merge housekeeping"), working tree 2 modified
+- **Done:**
+  - Brief flagged ad10dc3 as unlogged; it is the commit of S-086 itself, nothing to sweep.
+  - Owner: the project's repository is public, make it private at once. Checked before acting: gh repo view already reports PRIVATE; anonymous API request returns 404; 0 forks; no GitHub Pages; owner's other 15 repos are unrelated. S-085 had reported it public at 07:12 GMT, so it was flipped between then and 07:21 GMT by someone other than this window. No visibility change was needed from here.
+  - Records brought in line: docs/SECURITY.md header and Known Risk 3 no longer say the repo is public; docs/ERROR_LEARNING.md EL-003 follow-up and a new EL-038 follow-up record the change and the date. README's general statement about public repos left as is.
+- **Verified:** curl anonymous https://api.github.com/repos/NarhAyiku/MDCS---Manuscript-Digitization-and-Comparison-System -> 404; gh repo view --json visibility -> PRIVATE; gh api .../forks -> 0. No tests run: docs only.
+- **Open / next:** Edits uncommitted on feature/idle-timeout (SECURITY.md, ERROR_LEARNING.md, this entry) — owner commits. Standing point: the history was public from 2026-07-27 to 2026-10-09, so anything committed then is published; the secret-scan guard is still missing. If a sale proceeds, add a LICENSE / IP assignment (S-085).
+- **Records updated:** docs/SECURITY.md, docs/ERROR_LEARNING.md (EL-003, EL-038 follow-ups); BUILD_STATUS unchanged.
+
 ## S-086 — 2026-10-09 07:17 GMT — Claude — session-end
 
 - **Repository:** `feature/idle-timeout` at `102811a` ("Log the merge housekeeping (S-084), and carry another window's S-085 so it is not lost"), working tree clean

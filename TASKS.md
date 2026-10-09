@@ -179,6 +179,6 @@ DONE. Nothing here is approved for work until the owner says so.
 - **Next:** the 1.6-3.4 s the live script takes between the bundle and its first visible element, on the sign-in path; the splash covers it, the owner's 'everything should be fast' does not stop at the splash.
 
 ### T-035 — Sign-ins end on their own after a while unused (owner, 2026-10-09)
-- **Priority:** P1 · **Status:** DONE in code on `feature/idle-timeout`, PR open, awaiting the owner's merge (BUILD_STATUS step 39; ADR-020).
+- **Priority:** P1 · **Status:** DONE — live 2026-10-09 07:23 GMT at `9112aa1` (PR #36, merged on the owner's word; BUILD_STATUS step 39; ADR-020).
 - **Owner's words:** "I logged in yesterday and it's still not logged out … after a while, if the application is not being used, it should log out."
 - **Done:** idle timeout 30 minutes and absolute timeout 24 hours, both settings, enforced on the server at the gate and in the session query; the form says why; a browser timer brings an idle tab to the form by itself. Suite 1,484 passed.
