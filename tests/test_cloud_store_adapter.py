@@ -779,7 +779,7 @@ class ReviewKeepsTheDoubtTests(AdapterTestCase):
 
 
 class ReadingOrderTests(AdapterTestCase):
-    """The viewer walks the book in the assembler's order (EL-156)."""
+    """The viewer walks the book in the assembler's order (EL-157)."""
 
     def test_the_review_carries_every_included_sheet_in_book_order(self) -> None:
         with self.open_book() as store:

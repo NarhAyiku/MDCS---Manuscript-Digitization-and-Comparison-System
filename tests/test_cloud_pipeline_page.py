@@ -322,7 +322,7 @@ class DownloadTests(ConfiguredTests):
     ) -> None:
         # The review is built on this draw and the viewer under it reads
         # the book's order off it: the label names the printed page, the
-        # sheet, and the place in the book (EL-156).
+        # sheet, and the place in the book (EL-157).
         book_id = self.a_read_book()
         app = AppTest.from_function(page_script, default_timeout=60)
         app.session_state["cloud_open_book_id"] = book_id

@@ -1185,7 +1185,7 @@ def pages_by_number(
 
     This is what the viewer under a *finished* book asks for on each turn
     of a page: the page being looked at and the one on either side of it,
-    so their photographs can be fetched before they are asked for (EL-156).
+    so their photographs can be fetched before they are asked for (EL-157).
     One statement for the three, because this module opens a connection
     per statement and a page turn that cost three round trips would feel
     like three. The structured document is left out for the same reason it
@@ -1214,7 +1214,7 @@ def finished_page_numbers(book_id: str) -> list[dict[str, Any]]:
 
     Three small columns per page and nothing else: the viewer needs this to
     walk a finished book from its first sheet while the assembler has not
-    yet said what the book's own order is (EL-156). On an 1,100-page book
+    yet said what the book's own order is (EL-157). On an 1,100-page book
     it is 1,100 short rows, fetched once per version of the book and kept
     in the session, not on every poll.
     """
