@@ -559,7 +559,9 @@ def remember_session(
     )
 
 
-def load_session(token_hash: str, *, lifetime_seconds: int) -> dict[str, Any] | None:
+def load_session(
+    token_hash: str, *, lifetime_seconds: int, max_age_seconds: int | None = None
+) -> dict[str, Any] | None:
     """The live session behind a cookie, with its life extended by the visit.
 
     The read and the extension are one statement so a session cannot be
@@ -567,6 +569,11 @@ def load_session(token_hash: str, *, lifetime_seconds: int) -> dict[str, Any] | 
     page load costs one query rather than two. An expired row returns
     nothing and is left for the sweep: deleting from a read is how a slow
     reader loses a session that was still valid when it started.
+
+    ``lifetime_seconds`` is the idle window: ``ends_at`` is pushed that far
+    past this visit. ``max_age_seconds`` is the absolute limit, counted from
+    ``created_at``, which a refresh never moves: past it the row reads as
+    nothing however recently it was used.
     """
     rows = _execute(
         """
@@ -575,9 +582,17 @@ def load_session(token_hash: str, *, lifetime_seconds: int) -> dict[str, Any] | 
                ends_at      = now() + %s * interval '1 second'
          where token_hash = %s
            and ends_at > now()
-        returning user_id, email, access_token, refresh_token, token_expires
+           and (%s::bigint is null
+                or created_at > now() - %s * interval '1 second')
+        returning user_id, email, access_token, refresh_token, token_expires,
+                  created_at
         """,
-        (int(lifetime_seconds), token_hash),
+        (
+            int(lifetime_seconds),
+            token_hash,
+            None if max_age_seconds is None else int(max_age_seconds),
+            0 if max_age_seconds is None else int(max_age_seconds),
+        ),
         fetch="all",
     ) or []
     return dict(rows[0]) if rows else None

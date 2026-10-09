@@ -64,6 +64,29 @@ _USER = "mdcs_auth_user"
 _CODE_VERIFIER = "mdcs_auth_code_verifier"
 _NOTICE = "mdcs_auth_notice"
 _PANEL = "mdcs_auth_panel"
+#: When this connection's visitor last had a page drawn, and when their
+#: sign-in began — the two clocks the idle and absolute timeouts read.
+_LAST_ACTIVE = "mdcs_auth_last_active"
+_SIGNED_IN_AT = "mdcs_auth_signed_in_at"
+
+#: What the sign-in form says, once, when a session has just been ended by
+#: a timeout rather than by the person. "ended" is the cookie case, where
+#: the row is simply gone and which limit it hit is not known.
+TIMED_OUT_NOTICES = {
+    "idle": (
+        "You were signed out after {minutes} minutes without activity. "
+        "Sign in to carry on — nothing is lost."
+    ),
+    "absolute": (
+        "You were signed out: a sign-in lasts {hours} hours at most. "
+        "Sign in to carry on — nothing is lost."
+    ),
+    "ended": (
+        "Your sign-in has ended — sessions close after {minutes} minutes "
+        "without use, and after {hours} hours in any case. Sign in to carry "
+        "on — nothing is lost."
+    ),
+}
 
 # A token is renewed slightly before it lapses so a long review session never
 # fails mid-save on an expiry that arrived between two reruns.
@@ -255,6 +278,9 @@ def _store_session(session: Any) -> None:
         "id": user.id,
         "email": user.email,
     }
+    # The absolute clock starts at the first sign-in and is not moved by
+    # the hourly token refresh, which comes through here as well.
+    st.session_state.setdefault(_SIGNED_IN_AT, time.time())
     # Also outside this connection, so a reload does not undo it. The tokens
     # do not go to the browser; see `mdcs.auth_sessions`.
     auth_sessions.remember(
@@ -276,10 +302,21 @@ def _adopt_session(stored: dict[str, Any]) -> None:
         "id": user.get("id") or "",
         "email": user.get("email") or "",
     }
+    began = stored.get("signed_in_at")
+    st.session_state[_SIGNED_IN_AT] = (
+        float(began) if isinstance(began, (int, float)) else time.time()
+    )
 
 
 def clear_session() -> None:
-    for key in (_ACCESS_TOKEN, _REFRESH_TOKEN, _EXPIRES_AT, _USER):
+    for key in (
+        _ACCESS_TOKEN,
+        _REFRESH_TOKEN,
+        _EXPIRES_AT,
+        _USER,
+        _LAST_ACTIVE,
+        _SIGNED_IN_AT,
+    ):
         st.session_state.pop(key, None)
     # A session cleared here is one that could not be refreshed or has been
     # signed out of, so the row behind the cookie is dead too. Leaving it
@@ -327,6 +364,31 @@ def _session_live() -> bool:
         return False
     _store_session(response.session)
     return True
+
+
+def _timed_out() -> str | None:
+    """Which timeout this connection's session has run past, if either.
+
+    The idle clock is the last draw for this visitor; the absolute clock is
+    their sign-in. Both are checked on the server on every run — the
+    browser's own timer only brings the person back here sooner.
+    """
+    now = time.time()
+    last = st.session_state.get(_LAST_ACTIVE)
+    if isinstance(last, (int, float)) and now - float(last) > auth_sessions.idle_seconds():
+        return "idle"
+    began = st.session_state.get(_SIGNED_IN_AT)
+    if isinstance(began, (int, float)) and now - float(began) > auth_sessions.absolute_seconds():
+        return "absolute"
+    return None
+
+
+def timed_out_notice(reason: str) -> str:
+    """The one line the sign-in form says after a timeout, with the numbers."""
+    return TIMED_OUT_NOTICES.get(reason, TIMED_OUT_NOTICES["ended"]).format(
+        minutes=auth_sessions.idle_seconds() // 60,
+        hours=auth_sessions.absolute_seconds() // 3600,
+    )
 
 
 def sign_out() -> None:
@@ -895,6 +957,9 @@ def _render_sign_in() -> None:
     _, middle, _ = st.columns([1, 1.35, 1])
     with middle:
         st.html(home_link("← Back to MDCS home", sidebar=False))
+        ended = st.session_state.pop(auth_sessions.ENDED_NOTICE, None)
+        if ended:
+            st.info(timed_out_notice(str(ended)), icon="⏱️")
 
         logo_mark = '<span class="mdcs-auth__mark"></span>'
         st.markdown(
@@ -973,10 +1038,22 @@ def require_sign_in() -> bool:
         if stored:
             _adopt_session(stored)
 
+    # The timeouts, before anything else is allowed to happen on this run.
+    # A session that has sat unused past the idle limit, or lived past the
+    # absolute one, is ended here — row deleted, cookie taken back — exactly
+    # as if the person had pressed Sign out, and the form says why.
+    if st.session_state.get(_ACCESS_TOKEN):
+        reason = _timed_out()
+        if reason:
+            sign_out()
+            st.session_state[auth_sessions.ENDED_NOTICE] = reason
+
     # A visitor part-way through choosing a new password stays on the gate
     # even though the recovery link already signed them in.
     if _session_live() and st.session_state.get(_PANEL) != "recovery":
+        st.session_state[_LAST_ACTIVE] = time.time()
         auth_sessions.sync_browser()
+        auth_sessions.watch_idle()
         return True
 
     # Says whatever the browser is still owed — in practice, taking back the

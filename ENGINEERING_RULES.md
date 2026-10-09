@@ -108,6 +108,25 @@ protocol in [`AGENTS.md`](AGENTS.md) is authoritative where the two overlap.
   or below something that is; a section that reads the database fails as
   a section, with a caption, not as the page.
 
+## Sessions end on their own (owner, 2026-10-09)
+
+- **Rule:** a sign-in ends after `MDCS_IDLE_MINUTES` without use (default
+  30) and after `MDCS_SESSION_HOURS` in any case (default 24). Both are
+  enforced on the server on every page draw and on every cookie restore
+  (`mdcs.auth.require_sign_in`, `auth_sessions.restore`,
+  `db.load_session`); the browser's own timer only brings the person back
+  to the form sooner. A timeout ends the session exactly as Sign out does —
+  row deleted, cookie taken back — and the form says why in one line.
+  "Use" is a page draw for that session: a click, a load, or a book being
+  uploaded or read (the dashboard polls while a job runs).
+- **Why:** OWASP's session-management guidance — every session has an
+  idle and an absolute timeout, 15-30 minutes idle for a low-risk
+  application. The owner signed in one day and was still signed in the
+  next (ADR-020).
+- **How:** change the number in the environment, never the code. Anything
+  that must survive longer than the idle window (an upload, a long read)
+  must keep the page polling, which it already does.
+
 ## Git and deploy
 
 - **Rule (owner, 2026-10-01, ADR-010):** work on `feature/<short>` or

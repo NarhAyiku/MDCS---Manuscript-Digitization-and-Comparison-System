@@ -35,11 +35,19 @@ class FakeSessionStore:
         row = self.rows.get(token_hash, {})
         row.update(fields)
         row["ends_at"] = time.time() + float(fields["lifetime_seconds"])
+        # created_at is set once and never moved by a refresh: it is the
+        # absolute timeout's clock.
+        row.setdefault("created_at", time.time())
         self.rows[token_hash] = row
 
-    def load_session(self, token_hash, *, lifetime_seconds):
+    def load_session(self, token_hash, *, lifetime_seconds, max_age_seconds=None):
         row = self.rows.get(token_hash)
         if row is None or row["ends_at"] <= time.time():
+            return None
+        if (
+            max_age_seconds is not None
+            and row.get("created_at", time.time()) <= time.time() - float(max_age_seconds)
+        ):
             return None
         row["ends_at"] = time.time() + float(lifetime_seconds)
         return {
@@ -48,6 +56,7 @@ class FakeSessionStore:
             "access_token": row.get("access_token"),
             "refresh_token": row.get("refresh_token"),
             "token_expires": row.get("token_expires"),
+            "created_at": row.get("created_at"),
         }
 
     def forget_session(self, token_hash) -> None:
@@ -192,9 +201,10 @@ class SurvivingAReloadTests(SessionPersistenceTestCase):
         auth_sessions.sync_browser()
         self.assertNotIn(auth_sessions.COOKIE_NAME, self.cookies)
 
-    def test_a_month_away_is_counted_from_the_last_visit(self) -> None:
-        """The life slides forward on use, so the clock is absence rather
-        than age."""
+    def test_a_visit_slides_the_idle_window_and_no_further(self) -> None:
+        """The clock is absence: each visit gives the session one more idle
+        period, never more (the owner was still signed in a day after a
+        single visit, 2026-10-09)."""
 
         auth._store_session(self.a_session())
         auth_sessions.sync_browser()
@@ -203,9 +213,78 @@ class SurvivingAReloadTests(SessionPersistenceTestCase):
 
         self.reload_the_page()
         self.assertIsNotNone(auth_sessions.restore())
-        self.assertGreater(
-            row["ends_at"], time.time() + auth_sessions.LIFETIME_SECONDS - 60
-        )
+        self.assertGreater(row["ends_at"], time.time() + auth_sessions.idle_seconds() - 60)
+        self.assertLessEqual(row["ends_at"], time.time() + auth_sessions.idle_seconds() + 1)
+
+
+class TimeoutTests(SessionPersistenceTestCase):
+    """Idle and absolute timeouts, as OWASP's session guidance has them."""
+
+    def test_the_defaults_are_half_an_hour_idle_and_a_day_at_most(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(auth_sessions.idle_seconds(), 30 * 60)
+            self.assertEqual(auth_sessions.absolute_seconds(), 24 * 3600)
+
+    def test_the_owner_changes_a_number_not_code(self) -> None:
+        with patch.dict(
+            os.environ, {"MDCS_IDLE_MINUTES": "15", "MDCS_SESSION_HOURS": "8"}
+        ):
+            self.assertEqual(auth_sessions.idle_seconds(), 15 * 60)
+            self.assertEqual(auth_sessions.absolute_seconds(), 8 * 3600)
+        # Nonsense falls back to the defaults rather than to no timeout.
+        with patch.dict(
+            os.environ, {"MDCS_IDLE_MINUTES": "soon", "MDCS_SESSION_HOURS": "-1"}
+        ):
+            self.assertEqual(auth_sessions.idle_seconds(), 30 * 60)
+            self.assertEqual(auth_sessions.absolute_seconds(), 24 * 3600)
+
+    def test_a_session_last_used_past_the_idle_limit_is_not_restored(self) -> None:
+        auth._store_session(self.a_session())
+        auth_sessions.sync_browser()
+        row = next(iter(self.store.rows.values()))
+        # The row's life is last use + idle window; thirty-one minutes ago.
+        row["ends_at"] = time.time() - 60
+
+        self.reload_the_page()
+        self.assertIsNone(auth_sessions.restore())
+        auth_sessions.sync_browser()
+        self.assertNotIn(auth_sessions.COOKIE_NAME, self.cookies)
+        self.assertEqual(st.session_state.get(auth_sessions.ENDED_NOTICE), "ended")
+
+    def test_a_session_older_than_a_day_ends_however_recently_it_was_used(
+        self,
+    ) -> None:
+        auth._store_session(self.a_session())
+        auth_sessions.sync_browser()
+        row = next(iter(self.store.rows.values()))
+        row["created_at"] = time.time() - 25 * 3600
+        row["ends_at"] = time.time() + 60  # used a moment ago
+
+        self.reload_the_page()
+        self.assertIsNone(auth_sessions.restore())
+        self.assertEqual(st.session_state.get(auth_sessions.ENDED_NOTICE), "ended")
+
+    def test_a_restored_session_carries_its_sign_in_time(self) -> None:
+        auth._store_session(self.a_session())
+        auth_sessions.sync_browser()
+        row = next(iter(self.store.rows.values()))
+        row["created_at"] = time.time() - 3600
+
+        self.reload_the_page()
+        stored = auth_sessions.restore()
+        self.assertAlmostEqual(stored["signed_in_at"], time.time() - 3600, delta=5)
+
+    def test_the_browser_timer_is_re_armed_on_every_draw(self) -> None:
+        with patch.object(auth_sessions, "run_in_browser") as run:
+            auth_sessions.watch_idle(120)
+            auth_sessions.watch_idle(120)
+        first, second = (call.args[0] for call in run.call_args_list)
+        self.assertIn("w.location.reload()", first)
+        self.assertIn("120 * 1000 + 2000", first)
+        self.assertIn("clearTimeout(w.__mdcsIdleTimer)", first)
+        # A different script each draw, or Streamlit keeps the old frame and
+        # its old timer.
+        self.assertNotEqual(first, second)
 
 
 class CookieHousekeepingTests(SessionPersistenceTestCase):
