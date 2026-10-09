@@ -97,6 +97,15 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-074 — 2026-10-08 15:30 GMT — Claude — session-end
+
+- **Repository:** `feature/review-triage` at `0ba88dc` ("Weigh the review before download, and say each thing once"), working tree clean
+- **Done:**
+  - Written automatically when the window ended, because the repository moved and no entry described it. Nobody has read this work back; treat every line below as a pointer, not an account.
+  - Commits nobody logged: 0ba88dc Weigh the review before download, and say each thing once
+- **Open / next:** Reconstruct what this was: `python3 scripts/mdcs_session_log.py sweep`, then replace this entry's account with a real one.
+- **Records updated:** none — machine-written, records untouched
+
 ## S-073 — 2026-10-08 14:46 GMT — Claude — session-end
 
 - **Repository:** `feature/review-triage` at `bf409d1` ("Merge pull request from NarhAyiku/fix/one-reading-route"), working tree 11 modified
