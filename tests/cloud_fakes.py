@@ -100,8 +100,18 @@ class FakeObjectStore:
     def object_store_configured(self) -> bool:
         return True
 
-    def get_bytes(self, key: str, **_: Any) -> bytes | None:
-        return self.contents.get(key)
+    def get_bytes(self, key: str, max_bytes: int = 64 * 1024, **_: Any) -> bytes | None:
+        # The real door stops at 64 KiB (objects.get_bytes); the fake used to
+        # hand back the whole object, which is how a truncating caller passed
+        # every test and shipped (EL-159). Now the fake truncates too.
+        data = self.contents.get(key)
+        return None if data is None else data[:max_bytes]
+
+    def get_whole(self, key: str, max_bytes: int = 256 * 1024 * 1024, **_: Any) -> bytes | None:
+        data = self.contents.get(key)
+        if data is not None and len(data) > max_bytes:
+            raise real_objects.ObjectStoreError(f"{key} is larger than {max_bytes:,} bytes.")
+        return data
 
     def delete_objects(self, keys: Iterable[str], **_: Any) -> int:
         requested = [key for key in keys if key]

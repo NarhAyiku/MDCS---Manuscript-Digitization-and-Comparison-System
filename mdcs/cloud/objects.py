@@ -632,6 +632,46 @@ def get_bytes(
         raise ObjectStoreError(f"{key} could not be read: {exc}") from exc
 
 
+#: The most ``get_whole`` will read: a finished book's PDF is a few MB and a
+#: photograph a few tens; anything larger is a fault, not a file.
+WHOLE_OBJECT_MAX_BYTES = 256 * 1024 * 1024
+
+
+def get_whole(
+    key: str,
+    *,
+    max_bytes: int = WHOLE_OBJECT_MAX_BYTES,
+    settings: ObjectStoreSettings | None = None,
+) -> bytes | None:
+    """Read one object whole, or ``None`` if it is not there.
+
+    The door for objects that are *meant* to be large — a prepared book's
+    PDF and Word file, a page map, an upload manifest that lists a thousand
+    files. ``get_bytes`` is the markers' door and stops at 64 KiB on
+    purpose; the files the workers prepare (EL-158) were first read back
+    through it, and every download of a finished book was a 64 KiB stump
+    while the bucket held the whole file. The page scores (EL-159 history)
+    failed the same way: a 20 MB photograph cut at 64 KiB is "image file is
+    truncated". So the cap here is only a sanity bound, and a body longer
+    than it is an error rather than a silent stump.
+    """
+    resolved = _require_settings(settings)
+    try:
+        response = client(resolved).get_object(
+            Bucket=resolved.bucket, Key=key
+        )
+        data = response["Body"].read(max_bytes + 1)
+    except Exception as exc:
+        if _is_missing(exc):
+            return None
+        raise ObjectStoreError(f"{key} could not be read: {exc}") from exc
+    if len(data) > max_bytes:
+        raise ObjectStoreError(
+            f"{key} is larger than {max_bytes:,} bytes and was not read."
+        )
+    return data
+
+
 def _is_missing(exc: Exception) -> bool:
     """True when an exception means "no such object" rather than a fault.
 
@@ -729,6 +769,7 @@ __all__ = [
     "control_prefix",
     "download_to",
     "get_bytes",
+    "get_whole",
     "list_objects",
     "object_store_configured",
     "object_store_settings",
