@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-096 — 2026-10-09 12:42 GMT — Claude — checkpoint
+
+- **Repository:** `fix/dual-lens-photo` at `3e1816c` ("Accept iPhone photographs in the manuscript product"), working tree clean
+- **Done:** Owner photographed a paste-up manuscript page with an iPhone; the manuscript product refused it with 'Multi-page image files are not supported in this MVP'. Root cause: mdcs/core.py::_validate_image still asked Pillow's n_frames, so the iPhone's dual-lens JPEG (MPO, 2 frames) counted as two pages, although EL-082 had moved the frame rule to mdcs.intake.page_frames for the cloud reader. Fix on fix/dual-lens-photo (3e1816c): _validate_image now calls page_frames; regression test test_dual_lens_phone_photograph_is_one_page_stored_as_jpeg; EL-161 written. PR #51 opened.
+- **Verified:** Owner's real IMG_3008.jpeg: refused on main, stored as upright 3024x4032 JPEG with the fix. New test fails on main, passes on the branch. Full suite in a worktree: 1589 passed, 229 subtests, 0 failed, 78 s.
+- **Open / next:** Owner asked 'deploy when you finish the fix'. The merge was refused by this window's permission layer, so the owner merges PR #51; Render auto-deploys main, then check /_stcore/health 200 and re-add IMG_3008.jpeg on the manuscript side.
+- **Records updated:** docs/ERROR_LEARNING.md EL-161 (on the branch). BUILD_STATUS untouched.
+
 ## S-095 — 2026-10-09 08:03 GMT — Claude — session-end
 
 - **Repository:** `docs/book-reader-live` at `325967e` ("Merge pull request #49 from NarhAyiku/docs/book-reader-log-2026-10-09"), working tree clean
