@@ -97,6 +97,32 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-078 — 2026-10-09 06:13 GMT — Claude — session-end
+
+- **Repository:** `feature/review-triage` at `e9675e9` ("Log the window's end"), working tree 19 staged, 8 modified
+- **Done:** Owner asked what action was needed of them. Checked PR #27 first: CONFLICTING — six PRs (#25, #28-#32) had landed on main after it opened. Merged origin/main into feature/review-triage and resolved six files: cloud_pipeline.py keeps the deduplicated renderer (main's singular wording of the page's own 'no reading' line is moot, that line is gone; the assembler's sentence in complete_book.py now says '1 page has not been read yet and stands in the book as a marked gap' instead, so main's intent — one page said as one — is kept, once); the gate test asserts that sentence once; main's EL-150..152, T-027..T-030, S-072..S-075 and ADR-015/016 stand and mine are renumbered EL-153, T-031, S-076/S-077, ADR-017 and BUILD_STATUS step 35; the machine-written S-074 of this window is dropped, its account being S-077.
+- **Verified:** set -o pipefail; .venv/bin/python -m pytest tests -q -p no:warnings on the merged tree -> 1,460 passed, 214 subtests in 55.9s. pyflakes on the four touched modules: only store_adapter's pre-existing unused ProjectDataError.
+- **Open / next:** PR #27 pushed with the merge; the owner merges. Nothing deployed. The one thing asked of the owner: press Merge on #27 (merging deploys), then look at Before you download on the sourcebook.
+- **Records updated:** This entry; the renumbering above.
+
+## S-077 — 2026-10-08 14:46 GMT — Claude — session-end
+
+- **Repository:** `feature/review-triage` at `bf409d1` ("Merge pull request from NarhAyiku/fix/one-reading-route"), working tree 11 modified
+- **Done:**
+  - Owner: 'this page is long and boring' — the cloud page's Before you download section on the 1,104-sheet sourcebook: eleven bullets at one weight, two of them the same fact twice (the page re-counted unreadable places, unread pages and rebuilt contents under the assembler's own sentences saying the same), six describing things MDCS had already handled, 'nothing is missing' beside 'a photograph may be missing', eleven repeat pairs and six case titles inlined as upload-slot names. Plan sent, owner said go. Built on feature/review-triage: complete_book.Notice(str) with tier (check/handled/record) and details, set at every notices.append site (repeats, distant repeats, case titles, end notes, covers, blanks, contents, chronological index, added pages = handled; sentences without a full stop = record; everything else check, and a plain string is check); INLINE_NAMED=3 caps the names a sentence carries, _page_descriptions returns them all; review_of keeps the objects and ReviewSummary gains to_check/handled/for_record; _render_review draws one counts line, Needs your eyes open, Handled for you (N) as an expander listing every pair, For the record as a caption, and no longer adds its own counts; SIGN_OFF_LABEL constant; the studio page weights the same list (warning/info/caption).
+  - Caught on the way: review_of did [str(notice) for notice in draft.notices], and str() of a str subclass is a plain str — the tiers would have been erased on the live path while every hand-built ReviewSummary test passed. Fixed (list(draft.notices)); the one unit test through review_of with a Notice is what caught it. EL-150.
+- **Verified:** set -o pipefail; .venv/bin/python -m pytest tests -q -p no:warnings -> 1,406 passed, 206 subtests in 53.9s. Gate tests now assert each assembler sentence appears exactly once, the counts line ('2 sheets · **2 things to check** · 1 place marked [...] · notes on 1 sheet'), the handled expander label and its 'All of them:' list of eleven pairs, the record caption, and the clean-book wording; test_complete_book asserts the four-repeat notice names three, says 'and 1 more', carries all four in details and is tier handled; AdapterUnitTests asserts grouping and that a plain string is a check. pyflakes clean on the four modules (store_adapter's unused ProjectDataError import is pre-existing).
+- **Open / next:** Branch feature/review-triage committed and pushed with a PR for the owner to merge — not merged, not deployed. Not seen live on the real sourcebook yet: the AppTest output shows the shape; the first look at mdcs.onrender.com after merge is the proof. Judgement call left open for the owner: 'photographed twice' sits under handled (undoable from the studio) rather than check.
+- **Records updated:** ERROR_LEARNING EL-150 (renumbered EL-153 when main was merged in) and last-reviewed line; BUILD_STATUS step 31 and last-verified line; TASKS T-027; DECISIONS ADR-015; this entry.
+
+## S-076 — 2026-10-08 14:36 GMT — Claude — reconnect
+
+- **Repository:** `main` at `71625bc` ("Merge pull request from NarhAyiku/docs/browser-script-live"), working tree clean
+- **Done:** Session resumed after a break (last activity in this window 2026-09-11, S-043). Swept: the two commits since S-071 are another window's docs-only merge — df141c4 'Record the browser-script fix going live' and its merge 71625bc (3 files, 12 insertions), the records for S-071's PR #23. Nothing of mine is unlogged: S-043's upload-panel work (unreadable-file detection, the storage check, the panel palette) reached main later through other windows' branches (1e6d090, 104c503).
+- **Verified:** python3 scripts/mdcs_session_log.py sweep -> the two commits above, working tree clean, branch main at 71625bc.
+- **Open / next:** Owner's new request: the cloud page's 'Before you download' section is long and boring — review it. Planning first per the working agreement; no code yet.
+- **Records updated:** This entry only.
+
 ## S-075 — 2026-10-08 15:24 GMT — Claude — session-end
 
 - **Repository:** `docs/page-fidelity` at `cfb2f12` ("Merge pull request #31 from NarhAyiku/feature/page-fidelity"), working tree 4 modified

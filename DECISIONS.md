@@ -239,3 +239,26 @@ approval. Open questions are at the end.
   Fix it, or change the sign-in copy and keep sign-up off.
 - ~~D-OPEN-4 CI~~ — **decided 2026-10-01:** yes. A GitHub Actions workflow
   running pytest and pyflakes on pull requests. Proposal pending (TASKS T-015).
+
+## ADR-017 — A notice carries its own weight; the page only arranges (owner, 2026-10-08)
+- **Decision:** every sentence the assembler writes into `draft.notices`
+  is a `complete_book.Notice` — a `str` that also carries `tier` (`check`,
+  `handled`, `record`) and `details` (the full list of named things when
+  the sentence names only the first three). The pages that show the list
+  group by tier and never add counts of their own: the cloud page draws
+  one line of counts, the `check` tier open under "Needs your eyes", the
+  `handled` tier inside one expander with its details, and the `record`
+  tier as a caption; the studio page draws warning / info / caption. A
+  plain string is a `check`.
+- **Reason:** the owner found the section long and boring, and it was
+  worse than that: two facts shown twice, and no difference in weight
+  between "nothing is missing" and "a photograph may be missing". The
+  weight cannot be decided by the renderer from the wording, so it travels
+  with the sentence. A `str` subclass was chosen over a new dataclass so
+  that nothing which prints, joins or matches the sentences had to change
+  (EL-153).
+- **Consequences:** a new notice site should name its tier; one that does
+  not lands on the "look" side, which is safe. `review_of` must keep the
+  objects (`str()` would erase the tier — EL-153). The sentence inline cap
+  is `complete_book.INLINE_NAMED` (3); longer lists are shown by the page
+  from `details`.

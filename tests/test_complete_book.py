@@ -8,6 +8,8 @@ from unittest.mock import patch
 from pathlib import Path
 
 from mdcs.complete_book import (
+    NOTICE_HANDLED,
+    Notice,
     BODY,
     BOOK_BATCH_KIND,
     CHAPTER,
@@ -1966,6 +1968,21 @@ class RepeatedPhotographTests(OwnerReviewMixin):
         # The clearer reading is kept even when it is the second shot.
         self.assertIn("0004-upload repeats 0005-upload", repeats[0])
         self.assertIn("Ordinary page", repeats[0])
+        # The sentence names the first few; the notice carries them all,
+        # and knows it is something dealt with rather than something to
+        # look at.
+        self.assertIn("and 1 more", repeats[0])
+        self.assertNotIn("0017-upload repeats 0016-upload", repeats[0])
+        self.assertEqual(
+            Notice.details_of(repeats[0]),
+            (
+                "0001-upload repeats 0000-upload",
+                "0003-upload repeats 0002-upload",
+                "0004-upload repeats 0005-upload",
+                "0017-upload repeats 0016-upload",
+            ),
+        )
+        self.assertEqual(Notice.tier_of(repeats[0]), NOTICE_HANDLED)
 
     def test_the_folios_run_as_the_book_prints_them(self) -> None:
         self._part_two_front()

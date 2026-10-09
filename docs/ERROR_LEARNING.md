@@ -1,6 +1,6 @@
 # MDCS Error and Learning Ledger
 
-Last reviewed: **2026-10-08 (Africa/Accra)** — EL-152 added (a column declared only in an alter block is one the schema guard cannot see); **2026-10-08 (Africa/Accra)** — EL-151 added (all three pages ever lost died in the schema; the reading order is now repaired, not demanded); **2026-10-08 (Africa/Accra)** — EL-150 added (a bounding box 3.8% past the page edge threw away a read page, and a book with a gap is a draft); **2026-10-08 (Africa/Accra)** — EL-149 added (the sign-in cookie never reached a browser: st.iframe refuses height=0 and the error was swallowed); **2026-10-08 (Africa/Accra)** — EL-148 added (.dockerignore still excluded site/ from the image); **2026-10-08 (Africa/Accra)** — EL-146 and EL-147 added (render.yaml is live configuration; a binary copied from another image carried a capability Render refuses); **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
+Last reviewed: **2026-10-08 (Africa/Accra)** — EL-153 added (the review page said everything at one weight, twice, and `str()` erased the notice tiers); EL-152 added (a column declared only in an alter block is one the schema guard cannot see); **2026-10-08 (Africa/Accra)** — EL-151 added (all three pages ever lost died in the schema; the reading order is now repaired, not demanded); **2026-10-08 (Africa/Accra)** — EL-150 added (a bounding box 3.8% past the page edge threw away a read page, and a book with a gap is a draft); **2026-10-08 (Africa/Accra)** — EL-149 added (the sign-in cookie never reached a browser: st.iframe refuses height=0 and the error was swallowed); **2026-10-08 (Africa/Accra)** — EL-148 added (.dockerignore still excluded site/ from the image); **2026-10-08 (Africa/Accra)** — EL-146 and EL-147 added (render.yaml is live configuration; a binary copied from another image carried a capability Render refuses); **2026-10-08 (Africa/Accra)** — EL-143 added (the site's type was never tested where the alphabet lives); **2026-10-01 (Africa/Accra)** — EL-123 to EL-127 added from the first user-acceptance test of the finished book (747-page sourcebook, cloud book a1159938): downloads offered with no check; the whole book set in the wrong face by 62 characters; index pages deleted as contents and a *versus* read as a folio; quotations and short lines broken by honoured line endings; an upload that could never complete after a re-selection, and a give-up that never ended. Earlier: **2026-09-30 (Africa/Accra)** — EL-122 added and EL-067 resolved (a password reset and a Google sign-in each depended on state the round trip does not carry); EL-121 added (a hard refresh was a sign-out, because Streamlit keys a session to a socket); EL-119 and EL-120 added (an unreadable photograph reads as a dropped connection; an iframe asks the OS for the appearance), EL-117 closed; EL-118 added earlier: the lifted ceiling let 738 of 757 pages read in ten minutes, then cancelled the rest mid-flight; EL-115 to EL-117 added earlier the same day
 
 This is an append-only record of failures and reusable lessons. It exists so a
 new context window does not repeat old mistakes or mistake confidence for
@@ -4542,3 +4542,49 @@ close-up-check failure.
   `mdcs_pages` listing with a comment saying what they hold, and in the
   alter block. The guard did its job; the lesson is the unstated rule,
   which this entry now states.
+
+## EL-153 — A review that said everything at one weight, twice, and a `str()` that forgot what it was given (2026-10-08)
+
+- **Date:** 2026-10-08
+- **Status:** Fixed on `feature/review-triage`, not merged
+- **Area:** Cloud page "Before you download" (`mdcs/pages/cloud_pipeline.py`),
+  the assembler's notices (`mdcs/complete_book.py`), `store_adapter.review_of`
+- **Observation:** On the owner's 1,104-sheet sourcebook the section ran
+  to eleven bullets at one size. Two were the same fact twice ("26 places
+  could not be read" and "1 page has no reading" each appeared as the
+  assembler's sentence *and* as the page's own count beneath it). Six
+  described things MDCS had already dealt with — repeats dropped, running
+  heads promoted, end notes recognised — worded as if they were the
+  person's job. "64 sheets end mid-sentence … nothing is missing" sat at
+  the same weight as "5 page breaks … a photograph may be missing", the
+  one item that genuinely needed eyes. Eleven repeat pairs and six case
+  titles were inlined in sentences as `0001-upload repeats 0000-upload`.
+  The owner's words: long and boring.
+- **Evidence:** `_render_review` appended `unreadable_places`,
+  `failed_pages` and `generated_contents_pages` lines that `draft.notices`
+  already carried from `complete_book.py`. `draft.notices` was
+  `list[str]` with no weight on any sentence, so the page had nothing to
+  group by. Then, on the fix: the first `Notice(str)` passed every test
+  that constructed a `ReviewSummary` by hand and would have shown nothing
+  live, because `review_of` did `[str(notice) for notice in
+  draft.notices]` — and `str()` of a `str` subclass is a plain `str`. The
+  tiers were erased on the only path that mattered. Caught by the one unit
+  test that went through `review_of` with a `Notice`.
+- **Learning:** (1) A list of sentences cannot be weighted by the thing
+  that prints it; the weight has to travel with the sentence from where it
+  was written. A `str` subclass carrying `tier` and `details` does that
+  without touching any of the dozens of places that print or match the
+  sentences. (2) **`str(x)` on a `str` subclass is a copy that forgets.**
+  Any "normalise to str" pass — `str(...)`, `"".join`, `.strip()` returns,
+  JSON round trips — silently drops the subclass. Keep the objects, and
+  test the real path, not a hand-built summary. (3) Showing a count twice
+  because two layers each thought they were the one that knew it is the
+  same fault as EL-123's missing review, inverted: nobody owned the
+  sentence. Now the assembler owns every sentence and the page only
+  arranges them.
+- **Prevention / next check:** `Notice.tier_of` treats a plain string as
+  `check`, so an unclassified sentence is shown rather than hidden.
+  `review_of` keeps the objects. The gate tests assert each assembler
+  sentence appears exactly once. A new notice site in `complete_book.py`
+  should say its tier; if it does not, it lands under "Needs your eyes",
+  which is the safe side.

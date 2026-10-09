@@ -52,6 +52,7 @@ from mdcs.core import (
     safe_display_name,
     utc_now,
 )
+from mdcs.complete_book import NOTICE_CHECK, NOTICE_HANDLED, NOTICE_RECORD, Notice
 from mdcs.layout import LayoutDocument, layout_to_plain_text
 
 #: The one batch a cloud book becomes. ``batch_workspace()`` maps this id to
@@ -140,6 +141,23 @@ class ReviewSummary:
             or self.failed_pages
             or self.generated_contents_pages
         )
+
+    # The notices by weight (``complete_book.Notice``). The page used to show
+    # them in one list at one size, so the owner read "nothing is missing"
+    # and "a photograph may be missing" as the same kind of news. A plain
+    # string counts as something to check — nothing unclassified is tucked
+    # away.
+    @property
+    def to_check(self) -> list[str]:
+        return [n for n in self.notices if Notice.tier_of(n) == NOTICE_CHECK]
+
+    @property
+    def handled(self) -> list[str]:
+        return [n for n in self.notices if Notice.tier_of(n) == NOTICE_HANDLED]
+
+    @property
+    def for_record(self) -> list[str]:
+        return [n for n in self.notices if Notice.tier_of(n) == NOTICE_RECORD]
 
 
 def _page_id(row: Mapping[str, Any], document: LayoutDocument | None) -> str:
@@ -781,7 +799,9 @@ def review_of(draft: Any) -> ReviewSummary:
     ]
     contents_pages = sum(bool(entry.is_toc_page) for entry in entries)
     return ReviewSummary(
-        notices=[str(notice) for notice in draft.notices],
+        # Kept as they are, not passed through str(): a Notice is a str
+        # that also knows its weight, and str() would forget it.
+        notices=list(draft.notices),
         warned_pages=warned,
         unreadable_places=sum(int(entry.unreadable_spans) for entry in entries),
         failed_pages=int(draft.unread_count),

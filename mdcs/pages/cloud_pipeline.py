@@ -32,6 +32,7 @@ from mdcs.cloud import (
     store_adapter,
     uploader,
 )
+from mdcs.complete_book import INLINE_NAMED, Notice
 from mdcs.vlm import PAGE_LANGUAGE_LABELS, PAGE_LANGUAGES, vlm_diagnostics
 
 #: Where the open book's id lives between reruns. Kept in session state
@@ -776,73 +777,90 @@ def _book_review(book: dict) -> store_adapter.ReviewSummary | None:
 #: rest are in the viewer, one page at a time, which is where they belong.
 _NAMED_PAGES = 5
 
+#: The tick that releases the files. One label whatever the review found,
+#: so the help text that points at it stays true.
+SIGN_OFF_LABEL = "I have read these notes and checked the pages they name"
+
+
+def _render_notice_list(notices: list[str]) -> None:
+    """Each notice as a bullet, with its full list beneath when the
+    sentence names only the first few — eleven pairs of repeated
+    photographs are a list, not a clause."""
+    for notice in notices:
+        st.markdown(f"- {notice}")
+        details = Notice.details_of(notice)
+        if len(details) > INLINE_NAMED:
+            st.caption("All of them: " + "; ".join(details) + ".")
+
 
 def _render_review(
     book: dict, review: store_adapter.ReviewSummary, *, sheets: int
 ) -> bool:
-    """Show what the assembler noticed, and ask the person to confirm it.
+    """Show what the assembler noticed, weighted, and ask the person to confirm.
 
     Returns whether the box is ticked. The wording is deliberately a
     ledger — what was found, how many, where — and not a verdict. The reader
     cannot check its own work; what it can do is say where it was unsure,
     and the tick is the person saying they looked.
+
+    Weighted, because one flat list was not read. On the owner's
+    1,104-sheet sourcebook it ran to eleven bullets at one size, two of
+    them the same fact twice, with "nothing is missing" beside "a
+    photograph may be missing". Now: one line of counts; the things that
+    need eyes, open; the things MDCS dealt with, folded away with their
+    full lists; the counts that are only for the record, in small type.
     """
     st.markdown("#### Before you download")
-    if review.has_anything_to_say:
-        st.caption(
-            "MDCS assembled the book and checked it. These are the things "
-            "it is not sure of. Read them, look at the pages they name in "
-            "the viewer below, and then confirm."
-        )
-    else:
-        st.caption(
-            "MDCS assembled the book and checked it, and found nothing to "
-            "flag: every page was read and no sheet carries a note. Confirm "
-            "below to name the files as the finished edition."
-        )
-    lines = list(review.notices)
-    if review.warned_pages:
-        count = len(review.warned_pages)
-        shown = review.warned_pages[:_NAMED_PAGES]
-        named = "; ".join(f"{where} — “{words}”" for where, words in shown)
-        lead = (
-            "It is"
-            if count == 1
-            else f"The first {len(shown)} are"
-        )
-        lines.append(
-            f"The reader left a note on {count:,} of the {sheets:,} sheets. "
-            f"{lead}: {named}."
-        )
+    to_check = review.to_check
+    handled = review.handled
+    noted = len(review.warned_pages)
+
+    summary = [f"{sheets:,} sheets"]
+    summary.append(
+        f"**{len(to_check)} thing{'s' if len(to_check) != 1 else ''} to check**"
+        if to_check
+        else "**nothing to check**"
+    )
+    if handled:
+        summary.append(f"{len(handled)} handled for you")
     if review.unreadable_places:
         one = review.unreadable_places == 1
-        lines.append(
+        summary.append(
             f"{review.unreadable_places:,} {'place' if one else 'places'} "
-            f"could not be read and {'appears' if one else 'appear'} in the "
-            "text as [...]."
+            "marked [...]"
         )
-    if review.failed_pages:
-        one = review.failed_pages == 1
-        lines.append(
-            f"{review.failed_pages:,} {'page has' if one else 'pages have'} "
-            "no reading at all and "
-            f"{'stands' if one else 'stand'} in the book as "
-            f"{'a marked gap' if one else 'marked gaps'}. Until "
-            f"{'it is' if one else 'they are'} read, the files are a draft "
-            "and are named as one."
+    if noted:
+        summary.append(f"notes on {noted:,} sheet{'s' if noted != 1 else ''}")
+    st.markdown(" · ".join(summary))
+
+    if to_check:
+        st.markdown("**Needs your eyes**")
+        _render_notice_list(to_check)
+    else:
+        st.success(
+            "Nothing needs your eyes: every page was read, the numbering "
+            "runs, and no photograph looks to be missing.",
+            icon="✅",
         )
-    if review.generated_contents_pages:
-        one = review.generated_contents_pages == 1
-        lines.append(
-            f"{review.generated_contents_pages:,} photographed contents "
-            f"{'page was' if one else 'pages were'} set aside, and a table "
-            "of contents built from the chapter headings stands in "
-            f"{'its' if one else 'their'} place."
+
+    if handled:
+        with st.expander(f"Handled for you ({len(handled)}) — undo any that was wrong"):
+            _render_notice_list(handled)
+
+    record = list(review.for_record)
+    if review.warned_pages:
+        shown = review.warned_pages[:_NAMED_PAGES]
+        named = "; ".join(f"{where} — “{words}”" for where, words in shown)
+        lead = "It is" if noted == 1 else f"The first {len(shown)} are"
+        record.append(
+            f"The reader left a note on {noted:,} of the {sheets:,} sheets. "
+            f"{lead}: {named}."
         )
-    for line in lines:
-        st.markdown(f"- {line}")
+    if record:
+        st.caption("For the record: " + " ".join(record))
+
     signed_off = st.checkbox(
-        "I have read these notes and checked the pages they name",
+        SIGN_OFF_LABEL,
         key=_SIGNED_OFF.format(book["id"]),
         help=(
             "This is your confirmation, not MDCS's — the reader cannot "
@@ -1177,9 +1195,8 @@ def _render_download(book: dict) -> None:
         )
     else:
         help_text = (
-            "Tick “I have read these notes and checked the pages they name” "
-            "under “Before you download” first. The files are not handed "
-            "over until the notes have been read."
+            f"Tick “{SIGN_OFF_LABEL}” under “Before you download” first. "
+            "The files are not handed over until the notes have been read."
         )
 
     # Word is the edition the owner works in. The book's author revises it

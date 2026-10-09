@@ -156,3 +156,8 @@ DONE. Nothing here is approved for work until the owner says so.
 
 ### T-030 — Prove the book against its photographs: every page beside its picture, scored (owner, 2026-10-08)
 - **Priority:** P0 · **Status:** first deliverable Live 2026-10-08 15:23 GMT at `cfb2f12` (PR #31; BUILD_STATUS step 34). Owner: 'if a user sent in a picture like this and an AI can't do better and make the user's work easy then why does the user have to pay for an AI like this' (page 1,078, Boampong v. Aboagye). Done: `mdcs/fidelity.py` measures and compares; the cloud page shows every finished page beside its photograph with a score out of 100 and notes, flags pages below 70, and keeps the result on the page row. **Still to do in the approved plan:** (2) fix what the scores expose — running head drawn as a title, verso/recto mirroring, the footnote rule, heading classes (T-020); (3) a 20-page proof set the owner signs off; optionally measure photographs at read time on Modal so the check costs nothing at download.
+
+### T-031 — Make "Before you download" readable (owner, 2026-10-08)
+- **Priority:** P1 · **Status:** DONE in code on `feature/review-triage`, PR open, awaiting the owner's merge (BUILD_STATUS step 35; EL-153; ADR-017).
+- **Owner's words:** "this page is long and boring". Eleven bullets at one weight, two duplicated, six of them things MDCS had already handled.
+- **Done:** notices carry a tier and their full list; the page shows counts, then what needs eyes, then what was handled behind a fold, then what is only for the record; duplicates removed; the studio page weighted the same way. Suite 1,406 passed, 206 subtests.
