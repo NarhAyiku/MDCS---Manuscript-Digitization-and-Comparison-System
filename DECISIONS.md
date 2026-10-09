@@ -263,6 +263,30 @@ approval. Open questions are at the end.
   is `complete_book.INLINE_NAMED` (3); longer lists are shown by the page
   from `details`.
 
+## ADR-018 — What a person sees when MDCS breaks: one calm message and a reference; the detail lives in the log (owner, 2026-10-09)
+- **Decision:** a person using MDCS never sees a traceback, an exception
+  type, an HTTP status code or the name of a framework. Every uncaught
+  error is written to the log with its full traceback under a short
+  reference (`mdcs/trouble.py`), and the person sees one message in MDCS's
+  voice — sorry; your work is safe; try again; quote the reference. A
+  passing problem (the websocket dropping across a deploy) is a quiet
+  "Reconnecting…" notice that clears itself; only a real outage gets a
+  dialog with a reload. Production runs `client.showErrorDetails=none`;
+  local runs keep tracebacks.
+- **Reason:** the owner asked how professionals do it. The GOV.UK Design
+  System's user-tested pattern, Nielsen Norman's guidelines and Octopus's
+  content guide all say the same thing, and every well-run product does
+  it: plain words, no codes unless the person can use one, severity
+  matched to display, detail for engineers kept where engineers look. MDCS
+  was showing `psycopg.errors.UndefinedColumn` and "status 502" to the
+  owner of a book (EL-154, EL-155).
+- **Consequences:** the log is now the only place an error's detail
+  lives, so the reference is load-bearing — `record` must always log
+  before `render` shows. New page-level code goes under
+  `trouble.draw_or_report`; a section that reads the database fails as a
+  section with a caption (EL-154). `st.App(on_script_error=…)` is the
+  framework's own route to the same end and remains an option if the
+  launch is ever moved off `streamlit run`.
 ## ADR-019 — The load wears MDCS's face: a splash painted from the HTML, and the bundle fetched before the click (owner, 2026-10-09)
 - **Decision:** the application's shell carries an MDCS splash — seal,
   name, product wording, in the appearance the visitor chose — written into

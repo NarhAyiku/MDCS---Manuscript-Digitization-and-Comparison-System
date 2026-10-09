@@ -89,13 +89,39 @@ protocol in [`AGENTS.md`](AGENTS.md) is authoritative where the two overlap.
   `scripts/mdcs_doctor.py` reports presence without values.
 - Production uses real env vars (`MDCS_LOAD_DOTENV=0`), not `.env`.
 
+## What a person sees when something breaks (owner, 2026-10-09)
+
+- **Rule:** a person using MDCS never sees a traceback, an exception type,
+  a status code, or the name of a framework. Every unexpected error shows
+  one calm message in MDCS's own voice — what happened, that their work is
+  safe, what to do — with a short reference in brackets; the full detail
+  goes to the log under that reference (`mdcs/trouble.py`). A passing
+  problem (the connection dropping during a deploy) gets a quiet
+  "reconnecting" notice that clears itself, not a dialog. Production runs
+  with `client.showErrorDetails=none` as the safety net; local runs keep
+  full tracebacks.
+- **Why:** the GOV.UK Design System's tested pattern, Nielsen Norman's
+  error guidelines, and what every well-run product does. The owner saw
+  `psycopg.errors.UndefinedColumn` and "Connection failed with status 502"
+  where their book should have been (EL-154, EL-155).
+- **How:** new page-level code is drawn inside `trouble.draw_or_report`
+  or below something that is; a section that reads the database fails as
+  a section, with a caption, not as the page.
+
 ## Git and deploy
 
 - **Rule (owner, 2026-10-01, ADR-010):** work on `feature/<short>` or
   `fix/<short>` branches. `main` is production and merging to it is the
   deploy. **Agents never push to `main`; the owner merges.** Until
   2026-09-30 commits landed on `main` directly; that practice is over.
-- Commit subjects are plain-English and imperative. Bodies cite EL/step
+- **Commit messages make sense to anyone (owner, 2026-10-09).** The
+  subject says what changed for the person using MDCS, in plain words, and
+  the body says what was wrong, what was done about it and why — readable
+  by someone who has never opened the code. Jargon only where no plain
+  word exists; a function or file name may follow the plain words, never
+  replace them. "Fix fidelity columns" fails this test; "Stop the finished
+  book's page crashing: the database was never given the columns the page
+  scores live in" passes it. Subjects are imperative. Bodies cite EL/step
   numbers and end with a Co-Authored-By line. Records-only commits carry
   `[skip render]`.
 - Merging to `main` auto-deploys the Render web service. Modal is deployed

@@ -359,6 +359,9 @@ class OneOriginTests(unittest.TestCase):
         self.assertIn("--server.port=8501", self.start)
         self.assertIn("--server.address=127.0.0.1", self.start)
         self.assertIn("--server.disconnectedSessionTTL=7200", self.start)
+        # Production never shows a traceback or an exception type (EL-155);
+        # the local config keeps them for whoever is developing.
+        self.assertIn("--client.showErrorDetails=none", self.start)
         self.assertIn("caddy run --config /app/deploy/Caddyfile", self.start)
         self.assertIn('CMD ["bash", "deploy/start.sh"]', self.dockerfile)
         self.assertIn("caddy validate --config deploy/Caddyfile", self.dockerfile)

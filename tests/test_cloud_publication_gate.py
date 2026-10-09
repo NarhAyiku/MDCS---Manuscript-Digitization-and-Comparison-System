@@ -331,6 +331,25 @@ class NotesBeforeDownloadTests(GateCase):
             self.assertNotIn(key, app.session_state, key)
 
 
+class FidelityDoesNotCostThePageTests(GateCase):
+    def test_a_database_without_the_score_columns_still_draws_the_page(
+        self,
+    ) -> None:
+        # The live failure of 2026-10-09: psycopg UndefinedColumn out of
+        # db.page_fidelity, and the whole finished-book page gone with it.
+        def refuse(book_id: str) -> dict:
+            raise RuntimeError('column "fidelity" does not exist')
+
+        with patch.object(cloud_pipeline.db, "page_fidelity", refuse):
+            app = self.open(self.a_book())
+        self.assertEqual(list(app.exception), [])
+        self.assertIn("Before you download", self.notes(app))
+        self.assertIn(PREPARE, [button.label for button in app.button])
+        captions = " ".join(caption.value for caption in app.caption)
+        self.assertIn("page scores could not be read", captions)
+        self.assertIn('column "fidelity" does not exist', captions)
+
+
 class SignOffTests(GateCase):
     def test_the_downloads_stay_disabled_until_the_box_is_ticked(self) -> None:
         book_id = self.a_book(unclear_on=(1,))
