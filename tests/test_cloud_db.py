@@ -586,6 +586,9 @@ class SchemaAgreementTests(unittest.TestCase):
         "index", "primary", "key", "references", "cascade", "default",
         "text", "integer", "uuid", "timestamptz", "bigint", "sum",
         "interval", "minute", "max", "group",
+        # `left join` is how the content stamp (EL-158) measures a book
+        # and its pages in one statement, including a book with no pages.
+        "left", "join",
         # `make_interval(secs => ...)` is how a claim measures staleness
         # against the database's own clock rather than the caller's.
         "make_interval", "secs",
@@ -606,6 +609,11 @@ class SchemaAgreementTests(unittest.TestCase):
         "review_pages",
         "highest",
         "latest",
+        # The content stamp's own output (db.book_content_stamp, EL-158).
+        "book_updated",
+        "last_completed",
+        "last_corrected",
+        "last_changed",
     }
 
     def _identifiers(self, block: str) -> str:

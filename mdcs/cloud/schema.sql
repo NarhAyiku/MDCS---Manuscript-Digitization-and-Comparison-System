@@ -39,7 +39,11 @@ create table if not exists mdcs_books (
     error           text,
     language        text        not null default 'auto',
     created_at      timestamptz not null default now(),
-    updated_at      timestamptz not null default now()
+    updated_at      timestamptz not null default now(),
+    -- What the workers built for the finished book — the content stamp
+    -- the files were made from, their keys in the bucket, when, and why
+    -- an edition could not be built (EL-158). Null until a reading ends.
+    prepared        jsonb
 );
 
 create index if not exists mdcs_books_owner_idx
@@ -122,6 +126,13 @@ alter table mdcs_pages
 -- (`mdcs.cloud.db.ensure_title_columns`).
 alter table mdcs_books
     add column if not exists detected_title text;
+
+-- What the workers have built for a finished book — the content stamp the
+-- files were made from, their keys in the bucket, when, and why an edition
+-- could not be built (EL-158). The application adds this on first use too
+-- (`mdcs.cloud.db.ensure_prepared_columns`).
+alter table mdcs_books
+    add column if not exists prepared jsonb;
 
 
 -- A signed-in visitor's session, so a page reload does not sign them out.

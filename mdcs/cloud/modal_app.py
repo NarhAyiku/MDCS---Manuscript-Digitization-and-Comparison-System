@@ -37,17 +37,23 @@ Two limits are set here rather than left to default:
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import modal
 
 APP_NAME = os.environ.get("MDCS_MODAL_APP", "mdcs").strip() or "mdcs"
 
+#: The carried fonts, found from this file so `modal deploy` works from any
+#: working directory.
+FONTS_DIRECTORY = Path(__file__).resolve().parent.parent.parent / "assets" / "fonts"
+
 app = modal.App(APP_NAME)
 
-# The worker image carries the reading dependencies and nothing else: no
-# Streamlit, no docx or PDF writers, no Supabase client. A page reader does
-# not export books, and an image that does not install what it cannot use
-# starts faster and has less to go wrong in it.
+# The worker image carries the reading dependencies, the two file writers,
+# and the book's typeface — and no Streamlit and no Supabase client. The
+# writers and the fonts are here because the workers now build the finished
+# book themselves when the reading ends (``prepare_book``, EL-158), so that
+# a visit downloads the files instead of building them in the browser.
 image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install("libglib2.0-0")
@@ -64,6 +70,11 @@ image = (
         "google-genai>=1.60,<2",
         "boto3>=1.34,<2",
         "psycopg[binary]>=3.2,<4",
+        # The two editions `prepare_book` writes. Pinned as requirements.txt
+        # pins them, so the worker draws the same book the web process
+        # would.
+        "python-docx>=1.1,<2",
+        "reportlab>=4.2,<5",
         # A worker hands work to other workers — `sweep` starts an
         # inspection, an inspection starts a reading — so the client has to
         # be in here, not only on the machine that deployed it.
@@ -90,6 +101,14 @@ image = (
     # installed from an index, so a worker always runs the code that was
     # deployed with it.
     .add_local_python_source("mdcs")
+    # The book's typeface travels with it. `mdcs.exporters` finds the fonts
+    # at `<package parent>/assets/fonts`, and `add_local_python_source` puts
+    # the package at /root/mdcs, so the fonts go to /root/assets/fonts. A
+    # worker without them would still draw a PDF — in DejaVu, 28% wider,
+    # every line in a different place (EL-112, EL-124) — which is why
+    # `prepare_and_store` checks for them and records a fault instead of
+    # keeping such a file.
+    .add_local_dir(str(FONTS_DIRECTORY), remote_path="/root/assets/fonts")
 )
 
 # One secret holds everything a worker needs: the vision provider keys, the
@@ -217,6 +236,29 @@ def read_book(book_id: str) -> dict:
         "failed": failed,
         "status": status,
     }
+
+
+@app.function(
+    image=image,
+    secrets=secrets,
+    # Assembling and drawing 1,100 sheets is two to three minutes; scoring
+    # every page against its photograph is a few more. Half an hour leaves
+    # room for a book twice that size without leaving a wedged container
+    # running all day. `store_adapter.PREPARING_TIMEOUT_MINUTES` matches it
+    # so a lost build is offered again when this would have given up.
+    timeout=1800,
+)
+def prepare_book(book_id: str) -> dict:
+    """Build a finished book's Word and PDF files and keep them (EL-158).
+
+    Spawned by ``finish_book`` at the end of a reading, and again — once —
+    when a page is corrected. Everything it does is recorded on the book
+    row; it returns the record and raises nothing, so Modal never retries
+    and bills a build that failed for a reason only a person can fix.
+    """
+    from mdcs.cloud import store_adapter
+
+    return store_adapter.prepare_and_store(book_id)
 
 
 @app.local_entrypoint()

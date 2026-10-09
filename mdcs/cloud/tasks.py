@@ -563,6 +563,21 @@ def finish_book(book_id: str) -> str:
             store_adapter.name_book_from_pages(book_id)
         except Exception:
             pass
+        # And the book is prepared without a button (EL-158): the workers
+        # build the Word and PDF files and the page map now, so a visit to
+        # the finished book downloads them instead of building a
+        # 1,100-page book in the browser. Asked for, not done here — this
+        # function runs at the tail of the reading's own container, and
+        # the build is minutes of work with its own timeout. Where Modal
+        # is not configured nothing is asked and the page keeps its own
+        # button. Like naming, a courtesy: no failure here may undo the
+        # status just written.
+        try:
+            from mdcs.cloud import store_adapter
+
+            store_adapter.request_preparation(book_id)
+        except Exception:
+            pass
     return status
 
 

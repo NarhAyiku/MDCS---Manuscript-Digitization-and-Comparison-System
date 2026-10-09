@@ -39,6 +39,7 @@ import re
 import shutil
 import tempfile
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, NamedTuple, Sequence
 
@@ -1046,12 +1047,23 @@ def cloud_book_fidelity(
         for done, entry in enumerate(entries, start=1):
             metadata = store._metadata.get(entry.page_id) or {}
             image_key = metadata.get("image_key")
-            data = objects.get_bytes(str(image_key)) if image_key else None
-            if not data:
+            # A photograph is tens of megabytes; it is streamed to a file
+            # and measured from there, never read through the markers'
+            # capped door, which cut it at 64 KiB and made every score a
+            # "image file is truncated" (EL-159).
+            if not image_key:
                 if progress is not None:
                     progress(done, len(entries))
                 continue
-            photo = fidelity.measure_bytes(data)
+            with tempfile.TemporaryDirectory() as scratch:
+                photo_path = Path(scratch) / "photo"
+                try:
+                    objects.download_to(str(image_key), photo_path)
+                except objects.ObjectStoreError:
+                    if progress is not None:
+                        progress(done, len(entries))
+                    continue
+                photo = fidelity.measure_bytes(photo_path.read_bytes())
             finished = fidelity.measure_image(
                 fidelity.render_pdf_page(pdf, int(pdf_pages[entry.page_id]))
             )
@@ -1073,3 +1085,338 @@ def cloud_book_fidelity(
             if progress is not None:
                 progress(done, len(entries))
     return fidelity.summarise(results)
+
+
+# --- the book prepared without a button (EL-158) ----------------------------
+#
+# When a reading finishes, the workers build the Word and PDF files and the
+# page map and keep them beside the photographs, under
+# ``books/<id>/prepared/<stamp>/``. A visit to the finished book downloads
+# them instead of building a 1,100-page book inside a browser session, which
+# on the owner's volume took two to three minutes behind a spinner and did it
+# again for every browser that asked. A correction changes the content stamp,
+# which marks the stored files stale by itself; the page then asks for one
+# rebuild, and ``building_since`` keeps two visits a moment apart from asking
+# twice.
+#
+# The record on the book row is the one source of truth about what exists::
+#
+#     {"stamp": "…", "title": "…", "built_at": "…",
+#      "pdf_key": "…" | None, "docx_key": "…" | None, "map_key": "…" | None,
+#      "pdf_error": "", "docx_error": "", "fidelity_error": "",
+#      "building_since": "…" | None, "request_error": "", "request_failed_at": …}
+#
+# Nothing here raises past the record. A build that fails writes why it
+# failed and returns; the page shows the reason and still offers its own
+# button, so a worker that cannot build the book never costs anyone the book.
+
+#: How long a build may be "in progress" before a new request is allowed.
+#: Longer than the longest build seen (three minutes for 1,100 sheets, plus
+#: the scoring) by a wide margin, shorter than the worker's own timeout.
+PREPARING_TIMEOUT_MINUTES = 30
+
+#: The file names inside a stamp's folder.
+PREPARED_PDF_NAME = "book.pdf"
+PREPARED_DOCX_NAME = "book.docx"
+PREPARED_MAP_NAME = "pages.json"
+
+
+class PreparationState(NamedTuple):
+    """What the page needs to know about a book's prepared files.
+
+    ``status`` is one of ``ready`` (the record matches the book as it is
+    now and a build finished — possibly with an edition that failed, which
+    the record says), ``building`` (a build was asked for recently and has
+    not written its record), ``stale`` (a record exists for an earlier
+    version of the book), or ``none`` (nothing has ever been recorded).
+    """
+
+    stamp: str
+    record: dict | None
+    status: str
+
+    @property
+    def building_since(self) -> datetime | None:
+        return _moment((self.record or {}).get("building_since"))
+
+    @property
+    def built_at(self) -> datetime | None:
+        return _moment((self.record or {}).get("built_at"))
+
+
+def _moment(value: Any) -> datetime | None:
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    try:
+        moment = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def _minutes_since(value: Any) -> float:
+    moment = _moment(value)
+    if moment is None:
+        return float("inf")
+    return (datetime.now(timezone.utc) - moment).total_seconds() / 60.0
+
+
+def preparation_state(book_id: str) -> PreparationState:
+    """Read the content stamp and the record, and say how they relate."""
+    stamp = db.book_content_stamp(book_id)
+    record = db.prepared_record(book_id)
+    if not record:
+        return PreparationState(stamp, None, "none")
+    if record.get("stamp") == stamp and record.get("built_at"):
+        return PreparationState(stamp, record, "ready")
+    if _minutes_since(record.get("building_since")) < PREPARING_TIMEOUT_MINUTES:
+        return PreparationState(stamp, record, "building")
+    return PreparationState(stamp, record, "stale" if record.get("built_at") else "none")
+
+
+def request_preparation(book_id: str) -> str:
+    """Ask the workers to build the files once, if they are not already.
+
+    Returns what happened: ``ready`` (the stored files already match the
+    book), ``building`` (a build is in progress, nothing started),
+    ``started`` (a build was spawned), ``unavailable`` (no Modal, or a
+    request failed within the last half hour — the page keeps its own
+    button), or ``failed`` (the spawn itself was refused just now; the
+    reason is on the record so the page can say so).
+
+    The record is written *before* the spawn, as a book's status is written
+    before its reading is spawned (EL-101): a second visit in the same
+    second reads ``building_since`` and does not spawn again.
+    """
+    from mdcs.cloud import ingest
+
+    if not ingest.modal_configured():
+        return "unavailable"
+    db.ensure_prepared_columns()
+    state = preparation_state(book_id)
+    if state.status == "ready":
+        return "ready"
+    if state.status == "building":
+        return "building"
+    record = dict(state.record or {})
+    if _minutes_since(record.get("request_failed_at")) < PREPARING_TIMEOUT_MINUTES:
+        return "unavailable"
+    now = datetime.now(timezone.utc).isoformat()
+    record.update({"building_since": now, "request_error": "", "request_failed_at": None})
+    db.set_prepared(book_id, record)
+    try:
+        where = ingest.start_preparation(book_id)
+    except Exception as exc:
+        record.update(
+            {
+                "building_since": None,
+                "request_error": str(exc)[:500],
+                "request_failed_at": now,
+            }
+        )
+        db.set_prepared(book_id, record)
+        return "failed"
+    if where == "skipped":
+        record["building_since"] = None
+        db.set_prepared(book_id, record)
+        return "unavailable"
+    return "started"
+
+
+def _older_prepared_stamps(book_id: str, keep: str) -> set[str]:
+    root = objects.prepared_prefix(book_id)
+    stamps: set[str] = set()
+    for item in objects.list_objects(root):
+        rest = item.key[len(root):]
+        stamp = rest.split("/", 1)[0] if "/" in rest else ""
+        if stamp and stamp != keep:
+            stamps.add(stamp)
+    return stamps
+
+
+def prepare_and_store(book_id: str) -> dict:
+    """Build the finished files, store them beside the photographs, score
+    the pages, and record what was done. The worker's whole job (EL-158).
+
+    Returns the record it wrote. Every step that can fail is caught and
+    written into the record rather than raised: a worker that raised would
+    be retried by Modal and bill the build again (the reasoning of EL-071),
+    and the page can act on a reason where it cannot act on a traceback.
+    """
+    from mdcs import exporters
+
+    now = datetime.now(timezone.utc).isoformat()
+    record: dict[str, Any] = {
+        "stamp": "",
+        "title": "",
+        "built_at": now,
+        "pdf_key": None,
+        "docx_key": None,
+        "map_key": None,
+        "pdf_error": "",
+        "docx_error": "",
+        "fidelity_error": "",
+        "building_since": None,
+        "request_error": "",
+        "request_failed_at": None,
+    }
+    try:
+        db.ensure_prepared_columns()
+        stamp = db.book_content_stamp(book_id)
+        record["stamp"] = stamp
+    except Exception as exc:
+        record["pdf_error"] = record["docx_error"] = (
+            f"The book's state could not be read from the database: {exc}"
+        )
+        _write_record_quietly(book_id, record)
+        return record
+
+    try:
+        files = cloud_book_exports(book_id)
+    except Exception as exc:
+        record["pdf_error"] = record["docx_error"] = str(exc)[:1000]
+        _write_record_quietly(book_id, record)
+        return record
+
+    record["title"] = files.title
+    record["docx_error"] = files.docx_error
+    record["pdf_error"] = files.pdf_error
+    pdf = files.pdf
+    pdf_pages = dict(files.pdf_pages)
+    missing_fonts = exporters.book_fonts_missing()
+    if pdf is not None and missing_fonts:
+        # The PDF that was just drawn is set in whatever the machine fell
+        # back to — DejaVu, 28% wider, every line in a different place
+        # (EL-112, EL-124). A person at a laptop sees that happen; nobody
+        # sees it happen on a worker, so the file is not kept and the
+        # record says why. The Word edition names its face and is unharmed.
+        pdf = None
+        pdf_pages = {}
+        record["pdf_error"] = (
+            "The worker that built the book does not carry the book's "
+            "typeface (missing from assets/fonts: "
+            + ", ".join(missing_fonts)
+            + "), so the PDF it drew was set in a substitute and was not "
+            "kept. Deploy the workers with assets/fonts, or prepare the "
+            "files from this page instead."
+        )
+
+    try:
+        if files.docx:
+            key = objects.prepared_key(book_id, stamp, PREPARED_DOCX_NAME)
+            objects.put_bytes(
+                key,
+                files.docx,
+                content_type=(
+                    "application/vnd.openxmlformats-officedocument"
+                    ".wordprocessingml.document"
+                ),
+            )
+            record["docx_key"] = key
+        if pdf:
+            key = objects.prepared_key(book_id, stamp, PREPARED_PDF_NAME)
+            objects.put_bytes(key, pdf, content_type="application/pdf")
+            record["pdf_key"] = key
+            # The page map is small — one integer per sheet — and is what
+            # the next step (the finished page beside its photograph,
+            # rendered from this PDF) will read.
+            key = objects.prepared_key(book_id, stamp, PREPARED_MAP_NAME)
+            objects.put_bytes(
+                key,
+                json.dumps(
+                    {"stamp": stamp, "title": files.title, "pdf_pages": pdf_pages},
+                    separators=(",", ":"),
+                ).encode("utf-8"),
+                content_type="application/json",
+            )
+            record["map_key"] = key
+    except Exception as exc:
+        reason = f"The finished files could not be stored: {exc}"
+        if record["docx_key"] is None:
+            record["docx_error"] = record["docx_error"] or reason
+        if record["pdf_key"] is None:
+            record["pdf_error"] = record["pdf_error"] or reason
+
+    if pdf and pdf_pages:
+        # Scores exist without anyone pressing anything: the viewer's
+        # "look here" stops and the side-by-side read them off the rows.
+        try:
+            cloud_book_fidelity(book_id, pdf=pdf, pdf_pages=pdf_pages)
+        except Exception as exc:
+            record["fidelity_error"] = str(exc)[:1000]
+
+    _write_record_quietly(book_id, record)
+
+    # Only now, with the new folder complete and recorded, is the old one
+    # removed. A visit that read the old record a moment ago still finds
+    # its files until it reads again.
+    try:
+        for old in _older_prepared_stamps(book_id, keep=stamp):
+            objects.delete_prefix(objects.prepared_prefix(book_id, old))
+    except Exception:
+        pass
+    return record
+
+
+def _write_record_quietly(book_id: str, record: dict) -> None:
+    try:
+        db.set_prepared(book_id, record)
+    except Exception:
+        # The files may well be in the bucket; what is lost is the pointer
+        # to them, and the page falls back to its own button. Nothing to
+        # raise to — this runs where nobody is watching.
+        pass
+
+
+def stored_prepared_files(record: Mapping[str, Any]) -> CloudBookFiles | None:
+    """Fetch the files a record points at, or ``None`` if any is gone.
+
+    ``None`` rather than a partial answer: a record whose PDF has vanished
+    from the bucket is a record to distrust, and the page's own build is
+    the honest fallback.
+    """
+    docx = pdf = None
+    pdf_pages: dict[str, int] = {}
+    if record.get("docx_key"):
+        # Whole, not through the markers' 64 KiB door (EL-159).
+        docx = objects.get_whole(str(record["docx_key"]))
+        if not docx:
+            return None
+    if record.get("pdf_key"):
+        pdf = objects.get_whole(str(record["pdf_key"]))
+        if not pdf:
+            return None
+        if record.get("map_key"):
+            raw = objects.get_whole(str(record["map_key"]))
+            if raw:
+                try:
+                    pdf_pages = {
+                        str(k): int(v)
+                        for k, v in (json.loads(raw).get("pdf_pages") or {}).items()
+                    }
+                except (ValueError, AttributeError, TypeError):
+                    pdf_pages = {}
+    if docx is None and pdf is None:
+        return None
+    return CloudBookFiles(
+        title=str(record.get("title") or ""),
+        docx=docx,
+        pdf=pdf,
+        docx_error=str(record.get("docx_error") or ""),
+        pdf_error=str(record.get("pdf_error") or ""),
+        pdf_pages=pdf_pages,
+    )
+
+
+__all__ += [
+    "PREPARING_TIMEOUT_MINUTES",
+    "PreparationState",
+    "cloud_book_fidelity",
+    "page_number_of",
+    "preparation_state",
+    "prepare_and_store",
+    "request_preparation",
+    "stored_prepared_files",
+]

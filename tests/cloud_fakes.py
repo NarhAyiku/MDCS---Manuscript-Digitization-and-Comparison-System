@@ -100,8 +100,18 @@ class FakeObjectStore:
     def object_store_configured(self) -> bool:
         return True
 
-    def get_bytes(self, key: str, **_: Any) -> bytes | None:
-        return self.contents.get(key)
+    def get_bytes(self, key: str, max_bytes: int = 64 * 1024, **_: Any) -> bytes | None:
+        # The real door stops at 64 KiB (objects.get_bytes); the fake used to
+        # hand back the whole object, which is how a truncating caller passed
+        # every test and shipped (EL-159). Now the fake truncates too.
+        data = self.contents.get(key)
+        return None if data is None else data[:max_bytes]
+
+    def get_whole(self, key: str, max_bytes: int = 256 * 1024 * 1024, **_: Any) -> bytes | None:
+        data = self.contents.get(key)
+        if data is not None and len(data) > max_bytes:
+            raise real_objects.ObjectStoreError(f"{key} is larger than {max_bytes:,} bytes.")
+        return data
 
     def delete_objects(self, keys: Iterable[str], **_: Any) -> int:
         requested = [key for key in keys if key]
@@ -128,6 +138,8 @@ class FakeObjectStore:
     source_prefix = staticmethod(real_objects.source_prefix)
     book_prefix = staticmethod(real_objects.book_prefix)
     control_prefix = staticmethod(real_objects.control_prefix)
+    prepared_prefix = staticmethod(real_objects.prepared_prefix)
+    prepared_key = staticmethod(real_objects.prepared_key)
     upload_marker_key = staticmethod(real_objects.upload_marker_key)
     slot_of = staticmethod(real_objects.slot_of)
     page_image_key = staticmethod(real_objects.page_image_key)
@@ -158,6 +170,45 @@ class FakeDatabase:
 
     def ensure_fidelity_columns(self) -> None:
         self.fidelity_checks = getattr(self, "fidelity_checks", 0) + 1
+
+    def ensure_prepared_columns(self) -> None:
+        self.prepared_checks = getattr(self, "prepared_checks", 0) + 1
+
+    def book_content_stamp(self, book_id: str) -> str:
+        # The same pieces the real query measures, through the same digest,
+        # so a stamp here moves for the same reasons it moves in Postgres.
+        book = self.books.get(book_id)
+        if book is None:
+            raise real_db.DatabaseError(f"Book {book_id} is not in the database.")
+        rows = [page for key, page in self.pages.items() if key[0] == book_id]
+
+        def latest(column: str):
+            moments = [page.get(column) for page in rows if page.get(column)]
+            return max(str(m) for m in moments) if moments else None
+
+        return real_db.content_stamp_from(
+            (
+                book.get("updated_at"),
+                len(rows),
+                sum(page["status"] == "done" for page in rows),
+                sum(page["status"] == "failed" for page in rows),
+                latest("completed_at"),
+                latest("corrected_at"),
+                latest("updated_at"),
+            )
+        )
+
+    def set_prepared(self, book_id: str, record: dict | None) -> None:
+        book = self.books.get(book_id)
+        if book is None:
+            raise real_db.DatabaseError(f"Nothing was written. Book {book_id} is not in the database.")
+        # The real statement leaves updated_at alone on purpose: see
+        # db.set_prepared. The fake must too, or the stamp would move.
+        book["prepared"] = dict(record) if record is not None else None
+
+    def prepared_record(self, book_id: str) -> dict | None:
+        record = (self.books.get(book_id) or {}).get("prepared")
+        return dict(record) if isinstance(record, dict) else None
 
     def save_page_fidelity(self, book_id: str, page_number: int, payload: dict) -> None:
         page = self.pages.get((book_id, int(page_number)))

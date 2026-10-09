@@ -71,7 +71,7 @@ manuscript text. Do not delete resolved entries; append a dated resolution.
 - **Follow-up 2026-10-01 (Claude, onboarding audit):** `stat` now shows
   `.env`, `.env.backup-20260829` and `.env.backup-20260830` at `-rw-------`
   (owner-only); the permission half is done. Still open: no pre-commit secret
-  scan, and the repository is public (EL-038).
+  scan. The repository was public until 2026-10-09 (EL-038); it is private now.
 
 ## EL-004 — OCR confidence is not transcription accuracy
 
@@ -871,6 +871,13 @@ manuscript text. Do not delete resolved entries; append a dated resolution.
   credentials, virtual environments, caches, and private manuscript working
   data excluded, and perform a clean-clone recovery check before relying on
   GitHub as a tested restore path.
+- **Follow-up 2026-10-09 (Claude):** The owner asked for the repository to be
+  made private at once. It was already private when checked: `gh repo view`
+  reports `PRIVATE`, an anonymous API request for the repository returns 404,
+  it has 0 forks and no GitHub Pages site. It had been public from
+  2026-07-27 until some point between the S-085 check (07:12 GMT) and 07:21
+  GMT on 2026-10-09; who changed it is not recorded. Everything committed in
+  that window — history included — must still be treated as published.
 
 ## EL-039 — Missing provenance must not be presented as rough provenance
 
@@ -1708,7 +1715,7 @@ close-up-check failure.
   owner IDs, account-scoped storage access, migration rules for existing
   batches, and two-user denial tests before enabling multiple accounts.
 - **Follow-up 2026-10-09 (Claude):** Resolved on `feature/account-workspaces`
-  (ADR-021, BUILD_STATUS step 40, T-036). The boundary is a directory per
+  (ADR-021, BUILD_STATUS step 41, T-036). The boundary is a directory per
   account: `mdcs/workspace.py` maps (project directory, signed-in user) to
   the directory that account's `ProjectStore` is built on, and `app.py` is
   the one place that calls it. No user — a local run with no account
@@ -4706,7 +4713,7 @@ close-up-check failure.
 ## EL-156 — The blank dark page after a door was the browser's wait, and a "ready" hook on DOMContentLoaded waited for the whole bundle (2026-10-09)
 
 - **Date:** 2026-10-09
-- **Status:** Fixed on `feature/app-splash`, not merged
+- **Status:** Fixed; live 2026-10-09 07:03 GMT at `eae94d3` (PR #35), proved live 07:40 GMT
 - **Area:** The application's shell (`scripts/brand_app_shell.py`,
   `mdcs/splash.py`), the public home page (`scripts/build_site.py`)
 - **Observation:** The owner clicked "Preserve a manuscript" and saw, for
@@ -4768,7 +4775,66 @@ close-up-check failure.
   ← → keys. Unverified in a live browser: the arrow-key script (depends on
   button text only; two lines to remove if it misbehaves).
 
-## EL-158 — An access boundary could be one seam because every path already flowed from the store (2026-10-09)
+## EL-158 — The book was built again for every visit, in the browser session, while a spinner turned (2026-10-09)
+
+- **Date:** 2026-10-09
+- **Status:** Resolved in code (branch `feature/prepared-on-completion`); Modal deploy required
+- **Area:** Cloud pipeline, finished files, Modal workers
+- **Observation:** The Word and PDF files were built when a person pressed
+  "Prepare", once per browser session, in the session: on the 1,104-sheet
+  sourcebook two to three minutes to assemble and typeset the same
+  unchanged book, again for every visit and every browser. The owner's
+  plan: build them when the reading ends and store them beside the
+  photographs, so a visit downloads instead of building.
+- **Learning:** Three things make that honest. "Is what is stored still
+  right?" is answered by a content stamp measured from the pages
+  themselves (`db.book_content_stamp`), because a correction does not
+  move the book row's clock (EL-123) — and recording what is stored must
+  not move it either, or every build would invalidate itself. A build
+  nobody watches must not fall back silently: a worker image without the
+  carried typeface draws a PDF 28% wider (EL-112, EL-124) and would ship
+  it, so the worker checks for the fonts (`exporters.book_fonts_missing`)
+  and records a fault instead of keeping the file. The request to build is
+  written before the spawn and expires after 30 minutes (EL-101's rule),
+  so two visits a moment apart do not both build and a lost container does
+  not block the book for ever. The test that found the real gap had two
+  sessions: a stored copy held in one was still offered after a correction
+  in another, which is what the stamp on the session copy is for.
+- **Prevention / next check:** `store_adapter.prepare_and_store`,
+  `request_preparation`, Modal `prepare_book`; the image gains reportlab,
+  python-docx and `assets/fonts` at `/root/assets/fonts`. Unverified on a
+  live worker: that the fonts land there (the guard turns a wrong path into
+  a recorded error, not a wrong book) and the 1,800-second budget on the
+  largest book.
+
+## EL-159 — The markers' door read the book's files, and every one came back a 64 KiB stump (2026-10-09)
+
+- **Date:** 2026-10-09
+- **Status:** Resolved in code (branch `fix/whole-objects`); Modal deploy required for the page scores
+- **Area:** Cloud object store, prepared files, page scores, upload manifests
+- **Observation:** The first live build after EL-158 stored a 758 KB PDF and
+  a 690 KB Word file for an 82-page book, and the page read them back as
+  64 KiB stumps; the worker scored none of the 82 pages, recording "image
+  file is truncated". `objects.get_bytes` stops at 64 KiB on purpose — it
+  is the upload markers' door — and three callers that read large objects
+  had been sent through it: the prepared files (EL-158), the photographs the
+  scorer measures (since the fidelity check of 2026-10-08, so the live
+  "Check every page" had never scored a real photograph), and the upload
+  manifests (EL-144: a thousand files is ~100 KB, so a resume would have
+  found every file "unknown"). The fake store handed back whole objects,
+  which is how every test passed and the fault shipped.
+- **Learning:** A deliberate cap needs a second door for the things meant
+  to be large, and the fake must enforce the cap or it tests nothing:
+  `objects.get_whole` (bounded, errors past the bound rather than
+  truncating) for files and manifests; photographs streamed to a file with
+  `download_to` and measured from there. The fake's `get_bytes` now
+  truncates at 64 KiB like the real one; the three regression tests fail on
+  the old code for exactly that reason.
+- **Prevention / next check:** after deploy, prepare a book on the worker
+  and confirm `fidelity_error` is empty and the stored PDF reads back at
+  its listed size. Any new reader of bucket objects: ask which door.
+
+## EL-160 — An access boundary could be one seam because every path already flowed from the store (2026-10-09)
 
 - **Date:** 2026-10-09
 - **Status:** Lesson recorded on `feature/account-workspaces`

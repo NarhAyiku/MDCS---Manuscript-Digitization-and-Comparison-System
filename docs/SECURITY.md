@@ -2,8 +2,9 @@
 
 Security posture as observed on 2026-10-01, from source plus the records.
 Lessons in detail are in [`ERROR_LEARNING.md`](ERROR_LEARNING.md) (EL-###).
-**The GitHub repository is public** (EL-038), so treat every committed byte
-as published.
+**The GitHub repository is private** since 2026-10-09 (EL-038); it was public
+from its creation on 2026-07-27 until then, so treat every byte committed in
+that window as published.
 
 ## Authentication
 
@@ -124,7 +125,8 @@ as published.
    the live service, and the separation has not yet been exercised by two
    real accounts on Render.
 2. Stack traces shown in production.
-3. Public repository with no secret-scanning guard.
+3. No secret-scanning guard on commits (the repository was public until
+   2026-10-09; anything committed before then is already published).
 4. No owner check when opening a cloud book (low, defence in depth).
 5. No budget controls on provider or Modal spend beyond the provider
    accounts' own limits.

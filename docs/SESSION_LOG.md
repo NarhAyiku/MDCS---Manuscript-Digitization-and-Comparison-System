@@ -97,6 +97,59 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-092 — 2026-10-09 07:44 GMT — Claude — session-end
+
+- **Repository:** `docs/modal-deployed-2026-10-09` at `3317831` ("Merge pull request #44 from NarhAyiku/docs/merge-day-close-2"), working tree 1 modified
+- **Done:** Owner: 'deploy Modal' (07:42 GMT). Told mdcs-f9 first so it would not run the same deploy. Ran MDCS_MODAL_APP=mdcs modal deploy mdcs/cloud/modal_app.py from a git-archive export of origin/main 3317831 (not the working tree, as S-041 did): image built, mounts for modal_app.py, assets/fonts and PythonPackage:mdcs, functions process_page, inspect_book, sweep, read_book and prepare_book created; 'App deployed in 35.5s' at 07:44 GMT. modal CLI 1.5.5, profile rose-scottman.
+- **Verified:** modal.Function.from_name('mdcs','sweep').remote() -> {} in 2.4 s; Function.from_name('mdcs','prepare_book') resolves. modal app list: mdcs deployed. The automatic build-on-completion from PR #42 is therefore live end to end; the first real book to finish is the proof.
+- **Open / next:** Owner's decision still standing: re-read the three recoverable pages (280 of 2782009f; 88 and 108 of the 731-page sourcebook). mdcs-f9's feature/finished-page-view is local, stacked on #42, to be rebased by that window.
+- **Records updated:** BUILD_STATUS: the #42 row carries the Modal deploy; this entry.
+
+## S-091 — 2026-10-09 07:40 GMT — Claude — session-end
+
+- **Repository:** `docs/merge-day-close-2` at `12f6202` ("Merge pull request #42 from NarhAyiku/feature/prepared-on-completion"), working tree clean
+- **Done:** Last merges of the day. PR #39 (splash window's live records) merged at 6302754 once GitHub's stale 'conflicting' cleared — its branch already contained main. PR #42 (feature/prepared-on-completion, mdcs-f9's: build the finished files when the reading ends and store them with the book) — its window confirmed it finished and untouched; checked clean against main, ran the full suite on main+#42 in a worktree (1,575 passed, 229 subtests, 0 failed), merged at 12f6202 07:38 GMT, branch deleted. Three leftover records branches GitHub's delete-on-merge had skipped (docs/log-repair-2026-10-09, docs/merge-day-close, docs/splash-live) deleted after confirming each is an ancestor of main. GitHub holds only main; no PRs open; the shared checkout is on main, clean.
+- **Verified:** Live after Render deployed 12f6202: /_stcore/health 200, /?app=ebook 200 at 07:40 GMT. git branch -r: origin/main only. gh pr list --state open: 0.
+- **Open / next:** NOT done, owner's decision: the Modal workers need redeploying for #42's prepare_book function (MDCS_MODAL_APP=mdcs modal deploy mdcs/cloud/modal_app.py — new function, reportlab + python-docx and assets/fonts in the image). Until then the automatic build is refused and recorded and the page keeps its Prepare button; nothing breaks. mdcs-f9 has offered to run it on the owner's word. Also still the owner's: re-reading the three recoverable pages (280 of 2782009f; 88 and 108 of the 731-page sourcebook). mdcs-f9's next branch feature/finished-page-view is local, stacked on #42, to be rebased by that window.
+- **Records updated:** This entry.
+
+## S-090 — 2026-10-09 07:33 GMT — Claude — session-end
+
+- **Repository:** `docs/merge-day-close` at `046010c` ("Merge pull request #41 from NarhAyiku/docs/log-repair-2026-10-09"), working tree clean
+- **Done:** Closing the merge day. After the two feature merges (S-089): all five peer windows answered that the three uncommitted docs edits in the shared checkout were not theirs; the S-087 window (repository found private) had ended leaving them 'for the owner'. Re-checked the fact (gh repo view: PRIVATE at 07:33 GMT), carried the edits on docs/repository-private-2026-10-09 attributed to that window in the commit message, PR #40 merged under the owner's 07:22 instruction. Mistake, mine: the patch applied to docs/SESSION_LOG.md with a conflict (the splash window's S-087 of 07:28 on one side, the orphan's 07:21 on the other) and my chained command committed and merged the file with the markers in — git apply's exit code went unchecked and the grep I ran counted headers, not markers. Caught within minutes from main; PR #41 removed the markers and renumbered: the orphan is S-088, the merges-live entry S-089; main has 0 markers and no duplicate numbers; S-087 left free for the splash window's open PR #39, which it was told. The shared checkout is on main, clean, the local feature/idle-timeout deleted; the merged wt-box worktree removed at its owner's offer. Records PR #38 (steps 38-40 live) also merged. Lesson saved to memory: take record numbers from origin/main at merge time; after git apply, check its exit and grep for markers before any add.
+- **Verified:** git show origin/main:docs/SESSION_LOG.md | grep -c markers -> 0; headers S-089, S-088, S-086 … unique. gh pr list --state open: #39 (docs/splash-live, another window's). git branch -r: origin/main only. Live: health 200, /?app=ebook 200 at 07:27 GMT on aa2d654; later merges are [skip render] records.
+- **Open / next:** Owner's decisions, surfaced by the S-074 window: three pages are now recoverable by re-reading (page 280 of book 2782009f; pages 88 and 108 of the 731-page sourcebook, ~4c each) since the Modal workers carry EL-150/EL-151 — nobody has run them and nobody should without the owner's yes. PR #39 is the splash window's to merge. Rule still to write: record numbers taken at merge time.
+- **Records updated:** This entry.
+
+## S-087 — 2026-10-09 07:30 GMT — Claude — session-end
+
+- **Repository:** `docs/splash-live` at `aa2d654` ("Merge pull request #37 from NarhAyiku/feature/book-reader"), working tree 3 modified, 1 untracked
+- **Done:**
+  - PR #35 merged by the owner at 07:02:57 GMT (eae94d3) and deployed; a peer window (mdcs-74) reported every PR merged and the merged branches deleted on origin. Proved the splash live from Accra with the headless-Chrome harness: light and dark (cookie), splash shown 370-470 ms after the click, bundle in by 1.4 s, the seal up until the sign-in page drew at 3.0-4.8 s. The live shell carries the splash; the live home page prefetches the live image's own bundle (index.CKCTizkM.js — a different Streamlit from the venv's, which is why the links are written at image build). Bundle gzip through Caddy, immutable cache, health 200.
+  - Answered the peer: the three uncommitted docs edits in the shared checkout (SECURITY.md, ERROR_LEARNING.md, SESSION_LOG S-087) are not this window's; this window only ever worked in scratchpad worktrees.
+- **Verified:** Live timeline (scratchpad cdp/timeline.mjs) three runs: leaving at 3027, 3649, 4814 ms; element (first delta) at ~1.4 s. Shell TTFB from here 0.56 s. No test changes in this records branch.
+- **Open / next:** Found while proving: 1.6-3.4 s of the live load is the script's own first run before the sign-in page draws — after the bundle, before anything visible. The splash hides it; it is the next thing to make fast (where it goes: auth restore, Supabase, store on /data — to be measured, not guessed). Worktree wt-splash (feature/app-splash, merged) can be removed.
+- **Records updated:** BUILD_STATUS step 38 marked live with the live numbers, last-verified line; TASKS T-034 done, next named; ERROR_LEARNING EL-156 status live; this entry.
+
+## S-089 — 2026-10-09 07:28 GMT — Claude — session-end
+
+- **Repository:** `docs/merges-live-2026-10-09` at `aa2d654` ("Merge pull request #37 from NarhAyiku/feature/book-reader"), working tree 2 modified
+- **Done:** Owner: 'Merge what you have to merge and delete what you have to delete.' Done, in this order: PR #36 (idle timeout) merged 07:23 GMT -> 9112aa1; PR #37 (book reader, another window's) re-checked against the new main, MERGEABLE, merged 07:24 -> aa2d654; then every remote branch already merged into main deleted — 30 of them, including the two leftovers from S-084 — so GitHub holds only main. gh pr merge's --delete-branch aborted because the shared checkout was on feature/idle-timeout; the merge itself had gone through, the deletion was done with git push --delete. First deletion loop deleted nothing: zsh does not word-split a multi-line variable — rewritten as a while-read loop. The shared checkout could not be moved to main: it holds three uncommitted docs edits that are not mine (SECURITY.md and ERROR_LEARNING.md on the repository turning private, S-087 in the log); git checkout refuses because main's ERROR_LEARNING differs. Left in place; all five peer sessions messaged with what was merged, what was deleted, and that whoever owns those edits should commit them on a docs/ branch off origin/main. These records are written in a worktree off origin/main on docs/merges-live-2026-10-09.
+- **Verified:** gh pr view 36/37: MERGED. git branch -r after --prune: origin/main only. Live after Render's deploy of aa2d654: /_stcore/health 200 and /?app=ebook 200 at 07:27 GMT (502 at 07:25 while the two back-to-back deploys were swapping). Not driven live: the idle sign-out itself and the book reader's first-page opening — the owner is the first to see both.
+- **Open / next:** The shared checkout sits on local feature/idle-timeout (remote gone) with a peer's uncommitted docs edits; that peer moves it. feature/prepared-on-completion (a peer's local branch) needs origin/main merged in before its PR. Rule still unwritten: take EL/ADR/T/step/S numbers at merge time or renumber at merge — four collisions today. The idle timeout's numbers are the owner's to change in Render's environment.
+- **Records updated:** BUILD_STATUS steps 38 and 39 live, step 40 added for PR #37, last-verified line; TASKS T-034 and T-035 live; this entry.
+
+## S-088 — 2026-10-09 07:21 GMT — Claude — session-end
+
+- **Repository:** `feature/idle-timeout` at `ad10dc3` ("Log the second round of merge housekeeping"), working tree 2 modified
+- **Done:**
+  - Brief flagged ad10dc3 as unlogged; it is the commit of S-086 itself, nothing to sweep.
+  - Owner: the project's repository is public, make it private at once. Checked before acting: gh repo view already reports PRIVATE; anonymous API request returns 404; 0 forks; no GitHub Pages; owner's other 15 repos are unrelated. S-085 had reported it public at 07:12 GMT, so it was flipped between then and 07:21 GMT by someone other than this window. No visibility change was needed from here.
+  - Records brought in line: docs/SECURITY.md header and Known Risk 3 no longer say the repo is public; docs/ERROR_LEARNING.md EL-003 follow-up and a new EL-038 follow-up record the change and the date. README's general statement about public repos left as is.
+- **Verified:** curl anonymous https://api.github.com/repos/NarhAyiku/MDCS---Manuscript-Digitization-and-Comparison-System -> 404; gh repo view --json visibility -> PRIVATE; gh api .../forks -> 0. No tests run: docs only.
+- **Open / next:** Edits uncommitted on feature/idle-timeout (SECURITY.md, ERROR_LEARNING.md, this entry) — owner commits. Standing point: the history was public from 2026-07-27 to 2026-10-09, so anything committed then is published; the secret-scan guard is still missing. If a sale proceeds, add a LICENSE / IP assignment (S-085).
+- **Records updated:** docs/SECURITY.md, docs/ERROR_LEARNING.md (EL-003, EL-038 follow-ups); BUILD_STATUS unchanged.
+
 ## S-086 — 2026-10-09 07:17 GMT — Claude — session-end
 
 - **Repository:** `feature/idle-timeout` at `102811a` ("Log the merge housekeeping (S-084), and carry another window's S-085 so it is not lost"), working tree clean
