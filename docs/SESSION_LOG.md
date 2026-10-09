@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-092 — 2026-10-09 07:44 GMT — Claude — session-end
+
+- **Repository:** `docs/modal-deployed-2026-10-09` at `3317831` ("Merge pull request #44 from NarhAyiku/docs/merge-day-close-2"), working tree 1 modified
+- **Done:** Owner: 'deploy Modal' (07:42 GMT). Told mdcs-f9 first so it would not run the same deploy. Ran MDCS_MODAL_APP=mdcs modal deploy mdcs/cloud/modal_app.py from a git-archive export of origin/main 3317831 (not the working tree, as S-041 did): image built, mounts for modal_app.py, assets/fonts and PythonPackage:mdcs, functions process_page, inspect_book, sweep, read_book and prepare_book created; 'App deployed in 35.5s' at 07:44 GMT. modal CLI 1.5.5, profile rose-scottman.
+- **Verified:** modal.Function.from_name('mdcs','sweep').remote() -> {} in 2.4 s; Function.from_name('mdcs','prepare_book') resolves. modal app list: mdcs deployed. The automatic build-on-completion from PR #42 is therefore live end to end; the first real book to finish is the proof.
+- **Open / next:** Owner's decision still standing: re-read the three recoverable pages (280 of 2782009f; 88 and 108 of the 731-page sourcebook). mdcs-f9's feature/finished-page-view is local, stacked on #42, to be rebased by that window.
+- **Records updated:** BUILD_STATUS: the #42 row carries the Modal deploy; this entry.
+
 ## S-091 — 2026-10-09 07:40 GMT — Claude — session-end
 
 - **Repository:** `docs/merge-day-close-2` at `12f6202` ("Merge pull request #42 from NarhAyiku/feature/prepared-on-completion"), working tree clean
