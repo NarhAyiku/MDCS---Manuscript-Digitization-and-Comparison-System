@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-091 — 2026-10-09 07:40 GMT — Claude — session-end
+
+- **Repository:** `docs/merge-day-close-2` at `12f6202` ("Merge pull request #42 from NarhAyiku/feature/prepared-on-completion"), working tree clean
+- **Done:** Last merges of the day. PR #39 (splash window's live records) merged at 6302754 once GitHub's stale 'conflicting' cleared — its branch already contained main. PR #42 (feature/prepared-on-completion, mdcs-f9's: build the finished files when the reading ends and store them with the book) — its window confirmed it finished and untouched; checked clean against main, ran the full suite on main+#42 in a worktree (1,575 passed, 229 subtests, 0 failed), merged at 12f6202 07:38 GMT, branch deleted. Three leftover records branches GitHub's delete-on-merge had skipped (docs/log-repair-2026-10-09, docs/merge-day-close, docs/splash-live) deleted after confirming each is an ancestor of main. GitHub holds only main; no PRs open; the shared checkout is on main, clean.
+- **Verified:** Live after Render deployed 12f6202: /_stcore/health 200, /?app=ebook 200 at 07:40 GMT. git branch -r: origin/main only. gh pr list --state open: 0.
+- **Open / next:** NOT done, owner's decision: the Modal workers need redeploying for #42's prepare_book function (MDCS_MODAL_APP=mdcs modal deploy mdcs/cloud/modal_app.py — new function, reportlab + python-docx and assets/fonts in the image). Until then the automatic build is refused and recorded and the page keeps its Prepare button; nothing breaks. mdcs-f9 has offered to run it on the owner's word. Also still the owner's: re-reading the three recoverable pages (280 of 2782009f; 88 and 108 of the 731-page sourcebook). mdcs-f9's next branch feature/finished-page-view is local, stacked on #42, to be rebased by that window.
+- **Records updated:** This entry.
+
 ## S-090 — 2026-10-09 07:33 GMT — Claude — session-end
 
 - **Repository:** `docs/merge-day-close` at `046010c` ("Merge pull request #41 from NarhAyiku/docs/log-repair-2026-10-09"), working tree clean
