@@ -45,7 +45,7 @@ DONE. Nothing here is approved for work until the owner says so.
   is available.
 
 ### T-005 — Make the sign-in copy match reality, or isolate accounts
-- **Priority:** P1 · **Status:** BLOCKED (owner decision D-OPEN-3)
+- **Priority:** P1 · **Status:** DONE in code 2026-10-09 — accounts isolated, one directory each (T-036, ADR-021, EL-066 follow-up); the copy now matches.
 - **Description:** `mdcs/auth.py:925` says pages are "private to your
   account", but the Manuscript Workspace store is shared (EL-066).
 - **Acceptance:** either the copy is accurate, or each account sees only its
@@ -93,7 +93,7 @@ DONE. Nothing here is approved for work until the owner says so.
   The files themselves are left on disk.
 
 ### T-012 — Interim truthful sign-in copy (owner 3b, part 1)
-- **Priority:** P1 · **Status:** READY (proposal pending)
+- **Priority:** P1 · **Status:** SUPERSEDED 2026-10-09 by T-036 — the real fix landed, so no interim wording was needed.
 - **Description:** replace "private to your account" at `mdcs/auth.py:925`
   with wording that is true today. Proposal to follow; see T-005 for the
   real fix.
@@ -181,3 +181,10 @@ DONE. Nothing here is approved for work until the owner says so.
 - **Priority:** P1 · **Status:** DONE in code on `feature/idle-timeout`, PR open, awaiting the owner's merge (BUILD_STATUS step 39; ADR-020).
 - **Owner's words:** "I logged in yesterday and it's still not logged out … after a while, if the application is not being used, it should log out."
 - **Done:** idle timeout 30 minutes and absolute timeout 24 hours, both settings, enforced on the server at the gate and in the session query; the form says why; a browser timer brings an idle tab to the form by itself. Suite 1,484 passed.
+
+### T-036 — Every account works in its own workspace (owner, 2026-10-09)
+- **Priority:** P0 · **Status:** DONE in code on `feature/account-workspaces`, awaiting the owner's merge (BUILD_STATUS step 40; EL-066 follow-up, EL-158; ADR-021).
+- **Why now:** the sign-in page promised privacy the code did not give — the first item on the fix-before-sale list and SECURITY's Known Risk 1.
+- **Done:** `mdcs/workspace.py` maps a signed-in account to its directory: a local run keeps the project directory, the account named by `MDCS_WORKSPACE_OWNER` (id or email) keeps it too, everyone else works in `accounts/<id>`; a bad or missing id is refused calmly, never placed in the shared root. `app.py` builds the store from it. `render.yaml` and `.env.example` carry the setting; DEPLOYMENT, SECURITY, ARCHITECTURE say what the boundary is. Suite 1,563 passed, 252 subtests.
+- **Acceptance met:** a batch and page account A adds are absent from account B's store and the owner's (`tests/test_workspace.py`); the running app lands each account in its folder and refuses `../x` without a traceback (`AccountWorkspaceTests`).
+- **Still open (owner):** set `MDCS_WORKSPACE_OWNER` on Render to your own account before inviting anyone; then sign in as two accounts and look.

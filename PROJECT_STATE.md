@@ -71,9 +71,11 @@ in sequence; cover reproduced from the photograph.
 
 ## Known bugs / open risks (top items)
 
-1. **No per-account isolation in the Manuscript Workspace** (EL-066, open):
-   every signed-in user shares one on-disk `ProjectStore`; the sign-in page
-   says pages are "private to your account" (`mdcs/auth.py:925`).
+1. ~~No per-account isolation in the Manuscript Workspace~~ (EL-066) —
+   **resolved in code 2026-10-09** on `feature/account-workspaces`: one
+   directory per account, the owner keeps the existing one by
+   `MDCS_WORKSPACE_OWNER` (ADR-021). Left to do: set that variable on Render
+   before inviting a second account.
 2. **Production shows Python stack traces** to users
    (`.streamlit/config.toml` `showErrorDetails = "stacktrace"`; not overridden
    in the Dockerfile `CMD`).
