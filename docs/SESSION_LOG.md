@@ -97,6 +97,7 @@ the entry.
 
 <!-- entries below, newest first -->
 
+<<<<<<< ours
 ## S-087 — 2026-10-09 07:28 GMT — Claude — session-end
 
 - **Repository:** `docs/merges-live-2026-10-09` at `aa2d654` ("Merge pull request #37 from NarhAyiku/feature/book-reader"), working tree 2 modified
@@ -104,6 +105,18 @@ the entry.
 - **Verified:** gh pr view 36/37: MERGED. git branch -r after --prune: origin/main only. Live after Render's deploy of aa2d654: /_stcore/health 200 and /?app=ebook 200 at 07:27 GMT (502 at 07:25 while the two back-to-back deploys were swapping). Not driven live: the idle sign-out itself and the book reader's first-page opening — the owner is the first to see both.
 - **Open / next:** The shared checkout sits on local feature/idle-timeout (remote gone) with a peer's uncommitted docs edits; that peer moves it. feature/prepared-on-completion (a peer's local branch) needs origin/main merged in before its PR. Rule still unwritten: take EL/ADR/T/step/S numbers at merge time or renumber at merge — four collisions today. The idle timeout's numbers are the owner's to change in Render's environment.
 - **Records updated:** BUILD_STATUS steps 38 and 39 live, step 40 added for PR #37, last-verified line; TASKS T-034 and T-035 live; this entry.
+=======
+## S-087 — 2026-10-09 07:21 GMT — Claude — session-end
+
+- **Repository:** `feature/idle-timeout` at `ad10dc3` ("Log the second round of merge housekeeping"), working tree 2 modified
+- **Done:**
+  - Brief flagged ad10dc3 as unlogged; it is the commit of S-086 itself, nothing to sweep.
+  - Owner: the project's repository is public, make it private at once. Checked before acting: gh repo view already reports PRIVATE; anonymous API request returns 404; 0 forks; no GitHub Pages; owner's other 15 repos are unrelated. S-085 had reported it public at 07:12 GMT, so it was flipped between then and 07:21 GMT by someone other than this window. No visibility change was needed from here.
+  - Records brought in line: docs/SECURITY.md header and Known Risk 3 no longer say the repo is public; docs/ERROR_LEARNING.md EL-003 follow-up and a new EL-038 follow-up record the change and the date. README's general statement about public repos left as is.
+- **Verified:** curl anonymous https://api.github.com/repos/NarhAyiku/MDCS---Manuscript-Digitization-and-Comparison-System -> 404; gh repo view --json visibility -> PRIVATE; gh api .../forks -> 0. No tests run: docs only.
+- **Open / next:** Edits uncommitted on feature/idle-timeout (SECURITY.md, ERROR_LEARNING.md, this entry) — owner commits. Standing point: the history was public from 2026-07-27 to 2026-10-09, so anything committed then is published; the secret-scan guard is still missing. If a sale proceeds, add a LICENSE / IP assignment (S-085).
+- **Records updated:** docs/SECURITY.md, docs/ERROR_LEARNING.md (EL-003, EL-038 follow-ups); BUILD_STATUS unchanged.
+>>>>>>> theirs
 
 ## S-086 — 2026-10-09 07:17 GMT — Claude — session-end
 

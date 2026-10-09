@@ -71,7 +71,7 @@ manuscript text. Do not delete resolved entries; append a dated resolution.
 - **Follow-up 2026-10-01 (Claude, onboarding audit):** `stat` now shows
   `.env`, `.env.backup-20260829` and `.env.backup-20260830` at `-rw-------`
   (owner-only); the permission half is done. Still open: no pre-commit secret
-  scan, and the repository is public (EL-038).
+  scan. The repository was public until 2026-10-09 (EL-038); it is private now.
 
 ## EL-004 — OCR confidence is not transcription accuracy
 
@@ -871,6 +871,13 @@ manuscript text. Do not delete resolved entries; append a dated resolution.
   credentials, virtual environments, caches, and private manuscript working
   data excluded, and perform a clean-clone recovery check before relying on
   GitHub as a tested restore path.
+- **Follow-up 2026-10-09 (Claude):** The owner asked for the repository to be
+  made private at once. It was already private when checked: `gh repo view`
+  reports `PRIVATE`, an anonymous API request for the repository returns 404,
+  it has 0 forks and no GitHub Pages site. It had been public from
+  2026-07-27 until some point between the S-085 check (07:12 GMT) and 07:21
+  GMT on 2026-10-09; who changed it is not recorded. Everything committed in
+  that window — history included — must still be treated as published.
 
 ## EL-039 — Missing provenance must not be presented as rough provenance
 
