@@ -168,6 +168,11 @@ DONE. Nothing here is approved for work until the owner says so.
 - **Done:** the schema guard runs it; the fidelity section fails as a section, not as the page; two regression tests. Suite 1,462 passed, 214 subtests.
 
 ### T-033 — Nobody using MDCS sees a traceback, a status code or a framework name (owner, 2026-10-09)
-- **Priority:** P0 · **Status:** DONE in code on `fix/calm-errors`, PR open, awaiting the owner's merge (BUILD_STATUS step 37; EL-155; ADR-018).
+- **Priority:** P0 · **Status:** DONE — live 2026-10-09 at `91d8565` (PR #34, merged by the owner; BUILD_STATUS step 37; EL-155; ADR-018).
 - **Owner's words:** "users do not need to see all of this" — the red traceback box and the "Connection failed with status 502" dialog. Research asked for: how professionals and large companies do it.
 - **Done:** one calm message with a reference (detail in the log), production hides tracebacks, the 502 retry dialog reads "Reconnecting…" and clears itself. Rule in ENGINEERING_RULES. Suite 1,473 passed.
+
+### T-034 — Sign-ins end on their own after a while unused (owner, 2026-10-09)
+- **Priority:** P1 · **Status:** DONE in code on `feature/idle-timeout`, PR open, awaiting the owner's merge (BUILD_STATUS step 38; ADR-019).
+- **Owner's words:** "I logged in yesterday and it's still not logged out … after a while, if the application is not being used, it should log out."
+- **Done:** idle timeout 30 minutes and absolute timeout 24 hours, both settings, enforced on the server at the gate and in the session query; the form says why; a browser timer brings an idle tab to the form by itself. Suite 1,484 passed.

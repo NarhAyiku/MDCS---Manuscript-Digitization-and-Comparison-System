@@ -95,6 +95,64 @@ class GateTests(unittest.TestCase):
             self.assertTrue(auth.require_sign_in())
 
 
+class TimeoutGateTests(unittest.TestCase):
+    """The server ends a session that has sat unused, or lived too long."""
+
+    CONFIGURED = {"SUPABASE_URL": "https://x", "SUPABASE_ANON_KEY": "k"}
+
+    def setUp(self) -> None:
+        st.session_state.clear()
+        self.addCleanup(st.session_state.clear)
+        watch = patch.object(auth.auth_sessions, "watch_idle")
+        self.watch = watch.start()
+        self.addCleanup(watch.stop)
+
+    def test_passing_the_gate_stamps_the_activity_and_arms_the_browser(self) -> None:
+        auth._store_session(_session())
+        with patch.dict(os.environ, self.CONFIGURED, clear=True):
+            self.assertTrue(auth.require_sign_in())
+        self.assertAlmostEqual(st.session_state[auth._LAST_ACTIVE], time.time(), delta=5)
+        self.assertAlmostEqual(st.session_state[auth._SIGNED_IN_AT], time.time(), delta=5)
+        self.watch.assert_called_once()
+
+    def test_a_session_unused_past_the_idle_limit_is_ended_and_explained(self) -> None:
+        auth._store_session(_session())
+        st.session_state[auth._LAST_ACTIVE] = time.time() - 31 * 60
+        with patch.dict(os.environ, self.CONFIGURED, clear=True):
+            with patch.object(auth, "_render_sign_in") as form:
+                self.assertFalse(auth.require_sign_in())
+        form.assert_called_once()
+        self.assertIsNone(auth.current_user())
+        self.assertNotIn(auth._ACCESS_TOKEN, st.session_state)
+        self.assertEqual(st.session_state[auth.auth_sessions.ENDED_NOTICE], "idle")
+        self.assertIn("30 minutes without activity", auth.timed_out_notice("idle"))
+
+    def test_a_sign_in_older_than_a_day_is_ended_even_in_use(self) -> None:
+        auth._store_session(_session())
+        st.session_state[auth._SIGNED_IN_AT] = time.time() - 25 * 3600
+        st.session_state[auth._LAST_ACTIVE] = time.time() - 5
+        with patch.dict(os.environ, self.CONFIGURED, clear=True):
+            with patch.object(auth, "_render_sign_in") as form:
+                self.assertFalse(auth.require_sign_in())
+        form.assert_called_once()
+        self.assertEqual(st.session_state[auth.auth_sessions.ENDED_NOTICE], "absolute")
+        self.assertIn("24 hours at most", auth.timed_out_notice("absolute"))
+
+    def test_a_token_refresh_does_not_restart_the_absolute_clock(self) -> None:
+        auth._store_session(_session())
+        began = time.time() - 3600
+        st.session_state[auth._SIGNED_IN_AT] = began
+        auth._store_session(_session())  # what the hourly refresh does
+        self.assertEqual(st.session_state[auth._SIGNED_IN_AT], began)
+
+    def test_the_notice_never_names_a_framework_or_a_code(self) -> None:
+        for reason in ("idle", "absolute", "ended"):
+            text = auth.timed_out_notice(reason)
+            self.assertIn("nothing is lost", text)
+            for banned in ("Streamlit", "session_state", "token", "cookie", "401"):
+                self.assertNotIn(banned, text)
+
+
 class SessionTests(unittest.TestCase):
     def setUp(self) -> None:
         st.session_state.clear()

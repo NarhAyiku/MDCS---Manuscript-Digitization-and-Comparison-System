@@ -287,3 +287,24 @@ approval. Open questions are at the end.
   section with a caption (EL-154). `st.App(on_script_error=…)` is the
   framework's own route to the same end and remains an option if the
   launch is ever moved off `streamlit run`.
+
+## ADR-019 — Sign-ins end on their own: 30 minutes unused, 24 hours at most (owner, 2026-10-09)
+- **Decision:** every sign-in has an idle timeout (`MDCS_IDLE_MINUTES`,
+  default 30) and an absolute timeout (`MDCS_SESSION_HOURS`, default 24),
+  enforced on the server at the gate on every draw and in the session
+  query on every cookie restore. The cookie's own life is the absolute
+  limit. A timeout ends the session the way Sign out does and the form
+  says why, once, in plain words. A browser timer reloads an idle tab
+  just after the idle period so the form appears without a click.
+- **Reason:** the owner signed in one day and was still signed in the
+  next; the month-long sliding life (ADR for the sign-in memory) was
+  built for surviving reloads and never had an idle limit. OWASP's
+  Session Management guidance asks for both limits, server-side, and
+  gives 15-30 minutes idle for low-risk applications; books are not
+  money, so the top of that range and a day at most.
+- **Consequences:** text typed into a correction box and left unsaved
+  past the idle limit is lost at sign-out — the "you're about to be
+  signed out, stay signed in?" warning (GOV.UK's pattern) is the
+  refinement if that bites. The hourly token refresh does not move the
+  absolute clock. `created_at` is the absolute clock and is never
+  updated. Other open tabs end with the session, as they should.

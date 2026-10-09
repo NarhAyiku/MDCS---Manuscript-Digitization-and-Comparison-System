@@ -57,14 +57,48 @@ from mdcs.browser_script import run_in_browser
 #: hostname with something else cannot collide with it.
 COOKIE_NAME = "mdcs_session"
 
-#: How long a session survives being unused. Slid forward on every visit, so
-#: this is a month of genuine absence rather than a month from sign-in.
-LIFETIME_SECONDS = 30 * 24 * 60 * 60
+#: How long a session survives without being used — the *idle timeout* —
+#: and how long it may live at all — the *absolute timeout*. Until
+#: 2026-10-09 the only limit was a month of absence, slid forward on every
+#: visit, so the owner signed in one day and was still signed in the next
+#: and asked for this. OWASP's session-management guidance: every session
+#: has both, enforced on the server; 15-30 minutes idle for a low-risk
+#: application, 2-5 for a bank. Books are not money, so the top of that
+#: range, and a day at most. Both are settings, so the owner changes a
+#: number rather than code.
+DEFAULT_IDLE_MINUTES = 30
+DEFAULT_SESSION_HOURS = 24
+
+
+def _setting_number(name: str, default: float, *, scale: float) -> int:
+    raw = os.environ.get(name, "").strip()
+    try:
+        value = float(raw) if raw else default
+    except ValueError:
+        value = default
+    if value <= 0:
+        value = default
+    return int(value * scale)
+
+
+def idle_seconds() -> int:
+    """Seconds without use after which a session ends (``MDCS_IDLE_MINUTES``)."""
+    return _setting_number("MDCS_IDLE_MINUTES", DEFAULT_IDLE_MINUTES, scale=60)
+
+
+def absolute_seconds() -> int:
+    """Seconds after sign-in at which a session ends regardless
+    (``MDCS_SESSION_HOURS``)."""
+    return _setting_number("MDCS_SESSION_HOURS", DEFAULT_SESSION_HOURS, scale=3600)
 
 #: The un-hashed cookie value for this visitor, kept server-side for the life
 #: of the connection so a token refresh updates the row it already has rather
 #: than minting a second one and asking the browser to swallow it.
 _PERSIST_ID = "mdcs_auth_persist_id"
+
+#: Why the last session ended, when the gate refused a cookie the browser
+#: still presented: the sign-in form says so in one line, once.
+ENDED_NOTICE = "mdcs_auth_ended"
 
 #: What the browser still has to be told: ``("set", value)``, ``("clear", "")``
 #: or nothing at all.
@@ -180,7 +214,7 @@ def remember(
                 if isinstance(token_expires, (int, float))
                 else None
             ),
-            lifetime_seconds=LIFETIME_SECONDS,
+            lifetime_seconds=idle_seconds(),
         )
     except Exception:
         # Being unable to remember someone is not a reason to stop them
@@ -189,6 +223,18 @@ def remember(
     st.session_state[_PERSIST_ID] = value
     if minted:
         st.session_state[_PENDING] = ("set", value)
+
+
+def _epoch(value: Any) -> float | None:
+    """A database timestamp, or a number already, as seconds since 1970."""
+    if isinstance(value, (int, float)):
+        return float(value)
+    if hasattr(value, "timestamp"):
+        try:
+            return float(value.timestamp())
+        except Exception:
+            return None
+    return None
 
 
 def restore() -> dict[str, Any] | None:
@@ -202,20 +248,27 @@ def restore() -> dict[str, Any] | None:
     if not (value and _database_ready()):
         return None
     try:
-        row = _db().load_session(_hash(value), lifetime_seconds=LIFETIME_SECONDS)
+        row = _db().load_session(
+            _hash(value),
+            lifetime_seconds=idle_seconds(),
+            max_age_seconds=absolute_seconds(),
+        )
     except Exception:
         return None
     if not row:
-        # A cookie whose session has expired or been ended elsewhere is
-        # cleared, so the browser stops presenting it on every page load.
+        # A cookie whose session has timed out or been ended elsewhere is
+        # cleared, so the browser stops presenting it on every page load —
+        # and the person is told, once, why they are looking at the form.
         st.session_state[_PENDING] = ("clear", "")
         st.session_state.pop(_PERSIST_ID, None)
+        st.session_state[ENDED_NOTICE] = "ended"
         return None
     st.session_state[_PERSIST_ID] = value
     return {
         "access_token": row.get("access_token"),
         "refresh_token": row.get("refresh_token"),
         "expires_at": row.get("token_expires"),
+        "signed_in_at": _epoch(row.get("created_at")),
         "user": {
             "id": str(row.get("user_id") or ""),
             "email": row.get("email") or "",
@@ -239,6 +292,58 @@ def forget() -> None:
     st.session_state[_PENDING] = ("clear", "")
 
 
+#: Re-armed on every draw: a timer in the browser that reloads the page
+#: just after the idle period has run out, so a tab left open shows the
+#: sign-in form by itself rather than on the person's next click. The
+#: server is the authority (OWASP: never let the client decide a timeout);
+#: this is courtesy. The nonce makes each draw's script different, since
+#: Streamlit keeps an unchanged component frame — and its timer — as it is.
+_IDLE_WATCH = """
+<script>
+(function () {
+  var w;
+  try { w = window.parent; } catch (e) { return; }
+  if (!w) { return; }
+  if (w.__mdcsIdleTimer) { w.clearTimeout(w.__mdcsIdleTimer); }
+  w.__mdcsIdleTimer = w.setTimeout(function () {
+    w.location.reload();
+  }, __SECONDS__ * 1000 + 2000);
+  // __NONCE__
+  try {
+    var host = window.frameElement;
+    while (host && host.parentElement) {
+      host = host.parentElement;
+      if (host.dataset && host.dataset.testid === "stElementContainer") {
+        host.style.display = "none";
+        break;
+      }
+    }
+  } catch (e) { /* layout only */ }
+})();
+</script>
+"""
+
+
+def idle_watch_script(seconds: int, *, nonce: str) -> str:
+    return _IDLE_WATCH.replace("__SECONDS__", str(int(seconds))).replace(
+        "__NONCE__", nonce
+    )
+
+
+def watch_idle(seconds: int | None = None) -> None:
+    """Arm the browser's reload for when the idle period runs out."""
+    try:
+        run_in_browser(
+            idle_watch_script(
+                seconds if seconds is not None else idle_seconds(),
+                nonce=f"armed {secrets.token_hex(4)}",
+            )
+        )
+    except Exception:
+        # Courtesy only; the server enforces the timeout regardless.
+        pass
+
+
 def sync_browser() -> None:
     """Tell the browser whatever it still has to be told, once.
 
@@ -252,7 +357,7 @@ def sync_browser() -> None:
     script = (
         _SCRIPT.replace("__NAME__", json.dumps(COOKIE_NAME))
         .replace("__VALUE__", json.dumps(value if action == "set" else ""))
-        .replace("__MAX_AGE__", json.dumps(LIFETIME_SECONDS if action == "set" else 0))
+        .replace("__MAX_AGE__", json.dumps(absolute_seconds() if action == "set" else 0))
         .replace("__SECURE__", "true" if _secure_cookie() else "false")
     )
     # Not wrapped in a bare except: the previous version swallowed the one
@@ -263,7 +368,12 @@ def sync_browser() -> None:
 
 __all__ = [
     "COOKIE_NAME",
-    "LIFETIME_SECONDS",
+    "DEFAULT_IDLE_MINUTES",
+    "DEFAULT_SESSION_HOURS",
+    "ENDED_NOTICE",
+    "absolute_seconds",
+    "idle_seconds",
+    "watch_idle",
     "cookie_value",
     "forget",
     "remember",

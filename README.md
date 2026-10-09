@@ -120,6 +120,8 @@ supplies them.
 | `MDCS_MODEL_RATES` | Price per million tokens used to estimate what a reading run will cost, as `model:input/output` pairs (`gpt-5.6-terra:2/12,gpt-5.6-sol:5/30`). Unset uses the rates recorded in `mdcs/cost.py`. A model with no rate shows no price rather than a guess. |
 | `SUPABASE_URL`, `SUPABASE_ANON_KEY` | Supabase project for sign-in. Blank locally means no sign-in. |
 | `MDCS_REQUIRE_AUTH` | `1` refuses to open the workspace unless sign-in is configured and passed. Set on every hosted deployment. |
+| `MDCS_IDLE_MINUTES` | Minutes without use after which a sign-in ends (default `30`). Enforced on the server; a book being uploaded or read counts as use. |
+| `MDCS_SESSION_HOURS` | Hours after which a sign-in ends however much it is used (default `24`). |
 | `MDCS_ALLOW_SIGN_UP` | `1` offers account creation in the app; unset invites people from the Supabase dashboard instead. |
 | `MDCS_OAUTH_PROVIDERS` | Social providers to offer at sign-in, in order (`google`, or `google,apple`). Empty by default: a provider named here but not enabled in the Supabase dashboard sends people to an error page. |
 | `MDCS_PUBLIC_URL` | The address browsers reach this deployment on. Used as the return address for provider sign-in and password-reset links. Unset falls back to the Supabase project's Site URL, which is right for a single deployment and wrong once there are two. |
