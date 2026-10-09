@@ -97,6 +97,16 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-087 — 2026-10-09 07:30 GMT — Claude — session-end
+
+- **Repository:** `docs/splash-live` at `aa2d654` ("Merge pull request #37 from NarhAyiku/feature/book-reader"), working tree 3 modified, 1 untracked
+- **Done:**
+  - PR #35 merged by the owner at 07:02:57 GMT (eae94d3) and deployed; a peer window (mdcs-74) reported every PR merged and the merged branches deleted on origin. Proved the splash live from Accra with the headless-Chrome harness: light and dark (cookie), splash shown 370-470 ms after the click, bundle in by 1.4 s, the seal up until the sign-in page drew at 3.0-4.8 s. The live shell carries the splash; the live home page prefetches the live image's own bundle (index.CKCTizkM.js — a different Streamlit from the venv's, which is why the links are written at image build). Bundle gzip through Caddy, immutable cache, health 200.
+  - Answered the peer: the three uncommitted docs edits in the shared checkout (SECURITY.md, ERROR_LEARNING.md, SESSION_LOG S-087) are not this window's; this window only ever worked in scratchpad worktrees.
+- **Verified:** Live timeline (scratchpad cdp/timeline.mjs) three runs: leaving at 3027, 3649, 4814 ms; element (first delta) at ~1.4 s. Shell TTFB from here 0.56 s. No test changes in this records branch.
+- **Open / next:** Found while proving: 1.6-3.4 s of the live load is the script's own first run before the sign-in page draws — after the bundle, before anything visible. The splash hides it; it is the next thing to make fast (where it goes: auth restore, Supabase, store on /data — to be measured, not guessed). Worktree wt-splash (feature/app-splash, merged) can be removed.
+- **Records updated:** BUILD_STATUS step 38 marked live with the live numbers, last-verified line; TASKS T-034 done, next named; ERROR_LEARNING EL-156 status live; this entry.
+
 ## S-086 — 2026-10-09 07:17 GMT — Claude — session-end
 
 - **Repository:** `feature/idle-timeout` at `102811a` ("Log the merge housekeeping (S-084), and carry another window's S-085 so it is not lost"), working tree clean
