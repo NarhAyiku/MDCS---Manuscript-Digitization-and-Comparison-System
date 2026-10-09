@@ -14,7 +14,7 @@ as published.
   misconfigured, everyone is refused.
 - Sign-ins end on their own: after `MDCS_IDLE_MINUTES` unused (30) and
   after `MDCS_SESSION_HOURS` in any case (24), both checked on the server
-  on every page draw and every cookie restore (ADR-019).
+  on every page draw and every cookie restore (ADR-020).
 - Sessions (`mdcs/auth_sessions.py`): the cookie `mdcs_session` holds 32
   random bytes. Only their SHA-256 is stored, in `mdcs_sessions`, and the
   Supabase tokens never reach the browser. Expiry slides over 30 days.

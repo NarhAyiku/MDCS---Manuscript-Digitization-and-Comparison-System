@@ -122,7 +122,7 @@ protocol in [`AGENTS.md`](AGENTS.md) is authoritative where the two overlap.
 - **Why:** OWASP's session-management guidance — every session has an
   idle and an absolute timeout, 15-30 minutes idle for a low-risk
   application. The owner signed in one day and was still signed in the
-  next (ADR-019).
+  next (ADR-020).
 - **How:** change the number in the environment, never the code. Anything
   that must survive longer than the idle window (an upload, a long read)
   must keep the page polling, which it already does.

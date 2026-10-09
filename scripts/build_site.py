@@ -43,6 +43,17 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "site_src"
 OUT = ROOT / "site"
 
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from mdcs import splash  # noqa: E402  (the moment between a door and the workspace)
+
+#: Where the image build writes the prefetch links for the application's
+#: bundle (scripts/brand_app_shell.py). Only the home page carries it: that
+#: is the page with the doors, and the bundle is two megabytes a visitor to
+#: the privacy notice has no reason to fetch.
+APP_PREFETCH_SLOT = "<!-- MDCS app prefetch -->"
+
 #: Text that means somebody stopped writing and never came back. The build
 #: fails on any of it. "Streamlit" is on the list because the framework's
 #: own name reaching a reader is the exact defect this project set out to
@@ -433,6 +444,15 @@ def render_page(
     analytics = site.get("analytics", "").strip()
     analytics_block = f"\n    {analytics}" if analytics else ""
 
+    # The doors into the application are on the home page, so that is the
+    # page that may prefetch what the application's shell will ask for.
+    # The links themselves are written when the image is built, the only
+    # time the installed Streamlit's file names are known.
+    prefetch_block = f"\n    {APP_PREFETCH_SLOT}" if page.slug == "" else ""
+    splash_style = splash.css()
+    splash_markup = splash.markup(hidden=True)
+    splash_script = splash.site_script()
+
     return f"""<!doctype html>
 <html lang="{site['locale']}">
   <head>
@@ -487,12 +507,20 @@ def render_page(
       }} catch (error) {{}}
     </script>
     <link rel="stylesheet" href="{css_href}" />
+    <style>
+      /* The splash shown the instant a door into the application is
+         clicked: the same seal, name and colours the application's own
+         shell paints next, so the hand-over between the two documents is
+         invisible (mdcs/splash.py). */
+{splash_style}
+    </style>
     <script type="application/ld+json">
 {json_ld}
-    </script>{analytics_block}
+    </script>{analytics_block}{prefetch_block}
   </head>
   <body>
     <a class="skip" href="#main">Skip to content</a>
+{splash_markup}
 
     <header class="masthead">
       <a class="brand" href="/">
@@ -612,6 +640,10 @@ def render_page(
         }}
         window.addEventListener("scroll", scrolled, {{ passive: true }});
         scrolled();
+        /* The splash: shown on a plain click on a door into the
+           application, hidden again if the browser comes back here from
+           its cache (mdcs/splash.py). */
+        {splash_script}
       }})();
     </script>
   </body>
