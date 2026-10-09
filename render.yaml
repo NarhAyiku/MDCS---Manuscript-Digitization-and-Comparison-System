@@ -75,6 +75,16 @@ services:
       - key: MDCS_REQUIRE_AUTH
         value: "1"
 
+      # Each account works in a folder of its own under MDCS_PROJECT_DIR
+      # (accounts/<account id>). The one account named here — by its
+      # Supabase user id, or by its email — keeps the project folder
+      # itself, so the pages that were on the disk before accounts were
+      # separated stay with their owner without being moved. Prompted for,
+      # because it names a person. Unset, nobody keeps the old folder and
+      # every account, the owner's included, starts empty (EL-066).
+      - key: MDCS_WORKSPACE_OWNER
+        sync: false
+
       # "Continue with Google". Left out until Google is enabled under
       # Authentication -> Providers in Supabase: this file is the live
       # configuration, not a template (Render syncs every non-secret value

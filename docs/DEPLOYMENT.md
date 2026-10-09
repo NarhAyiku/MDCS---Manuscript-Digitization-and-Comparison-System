@@ -111,7 +111,11 @@ What Supabase does supply is the accounts MDCS has never had.
    publishable key.
 3. Set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `MDCS_REQUIRE_AUTH=1` on the
    Render service. `render.yaml` already prompts for all three.
-4. Invite people under **Authentication > Users**. Account creation inside the
+4. Set `MDCS_WORKSPACE_OWNER` to your own account — the user id shown under
+   **Authentication > Users**, or the email you sign in with. This is the
+   account that keeps the project folder the pages already live in; see
+   *Each account has its own workspace* below. `render.yaml` prompts for it.
+5. Invite people under **Authentication > Users**. Account creation inside the
    app stays closed unless you set `MDCS_ALLOW_SIGN_UP=1`.
 
 Tick **Auto Confirm User** when creating the account. Without it Supabase
@@ -159,11 +163,38 @@ Sessions live in `st.session_state`, which Streamlit holds server-side against
 the visitor's WebSocket connection, so the access token is never exposed to
 the browser and cannot be forged by one.
 
+### Each account has its own workspace
+
+Signing in says who has arrived; the workspace says what they may open. Once
+the gate is passed, `app.py` asks `mdcs/workspace.py` which folder this
+account works in and builds the store on that folder. Every page, batch,
+transcription and e-book a person makes lives there, and nothing in the
+application reaches the project folder by any other path.
+
+- **No account service configured** (a local run): the project folder
+  `MDCS_PROJECT_DIR` itself, exactly as before.
+- **The account named by `MDCS_WORKSPACE_OWNER`** — by Supabase user id or by
+  email, any capitalisation: the project folder itself. That is how the pages
+  that were on the disk before accounts were separated (`/data/manuscript_project`
+  on Render) stay with their owner without a single file being moved; there is
+  no migration step.
+- **Every other account:** `MDCS_PROJECT_DIR/accounts/<user id>`, created
+  empty the first time that account signs in.
+
+Leave `MDCS_WORKSPACE_OWNER` unset and nobody keeps the old folder — the
+owner included signs in to a fresh, empty workspace, and the pages are still
+on the disk where they were. Set the variable and sign in again to see them.
+An account whose id does not look like an id (Supabase ids are UUIDs) is
+refused with one plain sentence rather than placed in anyone's folder.
+
 ### What this does and does not cover
 
-It gates the workspace as a whole. There are no per-manuscript permissions and
-no roles: everyone who signs in sees every batch in the project store. If you
-need separate archives per person, run separate services.
+It separates accounts from one another. There are still no per-manuscript
+permissions, no roles and no sharing between accounts: one person cannot hand
+a batch to another through the application. The `scripts/*.py` tools take a
+project folder on the command line and are for the owner, run on the machine;
+pointed at the project folder they see the owner's workspace, pointed at
+`accounts/<id>` they see that account's.
 
 ## Storing manuscripts in Supabase Storage
 
