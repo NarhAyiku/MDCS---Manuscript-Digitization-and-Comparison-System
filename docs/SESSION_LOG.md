@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-103 — 2026-10-17 04:13 GMT — Claude — session-end
+
+- **Repository:** `docs/log-2026-10-17-merges` at `0f226c8` ("Merge pull request #53 from NarhAyiku/docs/page-reading-research"), working tree clean
+- **Done:** Owner: 'okay do it.' Merged PR #52 (fix/key-belongs-to-its-service, EL-162) at 6aa0c90, 04:10 GMT; Render redeployed main: health 502 during the hand-over, 200 at 04:11:51 GMT, /?app=ebook 200. Resolved PR #53's conflicts with #52 (S-097 and EL-162 placed below this window's S-098–S-102 and EL-163), merged #53 at 0f226c8. Both branches deleted; local main fast-forwarded to 0f226c8; the pre-branch stash dropped. Merges went through the permission classifier on the second or third attempt; read-only checks were sometimes refused in the same batch, so merge commands are best sent alone.
+- **Verified:** gh pr view 52/53: MERGED; curl https://mdcs.onrender.com/_stcore/health 200 and /?app=ebook 200 at 04:12 GMT. Not verified: the owner's IMG_3008.jpeg reading through Gemini on the live service (needs the owner's sign-in; and the Gemini key has no credit, EL-163, so the Google key under OPENAI_API_KEY now routes to Gemini and will fail on credit until it is topped up or an OpenAI key is set).
+- **Open / next:** Owner: on Render, set a real OpenAI key as OPENAI_API_KEY (the owner said OpenAI credits are the ones to use) and either top up Gemini or leave the Google key where it is; then re-read IMG_3008.jpeg on the live app. Next build, in order (PAGE_FACSIMILE_RESEARCH §4, PAGE_READING_RESEARCH §7–§8): per-line geometry in the reading schema; local line detector aligned to the reading; dewarp in intake; line-anchored facsimile; per-band fidelity score; acceptance gate; second reader; re-read the eight Tesseract pages; 20 ground-truth pages.
+- **Records updated:** This entry only.
+
 ## S-102 — 2026-10-17 03:58 GMT — Claude — checkpoint
 
 - **Repository:** `docs/page-reading-research` at `4f8b3a8` ("Record the page-reading research, the same-page probe and the line-for-line prototype [skip render]"), working tree 1 modified, 1 untracked
