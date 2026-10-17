@@ -49,7 +49,7 @@ from mdcs.continuity import (
     printed_folio,
     versus_line,
 )
-from mdcs.layout import ACCURATE_AI_PROVIDERS, LayoutDocument
+from mdcs.layout import ACCURATE_AI_PROVIDERS, LayoutDocument, printed_lines_agree
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from mdcs.core import ProjectStore
@@ -805,6 +805,12 @@ def _item_from_block(
         return PageItem(kind, text)
     box = block.bounding_box
     printed = getattr(block, "lines", None)
+    # A correction that rewrote the text whole — in either product's
+    # editor — leaves lines that no longer add up to it; those are not
+    # set, or the finished page would show the reading the person
+    # corrected away. Lines that still agree are kept.
+    if printed and not printed_lines_agree(printed, block.text):
+        printed = None
     line_boxes = None
     if geometry is not None:
         found = getattr(geometry, "lines", {}).get(block.id)

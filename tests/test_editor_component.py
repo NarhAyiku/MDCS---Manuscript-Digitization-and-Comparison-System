@@ -254,3 +254,93 @@ class EditorSubmissionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PrintedLineEditingTests(unittest.TestCase):
+    """The editor shows a block's printed lines and edits them line by
+    line; the text saved is what the lines make, so the two cannot
+    disagree and the printed line endings survive the edit."""
+
+    def test_the_payload_carries_lines_emphasis_and_setting(self) -> None:
+        from mdcs.layout import EmphasisSpan
+
+        document = sample_document()
+        blocks = [
+            block.model_copy(
+                update={
+                    "lines": ["Ɔman no ho asɛm,", "and more."],
+                    "text": "Ɔman no ho asɛm, and more.",
+                    "emphasis": [EmphasisSpan(text="asɛm", style="italic")],
+                    "style": "first-line-indent:yes",
+                    "alignment": "justify",
+                }
+            )
+            if block.id == "paragraph"
+            else block
+            for block in document.blocks
+        ]
+        document = document.model_copy(update={"blocks": blocks})
+        data = editor_data(document, document, page_name="p", dark_mode=False)
+        paragraph = next(block for block in data["blocks"] if block["id"] == "paragraph")
+        self.assertEqual(paragraph["lines"], ["Ɔman no ho asɛm,", "and more."])
+        self.assertEqual(paragraph["emphasis"], [{"text": "asɛm", "style": "italic"}])
+        self.assertTrue(paragraph["firstLineIndent"])
+        self.assertEqual(paragraph["alignment"], "justify")
+        heading = next(block for block in data["blocks"] if block["id"] != "paragraph")
+        self.assertIsNone(heading["lines"])
+
+    def test_lines_sent_back_become_the_text_and_are_kept(self) -> None:
+        document = sample_document()
+        submission = submission_for(document)
+        blocks = submission["blocks"]
+        assert isinstance(blocks, list)
+        blocks[1] = {
+            **blocks[1],
+            "kind": "body_paragraph",
+            "text": "stale text the browser also sent",
+            "lines": ["The elders gath-", "ered beneath the tree,", "  ", "and spoke."],
+        }
+        updated, _ = apply_editor_submission(document, submission)
+        paragraph = next(block for block in updated.blocks if block.id == "paragraph")
+        self.assertEqual(paragraph.text, "The elders gathered beneath the tree, and spoke.")
+        self.assertEqual(
+            paragraph.lines, ["The elders gath-", "ered beneath the tree,", "and spoke."]
+        )
+
+    def test_a_passage_keeps_its_lines_as_its_text(self) -> None:
+        document = sample_document()
+        submission = submission_for(document)
+        blocks = submission["blocks"]
+        assert isinstance(blocks, list)
+        blocks[1] = {
+            **blocks[1],
+            "kind": "special_passage",
+            "lines": ["Line one", "Line two"],
+        }
+        updated, _ = apply_editor_submission(document, submission)
+        paragraph = next(block for block in updated.blocks if block.id == "paragraph")
+        self.assertEqual(paragraph.text, "Line one\nLine two")
+        self.assertEqual(paragraph.lines, ["Line one", "Line two"])
+
+    def test_a_block_edited_whole_drops_lines_it_no_longer_matches(self) -> None:
+        document = sample_document()
+        blocks = [
+            block.model_copy(update={"lines": [block.text]}) if block.id == "paragraph" else block
+            for block in document.blocks
+        ]
+        document = document.model_copy(update={"blocks": blocks})
+        submission = submission_for(document)
+        raw = submission["blocks"]
+        assert isinstance(raw, list)
+        raw[1] = {**raw[1], "text": "An entirely different sentence.", "lines": None}
+        updated, _ = apply_editor_submission(document, submission)
+        paragraph = next(block for block in updated.blocks if block.id == "paragraph")
+        self.assertEqual(paragraph.text, "An entirely different sentence.")
+        self.assertIsNone(paragraph.lines)
+
+    def test_join_printed_lines_matches_the_browser_rule(self) -> None:
+        from mdcs.layout import join_printed_lines
+
+        self.assertEqual(join_printed_lines(["arti-", "cles for the", "Akwasidae."]), "articles for the Akwasidae.")
+        self.assertEqual(join_printed_lines(["a well-", "Known case"]), "a well- Known case")
+        self.assertEqual(join_printed_lines(["", "one", "  ", "two"]), "one two")

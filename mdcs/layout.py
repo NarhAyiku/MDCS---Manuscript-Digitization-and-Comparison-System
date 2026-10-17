@@ -565,6 +565,25 @@ def printed_lines_agree(lines: Sequence[str], text: str) -> bool:
     return _letters_only("".join(lines)) == _letters_only(text)
 
 
+def join_printed_lines(lines: Sequence[str]) -> str:
+    """The prose the printed lines make: a wrap becomes a space, and a
+    word broken at a line's end — a hyphen before a lower-case start — is
+    joined back without its hyphen. The editor applies the same rule in
+    the browser, so a line edited there and the text saved here agree."""
+    text = ""
+    for line in lines:
+        piece = line.strip()
+        if not piece:
+            continue
+        if not text:
+            text = piece
+        elif text[-1] in _LINE_END_HYPHENS and piece[:1].islower():
+            text = text[:-1] + piece
+        else:
+            text = text + " " + piece
+    return text
+
+
 def printed_lines(lines: Sequence[str], text: str) -> list[str] | None:
     """The reader's printed lines when they agree with its text, else None."""
     kept = [line.rstrip() for line in lines if line.strip()]

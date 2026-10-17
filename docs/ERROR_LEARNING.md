@@ -5022,3 +5022,47 @@ close-up-check failure.
   measurements" to "set line for line". Not yet: the finished page of a
   batch of hundreds of pages takes seconds to set the first time; it is
   cached per change thereafter.
+
+## EL-166 — The words overflowed their lines because the stains defeated the measurement, and the editor did not look like the page (2026-10-17)
+
+- **Date:** 2026-10-17
+- **Status:** Resolved in code (branch `feature/lines-everywhere`)
+- **Area:** `mdcs/page_facsimile.py`, `mdcs/editor_component.py`,
+  `mdcs/complete_book.py`, `mdcs/pages/import_review.py`
+- **Observation:** The owner, on the live Finished page of the stained
+  paste-up page (IMG_3008): "a few words have overflowed when they were
+  supposed to be precisely in the same brackets as the original". The
+  same page read locally with prompt v8 returned the printed lines of
+  every paragraph exactly (4, 8, 8, 7, 7, 5, 2), but the ink measurement
+  on the stains found 3, 4, 2, 4, 3, none, none — so no block was set
+  line for line and every one flowed at the planner's measure. Two
+  further faults showed once the lines were placed from the boxes: the
+  reader drew one five-line paragraph's box as a sliver near the foot, and
+  the lines were pinned to the page edge on top of one another; and the
+  bold heading wrapped, because it was measured as regular type and
+  drawn bold. Separately, the owner asked that Edit text look like the
+  finished page, with Page preview gone.
+- **Learning:** The line endings are the reader's; the measurement only
+  refines where they sit. So a block with printed lines is always set
+  line for line — from the measured lines when they agree with the
+  reader's count, from its box at the book's pitch otherwise — and a
+  measurement is trusted for the book's size only where the reader's
+  count confirms it. A box that cannot hold half its lines at the pitch
+  is not believed for its top; the block follows the one before. A
+  heading the original set on one line stays on one line, measured as
+  bold when its emphasis makes it bold. A page of placed lines is never
+  run on to a second sheet; it is closed up evenly to fit. And the editor
+  is set as the page is: the book's serif, each printed line its own
+  editable line, justified to the measure with the last line ragged,
+  italics and bold shown, the first-line indent kept; the text saved is
+  what the lines make (`join_printed_lines`, the same rule in the browser
+  and on the server), so lines and text cannot disagree, and a block
+  whose text a correction rewrote whole loses lines that no longer add
+  up to it in either product.
+- **Prevention / next check:** `LineForLineTests` (box-placed lines, the
+  untrusted box), `PrintedLineEditingTests`, the app smoke test on the
+  two views. Live: Re-read with AI on the stained page, then Finished
+  page. Not yet: measured lines on stained pages (dewarping, a better
+  ink mask), the typeface, and the printed-book product's viewer editor,
+  which edits blocks whole (its corrections drop lines that no longer
+  agree, which is safe but loses the line endings of an edited block).

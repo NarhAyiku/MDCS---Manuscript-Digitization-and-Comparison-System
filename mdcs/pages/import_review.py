@@ -49,7 +49,6 @@ from mdcs.gap_map import (
 )
 from mdcs.facsimile import (
     render_character_diff_html,
-    render_facsimile_html,
     render_zoomable_image_html,
 )
 from mdcs.layout import (
@@ -134,7 +133,7 @@ SOURCE_VIEW_MODES = (
     "Natural cleaned",
     "High contrast",
 )
-DOCUMENT_VIEW_MODES = ("Edit text", "Page preview", "Finished page")
+DOCUMENT_VIEW_MODES = ("Edit text", "Finished page")
 #: The finished copy of the batch, kept in the session under this key as
 #: ``{"batch_id", "stamp", "copy"}`` and rebuilt only when a reading or a
 #: correction in the batch has changed (``finished_page.batch_stamp``).
@@ -2274,44 +2273,7 @@ def render(store: ProjectStore) -> None:
                 key="studio_next",
                 help="Next page",
             )
-            if document_view == "Page preview":
-                if page_is_source_checked:
-                    preview_title = (
-                        "### Cleaned Image — Source-Checked Text"
-                    )
-                elif not has_reading:
-                    preview_title = "### Page Preview — Waiting to Be Read"
-                elif layout_status["provider"] == "local_tesseract":
-                    preview_title = (
-                        "### Old Offline Draft Preview — Not Exact"
-                    )
-                else:
-                    preview_title = (
-                        "### AI Transcription Preview — Check the Source"
-                    )
-                st.markdown(preview_title)
-                if has_reading:
-                    st.caption(
-                        "This book-like page is rendered from the same canonical "
-                        "text used for copying, comparison, and export. It does "
-                        "not translate, rewrite, or correct the wording. Switch "
-                        "to Edit text to make source-checked corrections."
-                    )
-                else:
-                    st.caption(
-                        "No transcription exists for this page yet. Read "
-                        "it with AI first."
-                    )
-                st.iframe(
-                    render_facsimile_html(
-                        live_document,
-                        title=page["original_name"],
-                        dark_frame=bool(st.session_state.get("dark_mode")),
-                    ),
-                    height=1000,
-                    width="stretch",
-                )
-            elif document_view == "Finished page":
+            if document_view == "Finished page":
                 _render_finished_page(store, page, live_document, has_reading)
             else:
                 studio_result = mount_editor(

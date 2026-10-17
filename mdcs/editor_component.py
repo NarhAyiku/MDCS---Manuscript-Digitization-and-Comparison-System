@@ -21,6 +21,8 @@ from mdcs.layout import (
     LayoutDocument,
     apply_document_edits,
     document_fingerprint,
+    join_printed_lines,
+    printed_lines,
 )
 
 
@@ -253,6 +255,50 @@ button, select, input {
   min-height:820px;
   margin:0 auto;
   padding:clamp(42px,6vw,76px) clamp(34px,7vw,86px) 74px;
+  /* The page is set as the finished page is: the book's serif face, the
+     printed lines kept, the fragments printed in italic or bold shown
+     so, so what is edited here is what the finished page shows. */
+  font-family:"Liberation Serif","Times New Roman",Times,var(--manuscript-serif);
+}
+.lines {
+  display:block;
+}
+.line.editable {
+  min-height:1.25em;
+  margin:0;
+  padding:1px 3px;
+  border-radius:3px;
+  line-height:1.34;
+  text-align:justify;
+  text-align-last:justify;
+  white-space:pre-wrap;
+}
+.line.editable[data-last="true"] {
+  text-align-last:left;
+}
+.block-shell[data-indent="yes"] .line.editable:first-child {
+  padding-left:1.5em;
+}
+.block-shell[data-indent="yes"] .editable:not(.line) {
+  text-indent:1.5em;
+}
+.block-shell[data-align="center"] .editable {
+  text-align:center;
+  text-align-last:center;
+}
+.block-shell[data-align="right"] .editable {
+  text-align:right;
+  text-align-last:right;
+}
+.block-shell[data-align="left"] .editable {
+  text-align:left;
+  text-align-last:left;
+}
+.editable i {
+  font-style:italic;
+}
+.editable b {
+  font-weight:700;
 }
 .block-shell {
   position:relative;
@@ -284,14 +330,15 @@ button, select, input {
   background:var(--panel);
 }
 .block-shell[data-kind="page_header"] {
-  margin:0 0 21px;
+  margin:0 0 12px;
 }
 .block-shell[data-kind="page_header"] .editable {
-  font-family:var(--manuscript-sans);
-  font-size:clamp(1.42rem,2.8vw,2.12rem);
-  font-weight:500;
-  line-height:1.24;
-  letter-spacing:-.018em;
+  font-family:inherit;
+  font-size:clamp(1.04rem,1.7vw,1.14rem);
+  font-weight:700;
+  line-height:1.3;
+  text-align:left;
+  text-align-last:left;
 }
 .block-shell[data-kind="page_number"] {
   margin-top:22px;
@@ -303,20 +350,20 @@ button, select, input {
   text-align:center;
 }
 .block-shell[data-kind="body_paragraph"] .editable {
-  font-family:var(--manuscript-serif);
+  font-family:inherit;
   font-size:clamp(1rem,1.6vw,1.08rem);
-  line-height:1.68;
+  line-height:1.34;
+  text-align:justify;
 }
 .block-shell[data-kind="special_passage"] {
-  margin:13px 0 18px 27px;
+  margin:8px 0 10px 27px;
   padding-left:13px;
   border-left:2px solid var(--border);
 }
 .block-shell[data-kind="special_passage"] .editable {
-  font-family:var(--manuscript-serif);
+  font-family:inherit;
   font-size:clamp(.98rem,1.55vw,1.05rem);
-  font-style:italic;
-  line-height:1.62;
+  line-height:1.34;
 }
 .block-shell[data-kind="footnote"] {
   margin-top:10px;
@@ -324,9 +371,10 @@ button, select, input {
   border-top:1px solid var(--border);
 }
 .block-shell[data-kind="footnote"] .editable {
-  font-family:var(--manuscript-serif);
-  font-size:.83rem;
-  line-height:1.48;
+  font-family:inherit;
+  font-size:.86rem;
+  line-height:1.3;
+  text-align:justify;
 }
 .block-shell[data-kind="overlay_fragment"] {
   margin:13px 0;
@@ -558,6 +606,7 @@ export default function(component) {
     studio: studio,
     nodes: new Map(),
     activeId: null,
+    activeEditable: null,
     dirty: Boolean(data.serverDirty),
     draftTimer: null,
   };
@@ -678,10 +727,114 @@ export default function(component) {
     }
   }
 
-  function keepPastePlain(event, editable) {
+  function joinPrintedLines(lines) {
+    // The same rule as mdcs.layout.join_printed_lines: a wrap becomes a
+    // space; a hyphen at a line's end before a lower-case start is a
+    // broken word, joined back without it.
+    let text = "";
+    lines.forEach(function(raw) {
+      const piece = String(raw || "").trim();
+      if (!piece) {
+        return;
+      }
+      if (!text) {
+        text = piece;
+      } else if (/[-\\u2010\\u00ad]$/.test(text) && /^[a-z\\u00df-\\u00ff\\u0250-\\u02af]/.test(piece)) {
+        text = text.slice(0, -1) + piece;
+      } else {
+        text = text + " " + piece;
+      }
+    });
+    return text;
+  }
+
+  function renderRuns(target, text, emphasis, isLine) {
+    // The fragments printed in italic or bold, shown so. Every piece is
+    // a text node or an <i>/<b> made with createElement; no markup from
+    // the page ever reaches innerHTML.
+    while (target.firstChild) {
+      target.removeChild(target.firstChild);
+    }
+    const spans = Array.isArray(emphasis) ? emphasis : [];
+    let cursor = 0;
+    const pieces = [];
+    spans.forEach(function(span) {
+      const fragment = String(span.text || "").replace(/\\s+/g, " ").trim();
+      if (!fragment) {
+        return;
+      }
+      let found = null;
+      const whole = text.indexOf(fragment, cursor);
+      if (whole >= 0) {
+        found = [whole, whole + fragment.length];
+      } else if (isLine) {
+        // A fragment that wrapped: the longest run of it that ends this
+        // line, or the longest that opens it.
+        const breaks = [];
+        for (let i = 1; i < fragment.length; i += 1) {
+          if (fragment[i] === " " || (/[-\\u2010]/.test(fragment[i - 1]) && i > 1)) {
+            breaks.push(i);
+          }
+        }
+        breaks.sort(function(a, b) { return b - a; });
+        for (const at of breaks) {
+          const head = fragment.slice(0, at).trim();
+          const tail = fragment.slice(at).trim();
+          const endsHere = head && text.trimEnd().endsWith(head);
+          const opensHere = tail && text.trimStart().startsWith(tail);
+          if (endsHere) {
+            const start = text.lastIndexOf(head);
+            found = [start, start + head.length];
+            break;
+          }
+          if (opensHere) {
+            const start = text.indexOf(tail);
+            found = [start, start + tail.length];
+            break;
+          }
+        }
+      }
+      if (!found || found[0] < cursor) {
+        return;
+      }
+      if (found[0] > cursor) {
+        pieces.push({text: text.slice(cursor, found[0]), style: ""});
+      }
+      pieces.push({text: text.slice(found[0], found[1]), style: String(span.style || "")});
+      cursor = found[1];
+    });
+    if (cursor < text.length) {
+      pieces.push({text: text.slice(cursor), style: ""});
+    }
+    if (pieces.length === 0) {
+      target.appendChild(document.createTextNode(text));
+      return;
+    }
+    pieces.forEach(function(piece) {
+      let holder = null;
+      if (piece.style === "bold_italic") {
+        holder = document.createElement("b");
+        const inner = document.createElement("i");
+        inner.textContent = piece.text;
+        holder.appendChild(inner);
+      } else if (piece.style === "bold") {
+        holder = document.createElement("b");
+        holder.textContent = piece.text;
+      } else if (piece.style === "italic") {
+        holder = document.createElement("i");
+        holder.textContent = piece.text;
+      }
+      target.appendChild(holder || document.createTextNode(piece.text));
+    });
+  }
+
+  function keepPastePlain(event, editable, isLine) {
     event.preventDefault();
     const clipboard = event.clipboardData;
-    const value = clipboard ? clipboard.getData("text/plain") : "";
+    let value = clipboard ? clipboard.getData("text/plain") : "";
+    if (isLine) {
+      value = value.replace(/\\s*\\n\\s*/g, " ");
+    }
     const selection = document.getSelection();
     if (selection && selection.rangeCount > 0) {
       const range = selection.getRangeAt(0);
@@ -765,45 +918,78 @@ export default function(component) {
     };
     shell.appendChild(label);
 
-    const editable = element("div", "editable", block.text || "");
-    editable.contentEditable = "plaintext-only";
-    editable.spellcheck = false;
-    editable.setAttribute("spellcheck", "false");
-    editable.setAttribute("autocorrect", "off");
-    editable.setAttribute("autocapitalize", "off");
-    editable.setAttribute("autocomplete", "off");
-    editable.setAttribute("translate", "no");
-    editable.setAttribute("writingsuggestions", "false");
-    editable.setAttribute("data-gramm", "false");
-    editable.setAttribute("data-gramm_editor", "false");
-    editable.lang = "und";
-    editable.setAttribute("role", "textbox");
-    editable.setAttribute("aria-multiline", "true");
-    editable.setAttribute("aria-label", block.displayName || "Manuscript section");
-    editable.onfocus = function() {
-      setActive(String(block.id));
-    };
-    editable.oninput = markDirty;
-    editable.onblur = function(event) {
-      if (!studio.contains(event.relatedTarget)) {
-        syncDraft();
-      }
-    };
-    editable.onpaste = function(event) {
-      keepPastePlain(event, editable);
-    };
-    editable.ondrop = function(event) {
-      event.preventDefault();
-      const value = event.dataTransfer ? event.dataTransfer.getData("text/plain") : "";
-      insertAtCaret(editable, value);
-    };
-    editable.onkeydown = function(event) {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+    shell.dataset.align = String(block.alignment || "");
+    shell.dataset.indent = block.firstLineIndent ? "yes" : "no";
+    const emphasis = Array.isArray(block.emphasis) ? block.emphasis : [];
+
+    function prepareEditable(editable, isLine) {
+      editable.contentEditable = "plaintext-only";
+      editable.spellcheck = false;
+      editable.setAttribute("spellcheck", "false");
+      editable.setAttribute("autocorrect", "off");
+      editable.setAttribute("autocapitalize", "off");
+      editable.setAttribute("autocomplete", "off");
+      editable.setAttribute("translate", "no");
+      editable.setAttribute("writingsuggestions", "false");
+      editable.setAttribute("data-gramm", "false");
+      editable.setAttribute("data-gramm_editor", "false");
+      editable.lang = "und";
+      editable.setAttribute("role", "textbox");
+      editable.setAttribute("aria-multiline", isLine ? "false" : "true");
+      editable.setAttribute("aria-label", block.displayName || "Manuscript section");
+      editable.onfocus = function() {
+        state.activeEditable = editable;
+        setActive(String(block.id));
+      };
+      editable.oninput = markDirty;
+      editable.onblur = function(event) {
+        if (!studio.contains(event.relatedTarget)) {
+          syncDraft();
+        }
+      };
+      editable.onpaste = function(event) {
+        keepPastePlain(event, editable, isLine);
+      };
+      editable.ondrop = function(event) {
         event.preventDefault();
-        saveButton.click();
-      }
-    };
-    shell.appendChild(editable);
+        const value = event.dataTransfer ? event.dataTransfer.getData("text/plain") : "";
+        insertAtCaret(editable, isLine ? value.replace(/\\n/g, " ") : value);
+      };
+      editable.onkeydown = function(event) {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+          event.preventDefault();
+          saveButton.click();
+          return;
+        }
+        if (isLine && event.key === "Enter") {
+          // A printed line is one line: the line endings are the
+          // photograph's, not the keyboard's.
+          event.preventDefault();
+        }
+      };
+    }
+
+    const lineTexts = Array.isArray(block.lines) && block.lines.length > 0 ? block.lines : null;
+    let editable;
+    let lineNodes = null;
+    if (lineTexts) {
+      const linesBox = element("div", "lines");
+      lineNodes = lineTexts.map(function(lineText, index) {
+        const line = element("div", "line editable");
+        line.dataset.last = index === lineTexts.length - 1 ? "true" : "false";
+        renderRuns(line, String(lineText), emphasis, true);
+        prepareEditable(line, true);
+        linesBox.appendChild(line);
+        return line;
+      });
+      editable = lineNodes[0];
+      shell.appendChild(linesBox);
+    } else {
+      editable = element("div", "editable");
+      renderRuns(editable, String(block.text || ""), emphasis, false);
+      prepareEditable(editable, false);
+      shell.appendChild(editable);
+    }
 
     const meta = element("div", "block-meta");
     if (block.verificationStatus && block.verificationStatus !== "not_checked") {
@@ -840,6 +1026,8 @@ export default function(component) {
     const node = {
       shell: shell,
       editable: editable,
+      lineNodes: lineNodes,
+      emphasis: emphasis,
       label: label,
       checkbox: shell.querySelector(".repair-choice input"),
       kind: String(block.kind),
@@ -858,7 +1046,7 @@ export default function(component) {
       }
       const useButton = makeButton("Use this proposal", "", "Place this proposal in the editor");
       useButton.onclick = function() {
-        editable.textContent = suggestion.text || "";
+        setNodeText(node, suggestion.text || "", null);
         if (suggestion.label !== null && suggestion.label !== undefined) {
           label.value = String(suggestion.label);
           label.hidden = !labelApplies(node.kind);
@@ -902,9 +1090,49 @@ export default function(component) {
       if (!active) {
         return;
       }
-      insertAtCaret(active.editable, button.dataset.character || "");
+      const target = (
+        state.activeEditable && active.shell.contains(state.activeEditable)
+      ) ? state.activeEditable : active.editable;
+      insertAtCaret(target, button.dataset.character || "");
     };
   });
+
+  function nodeLines(node) {
+    if (!node.lineNodes) {
+      return null;
+    }
+    return node.lineNodes.map(function(line) {
+      return String(line.innerText || "").replace(/\\n/g, " ").trim();
+    });
+  }
+
+  function nodeText(node) {
+    const lines = nodeLines(node);
+    if (lines === null) {
+      return node.editable.innerText;
+    }
+    if (node.kind === "special_passage") {
+      return lines.filter(Boolean).join("\\n");
+    }
+    return joinPrintedLines(lines);
+  }
+
+  function setNodeText(node, text, lines) {
+    if (node.lineNodes && Array.isArray(lines) && lines.length === node.lineNodes.length) {
+      node.lineNodes.forEach(function(line, index) {
+        renderRuns(line, String(lines[index] || ""), node.emphasis, true);
+      });
+      return;
+    }
+    if (node.lineNodes) {
+      renderRuns(node.lineNodes[0], String(text || ""), node.emphasis, true);
+      node.lineNodes.slice(1).forEach(function(line) {
+        line.textContent = "";
+      });
+      return;
+    }
+    renderRuns(node.editable, String(text || ""), node.emphasis, false);
+  }
 
   function serializedBlocks() {
     const values = [];
@@ -912,7 +1140,8 @@ export default function(component) {
       values.push({
         id: blockId,
         kind: node.kind,
-        text: node.editable.innerText,
+        text: nodeText(node),
+        lines: nodeLines(node),
         label: node.label.value,
         accepted: node.reconstructed && node.checkbox ? node.checkbox.checked : true,
       });
@@ -973,7 +1202,7 @@ export default function(component) {
       if (!saved) {
         return;
       }
-      node.editable.textContent = saved.text || "";
+      setNodeText(node, saved.text || "", Array.isArray(saved.lines) ? saved.lines : null);
       node.label.value = saved.label || "";
       if (node.checkbox) {
         node.checkbox.checked = Boolean(saved.accepted);
@@ -1035,6 +1264,9 @@ def _block_payload(
         "footnote": "Footnote",
         "overlay_fragment": "Reconstructed fragment",
     }
+    lines = list(block.lines) if block.lines else None
+    if lines is None and block.kind == "special_passage" and "\n" in block.text:
+        lines = [line for line in block.text.split("\n") if line.strip()]
     return {
         "id": block.id,
         "kind": block.kind,
@@ -1047,6 +1279,15 @@ def _block_payload(
         "verificationNote": block.verification_note or "",
         "displayName": names[block.kind],
         "suggestions": suggestions or [],
+        # How the page sets the block, so the editor looks like the
+        # finished page: its printed lines (edited line by line), the
+        # fragments printed in italic or bold, its alignment and indent.
+        "lines": lines,
+        "emphasis": [
+            {"text": span.text, "style": span.style} for span in block.emphasis
+        ],
+        "alignment": block.alignment or "",
+        "firstLineIndent": (block.style or "") == "first-line-indent:yes",
     }
 
 
@@ -1183,6 +1424,26 @@ def apply_editor_submission(
             field="Section label",
             limit=MAX_LABEL_CHARACTERS,
         )
+        # Lines edited line by line: the text is what the lines make, so
+        # the two cannot disagree, and the printed line endings survive
+        # the edit. A block sent without lines is edited as one text.
+        raw_lines = raw_block.get("lines")
+        lines: list[str] | None = None
+        if isinstance(raw_lines, list) and raw_lines:
+            lines = []
+            for raw_line in raw_lines:
+                if not isinstance(raw_line, str):
+                    raise ValueError("A printed line is not valid.")
+                line = _normalized_text(raw_line, field="Printed line", limit=MAX_BLOCK_CHARACTERS)
+                line = line.replace("\n", " ").strip()
+                if line:
+                    lines.append(line)
+            if not lines:
+                lines = None
+            elif raw_block.get("kind") == "special_passage":
+                text = "\n".join(lines)
+            else:
+                text = join_printed_lines(lines)
         total_characters += len(text) + len(label)
         if total_characters > MAX_DOCUMENT_CHARACTERS:
             raise ValueError("The editor submission is too large.")
@@ -1190,6 +1451,7 @@ def apply_editor_submission(
             **raw_block,
             "text": text,
             "label": label,
+            "lines": lines,
         }
     if set(received) != set(expected):
         raise ValueError("The editor submission is missing a document section.")
@@ -1218,13 +1480,27 @@ def apply_editor_submission(
 
     updated = apply_document_edits(document, values, accepted, labels)
     payload = updated.model_dump(mode="json")
-    payload["blocks"] = [
-        LayoutBlock.model_validate(
-            {
-                **block.model_dump(mode="json"),
-                "kind": kinds[block.id],
-            }
-        ).model_dump(mode="json")
-        for block in updated.blocks
-    ]
+    blocks_payload = []
+    for block in updated.blocks:
+        incoming_lines = received[block.id].get("lines")
+        if kinds[block.id] in ("body_paragraph", "footnote"):
+            # Lines sent agree with the text by construction; a block
+            # whose text was edited whole loses lines it no longer matches.
+            kept = printed_lines(incoming_lines, block.text) if incoming_lines else (
+                printed_lines(block.lines, block.text) if block.lines else None
+            )
+        elif kinds[block.id] == "special_passage":
+            kept = [line for line in block.text.split("\n") if line.strip()] or None
+        else:
+            kept = None
+        blocks_payload.append(
+            LayoutBlock.model_validate(
+                {
+                    **block.model_dump(mode="json"),
+                    "kind": kinds[block.id],
+                    "lines": kept,
+                }
+            ).model_dump(mode="json")
+        )
+    payload["blocks"] = blocks_payload
     return LayoutDocument.model_validate(payload), nonce

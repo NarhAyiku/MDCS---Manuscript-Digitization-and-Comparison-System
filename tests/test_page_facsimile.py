@@ -849,11 +849,46 @@ class LineForLineTests(unittest.TestCase):
         )
         self.assertEqual([run.text for run in fifth.runs if run.italic], ["Enchill"])
 
-    def test_without_geometry_the_block_is_flowed_as_before(self) -> None:
+    def test_without_geometry_the_lines_are_placed_from_the_box(self) -> None:
+        """A stained photograph defeats the measurement while the reader
+        still reads the lines: the line endings are the reader's, their
+        places come from the block's box at the book's pitch, and the book
+        is not sized by a measurement it does not have."""
         metrics, layouts = page_facsimile.plan_book(measured_page(with_geometry=False), half_em)
         (block,) = next(iter(layouts.values())).blocks
-        self.assertIsNone(block.printed)
+        self.assertIsNotNone(block.printed)
+        self.assertEqual([line.text for line in block.printed], LINE_TEXTS)
         self.assertFalse(metrics.from_geometry)
+        pitches = [b.baseline - a.baseline for a, b in zip(block.printed, block.printed[1:])]
+        self.assertTrue(all(abs(p - pitches[0]) < 0.01 for p in pitches), "an even pitch")
+        self.assertGreaterEqual(pitches[0], 1.1 * block.size, "never tighter than the type")
+
+    def test_a_box_too_short_for_its_lines_does_not_place_the_block(self) -> None:
+        """The reader's box for a five-line paragraph was drawn as a sliver
+        near the foot of the page; its lines were pinned to the page edge
+        on top of one another. Such a box's top is not believed: the block
+        follows the one before it, at the book's pitch."""
+        from mdcs.layout import EmphasisSpan
+
+        draft = measured_page(with_geometry=False)
+        (entry,) = draft.entries
+        texts = LINE_TEXTS[:5]
+        short = PageItem(
+            PARAGRAPH,
+            " ".join(texts),
+            style="first-line-indent:yes",
+            alignment="justify",
+            box=(BLOCK_LEFT, 0.96, BLOCK_WIDTH, 0.02),
+            emphasis=[],
+            lines=texts,
+        )
+        entry.items.append(short)
+        _, layouts = page_facsimile.plan_book(draft, half_em)
+        first, second = next(iter(layouts.values())).blocks
+        self.assertEqual(len(second.printed), 5)
+        self.assertGreaterEqual(second.top, first.bottom, "placed after the block before it")
+        self.assertGreater(second.printed[0].x, 0.0, "with its first-line indent")
+        self.assertLess(second.bottom, layouts and next(iter(layouts.values())).metrics.page_height)
 
     def test_too_few_measured_lines_do_not_size_the_book(self) -> None:
         metrics, layouts = page_facsimile.plan_book(measured_page(lines=3), half_em)
