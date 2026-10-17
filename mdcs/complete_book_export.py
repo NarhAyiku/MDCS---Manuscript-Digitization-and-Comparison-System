@@ -1092,6 +1092,22 @@ def complete_book_docx_bytes(
         fmt.keep_with_next = False
         fmt.keep_together = False
         fmt.widow_control = False
+        if block.printed:
+            # Word cannot place a line at a baseline, but it can keep the
+            # printed line endings: each line's runs, then a line break,
+            # so the paragraph reads line for line as the photograph does.
+            for position, line in enumerate(block.printed):
+                for run in line.runs:
+                    styled_run(
+                        paragraph,
+                        run.text,
+                        size=block.size,
+                        bold=run.bold or block.bold,
+                        italic=run.italic or block.italic,
+                    )
+                if position < len(block.printed) - 1:
+                    paragraph.add_run().add_break()
+            return paragraph
         for run in block.runs:
             styled_run(
                 paragraph,
@@ -1779,10 +1795,72 @@ def complete_book_pdf_bytes(
                     canvas.restoreState()
                 top -= height
 
+    class LineForLineBlock(Flowable):
+        """A block set line for line, each printed line at its baseline.
+
+        The plan (``PlacedBlock.printed``) carries every line's place from
+        the photograph's measured geometry; nothing is wrapped here. A line
+        the original set full measure is spread to its measured width by
+        word spacing, as a compositor justifies; a line the face sets wider
+        than the original is condensed to fit, so no line runs past where
+        the photograph's does. The block's height is the plan's, so the
+        page painter's accounting is unchanged.
+        """
+
+        def __init__(self, block: PlacedBlock):
+            Flowable.__init__(self)
+            self.block = block
+            self.width = block.width
+            self.height = block.height
+
+        def wrap(self, available_width, available_height):
+            return (self.block.width, self.block.height)
+
+        def draw(self):
+            canvas = self.canv
+            block = self.block
+            size = block.size
+            canvas.saveState()
+            canvas.setFillColor(ink)
+            for line in block.printed or []:
+                natural = sum(
+                    pdfmetrics.stringWidth(
+                        run.text,
+                        _run_font(run.bold or block.bold, run.italic or block.italic),
+                        size,
+                    )
+                    for run in line.runs
+                )
+                spaces = max(1, line.text.count(" "))
+                text = canvas.beginText(line.x, self.height - line.baseline)
+                if line.justify and natural < line.width:
+                    text.setWordSpace((line.width - natural) / spaces)
+                elif natural > line.width * 1.02 and line.width > 0:
+                    text.setHorizScale(100.0 * line.width / natural)
+                for run in line.runs:
+                    text.setFont(
+                        _run_font(run.bold or block.bold, run.italic or block.italic),
+                        size,
+                    )
+                    text.textOut(run.text)
+                canvas.drawText(text)
+            canvas.restoreState()
+
+    def _run_font(bold: bool, italic: bool) -> str:
+        if bold and italic:
+            return bold_italic_font
+        if bold:
+            return bold_font
+        if italic:
+            return italic_font
+        return body_font
+
     def block_flowable(block: PlacedBlock):
         """The flowable that sets one placed block."""
         if block.index:
             return IndexBlock(block)
+        if block.printed:
+            return LineForLineBlock(block)
         return paragraph_for(block)
 
     # ---- page furniture -------------------------------------------------

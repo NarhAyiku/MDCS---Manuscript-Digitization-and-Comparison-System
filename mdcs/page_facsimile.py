@@ -90,6 +90,17 @@ BOX_LINE_SLACK = 0.33
 #: Fewer paragraphs than this cannot say which size they agree on; the
 #: body is then sized the old way, by the largest size that fits each box.
 AGREEMENT_MIN_PARAGRAPHS = 12
+#: Liberation Serif's x-height as a fraction of its em (459/1000, measured
+#: on the vendored face). A photographed x-height in points over this is
+#: the size the book is set in, which is the measurement that replaces
+#: fitting words into boxes once the pages carry line geometry.
+X_HEIGHT_EM = 0.459
+#: Fewer measured lines than this, across the book, and the x-heights are
+#: not trusted to size it; the boxes are used instead.
+MIN_GEOMETRY_LINES = 8
+#: A measured line at least this share as wide as its block's widest line
+#: was set full measure, and is justified to its own width.
+FULL_LINE_SHARE = 0.9
 #: More than this many are strided through evenly: a thousand paragraphs
 #: spread over a book settle its size as surely as every one, in a third
 #: of the time (2,485 paragraphs took 6 s a plan; each edition plans once).
@@ -191,6 +202,9 @@ class BookMetrics:
     #: which case it is tightened just enough that they do.
     pitch: float = 0.0
     lines_per_page: int = 0
+    #: True when the body size and pitch were read off measured lines
+    #: (x-height and baseline pitch) rather than fitted to boxes.
+    from_geometry: bool = False
 
     @property
     def right(self) -> float:
@@ -203,6 +217,27 @@ class BookMetrics:
     @property
     def leading_ratio(self) -> float:
         return self.leading / self.body_size
+
+
+@dataclass
+class PlacedLine:
+    """One printed line, set where the photograph has it.
+
+    ``x`` is from the block's left edge, ``baseline`` from the block's top,
+    both in points; ``width`` is the line's measured width, which a line
+    set full measure (``justify``) is spread to by word spacing, and which
+    a line the face sets wider than the original is condensed to.
+    """
+
+    runs: list[TextRun]
+    x: float
+    baseline: float
+    width: float
+    justify: bool
+
+    @property
+    def text(self) -> str:
+        return "".join(run.text for run in self.runs)
 
 
 @dataclass
@@ -228,6 +263,10 @@ class PlacedBlock:
     #: entry, dot leader, numbers flush right — instead of ``runs``, and
     #: ``lines`` counts what they take, so the page plan stays honest.
     index: list[IndexLine] | None = None
+    #: Set when the block is set line for line: each printed line with its
+    #: place, from the photograph's measured geometry. The renderers then
+    #: draw these lines at their baselines instead of flowing ``runs``.
+    printed: list[PlacedLine] | None = None
 
     @property
     def index_step(self) -> float:
@@ -836,6 +875,22 @@ def derive_metrics(
         pitch = body_size * DEFAULT_LEADING_RATIO
     pitch = _clamp(pitch, LEADING_RANGE[0] * body_size, LEADING_RANGE[1] * body_size)
 
+    # Pages that carry measured lines say the size and the pitch outright:
+    # the x-height of the small letters, and the distance from one
+    # baseline to the next, in the same points the boxes bear witness in.
+    # Those replace the fit, which could only ever say "a size at which
+    # these words fill this box".
+    from_geometry = False
+    measured = _measured_type(pages, measure_width, aspect)
+    if measured is not None:
+        geometry_size, geometry_pitch = measured
+        body_size = _clamp(geometry_size, SIZE_FLOOR, SIZE_CEILING)
+        if geometry_pitch is not None:
+            pitch = _clamp(
+                geometry_pitch, LEADING_RANGE[0] * body_size, LEADING_RANGE[1] * body_size
+            )
+        from_geometry = True
+
     # The foot of the text block, and the lines a full page carries, from
     # the fullest pages: where their lowest body block ends when their
     # first block sits at the book's body top, as layout_page will place it.
@@ -871,7 +926,41 @@ def derive_metrics(
         from_boxes=True,
         pitch=round(pitch, 2),
         lines_per_page=lines_per_page,
+        from_geometry=from_geometry,
     )
+
+
+def _measured_type(
+    pages: Sequence[BookPageEntry], measure_width: float, aspect: float
+) -> tuple[float, float | None] | None:
+    """The body size and baseline pitch the measured lines show, in points.
+
+    Each page is scaled by its own body width, as the boxes are, so pages
+    photographed from different distances agree. None when fewer than
+    ``MIN_GEOMETRY_LINES`` lines were measured in the whole book.
+    """
+    x_heights: list[float] = []
+    pitches: list[float] = []
+    for entry in pages:
+        paragraphs = _body_paragraphs(entry)
+        if not paragraphs:
+            continue
+        scale = measure_width / max(max(item.box[2] for item in paragraphs), 1e-6)
+        vscale = scale * aspect
+        for item in entry.items:
+            boxes = item.line_boxes or []
+            if not boxes:
+                continue
+            x_heights.extend(float(box.x_height) * vscale for box in boxes)
+            for before, after in zip(boxes, boxes[1:]):
+                step = (float(after.baseline) - float(before.baseline)) * vscale
+                if step > 0:
+                    pitches.append(step)
+    if len(x_heights) < MIN_GEOMETRY_LINES:
+        return None
+    size = _median(x_heights) / X_HEIGHT_EM
+    pitch = _median(pitches) if pitches else None
+    return size, pitch
 
 
 @dataclass(frozen=True)
@@ -1113,6 +1202,91 @@ def _printed_lines(item: PageItem, vscale: float, leading: float) -> int:
     return max(1, by_height, item.text.count("\n") + 1)
 
 
+def _line_runs(line: str, emphasis: Sequence) -> list[TextRun]:
+    """The runs of one printed line, from the block's emphasis spans.
+
+    A span names a fragment of the whole block; a fragment that wraps —
+    "Des Bordes v. Des Bordes" broken after "v." — is on no single line.
+    So a span that is not found whole in the line is tried as the longest
+    run of its words that ends the line, then the longest that opens it,
+    which is how a wrapped italic lands on both of its lines.
+    """
+    found: list = []
+    for span in emphasis:
+        fragment = " ".join(str(getattr(span, "text", "")).split())
+        if not fragment:
+            continue
+        # Where the fragment may have been broken by a wrap: at a space, or
+        # just after a hyphen inside a word ("Bentsi-" | "Enchill").
+        breaks = sorted(
+            {index for index, char in enumerate(fragment) if char == " "}
+            | {index + 1 for index, char in enumerate(fragment) if char in "-‐" and 0 < index < len(fragment) - 1},
+            reverse=True,
+        )
+        candidates: list[tuple[str, str]] = [(fragment, "whole")]
+        for index in breaks:
+            candidates.append((fragment[:index].strip(), "end"))
+            candidates.append((fragment[index:].strip(), "start"))
+        for candidate, where in candidates:
+            if not candidate:
+                continue
+            pattern = r"\s+".join(re.escape(word) for word in candidate.split())
+            match = re.search(pattern, line)
+            if match is None:
+                continue
+            if where == "end" and line[match.end():].strip():
+                continue
+            if where == "start" and line[: match.start()].strip():
+                continue
+            found.append(span.model_copy(update={"text": match.group()}))
+            break
+    # Spans are matched in order of position so emphasised_runs walks them.
+    found.sort(key=lambda span: line.find(span.text))
+    return emphasised_runs(line, found)
+
+
+def _printed_block(
+    item: PageItem,
+    *,
+    scale: float,
+    vscale: float,
+    page_left_units: float,
+    first_top_units: float,
+    top0: float,
+) -> tuple[list[PlacedLine], float, float, float, float] | None:
+    """The block's printed lines placed, with the block's x, width, top and
+    height in points; None when the item cannot be set line for line."""
+    if not item.line_for_line:
+        return None
+    boxes = item.line_boxes or []
+    texts = item.lines or []
+    lefts = [float(box.x) for box in boxes]
+    rights = [float(box.x) + float(box.width) for box in boxes]
+    block_left = min(lefts)
+    block_right = max(rights)
+    widest = max(float(box.width) for box in boxes)
+    x_block = _clamp((block_left - page_left_units) * scale, 0.0, 0.6 * PAGE_WIDTH)
+    top = top0 + (float(boxes[0].y) - first_top_units) * vscale
+    bottom = top0 + (
+        max(float(box.y) + float(box.height) for box in boxes) - first_top_units
+    ) * vscale
+    lines: list[PlacedLine] = []
+    for index, (text, box) in enumerate(zip(texts, boxes)):
+        last = index == len(boxes) - 1
+        full = float(box.width) >= FULL_LINE_SHARE * widest and not last
+        lines.append(
+            PlacedLine(
+                runs=_line_runs(text, item.emphasis),
+                x=round((float(box.x) - block_left) * scale, 2),
+                baseline=round((float(box.baseline) - float(boxes[0].y)) * vscale, 2),
+                width=round(float(box.width) * scale, 2),
+                justify=full,
+            )
+        )
+    width = (block_right - block_left) * scale
+    return lines, x_block, width, top, max(bottom - top, 1.0)
+
+
 def _default_gap(previous: PlacedBlock | None, kind: str, item: PageItem, leading: float) -> float:
     """Space before a block that has no box to place it by."""
     if previous is None:
@@ -1269,7 +1443,29 @@ def _layout_pass(
                 item.text, size, width, measure, bold=bold, italic=italic, first_indent=first_indent
             )
         height = lines * leading
-        if item.box is not None and first_top_units is not None:
+        printed: list[PlacedLine] | None = None
+        placed = (
+            _printed_block(
+                item,
+                scale=scale,
+                vscale=vscale,
+                page_left_units=page_left_units,
+                first_top_units=first_top_units,
+                top0=top0,
+            )
+            if index is None and kind != KIND_HEADING and first_top_units is not None
+            else None
+        )
+        if placed is not None:
+            # The photograph says where every line of this block sits, so
+            # the block is set line for line: its lines at their baselines,
+            # at the book's size, each spread or condensed to its own
+            # measured width. Nothing is wrapped and nothing is counted.
+            printed, x, width, top, height = placed
+            lines = len(printed)
+            x, width, top, height = round(x, 2), round(width, 2), top, round(height, 2)
+            first_indent = 0.0
+        elif item.box is not None and first_top_units is not None:
             top = top0 + (item.box[1] - first_top_units) * vscale
         else:
             top = cursor + _default_gap(previous, kind, item, leading)
@@ -1294,6 +1490,7 @@ def _layout_pass(
             italic=italic,
             lines=lines,
             index=index,
+            printed=printed,
         )
         layout.blocks.append(block)
         cursor = block.bottom
@@ -1358,6 +1555,11 @@ def _layout_pass(
         cursor = top
 
     layout.fits = cursor <= metrics.page_height - metrics.bottom + 0.5 * metrics.leading
+    if not layout.fits and layout.blocks and all(block.printed for block in layout.blocks):
+        # A page set line for line sits where its photograph sits; it fits
+        # whenever its last line is on the page, whatever the book's
+        # derived foot says, because the photograph is the authority.
+        layout.fits = cursor <= metrics.page_height - 0.25 * INCH
     return layout
 
 
@@ -1433,6 +1635,7 @@ __all__ = [
     "Measurer",
     "PageLayout",
     "PlacedBlock",
+    "PlacedLine",
     "count_lines",
     "derive_metrics",
     "fit_size",

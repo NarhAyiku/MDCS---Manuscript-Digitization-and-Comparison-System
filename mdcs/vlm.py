@@ -51,7 +51,7 @@ GEMINI_MAX_LONG_EDGE = 3072
 VLMProvider = Literal["openai", "claude", "gemini"]
 #: Every supported service, in the order a page is retried across them.
 VLM_PROVIDERS: tuple[VLMProvider, ...] = ("openai", "claude", "gemini")
-VLM_PROMPT_VERSION = "mdcs-layout-v7-emphasis-alignment"
+VLM_PROMPT_VERSION = "mdcs-layout-v8-printed-lines"
 VERIFICATION_PROMPT_VERSION = "mdcs-crop-verification-v5-book-pages-hyphens"
 DEFAULT_MAX_OUTPUT_TOKENS = 16_000
 DEFAULT_VERIFICATION_OUTPUT_TOKENS = 8_000
@@ -157,6 +157,15 @@ also hyphenated mid-line. Preserve real paragraph breaks, mid-line printed
 hyphens, list and verse line breaks, labels such as (i), (a), and (b), and
 superscript footnote markers. Put a printed label in the matching label or
 marker field where the schema provides one; do not duplicate it in the text.
+
+Beside that joined text, give every body paragraph and footnote its lines
+as printed: one string per printed line, in order, each copied exactly as
+the line is set, including a hyphen at the line's end where a word is
+broken across the wrap and the line's own capitalisation and punctuation.
+The lines, read together, must contain exactly the words of the block's
+text — no line left out, none repeated, nothing added — because the
+finished page is set line for line from them. A block printed on one line
+has one entry.
 """
 
 EXTRACTION_TASK = (
@@ -1828,6 +1837,25 @@ def verify_document_crops_vlm(
 _SCHEMA_PROMPT_ATTEMPTS = 3
 
 
+def _with_line_geometry(
+    document: "LayoutDocument", prepared: PreparedImage
+) -> "LayoutDocument":
+    """The document with its printed lines measured on the image the reader saw.
+
+    Measured here, on the prepared PNG, because that is the frame the
+    reader's boxes refer to. A failure to measure never fails the reading:
+    the page then carries no geometry and is set by the book's measurements.
+    """
+    try:
+        from mdcs.line_geometry import measure_document_bytes
+
+        return measure_document_bytes(
+            base64.b64decode(prepared.base64_data), document
+        )
+    except Exception:  # noqa: BLE001 - measurement is an extra, never a gate
+        return document
+
+
 def _schema_prompt_task(
     schema: Mapping[str, Any], language_hint: str | None = None
 ) -> str:
@@ -2011,6 +2039,7 @@ def _process_manuscript_claude(
         raise VLMParseError(
             "The structured manuscript layout could not be reconstructed."
         ) from exc
+    document = _with_line_geometry(document, prepared)
 
     return VLMProcessingResult(
         extraction=parsed,
@@ -2228,6 +2257,7 @@ def _process_manuscript_gemini(
         raise VLMParseError(
             "The structured manuscript layout could not be reconstructed."
         ) from exc
+    document = _with_line_geometry(document, prepared)
 
     return VLMProcessingResult(
         extraction=parsed,
@@ -2396,6 +2426,7 @@ def _process_manuscript_openai(
         raise VLMParseError(
             "The structured manuscript layout could not be reconstructed."
         ) from exc
+    document = _with_line_geometry(document, prepared)
 
     verification: VLMVerificationResult | None = None
     verification_error: str | None = None

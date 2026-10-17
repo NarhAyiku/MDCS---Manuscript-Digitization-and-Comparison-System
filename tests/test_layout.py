@@ -592,3 +592,71 @@ class LayoutPersistenceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PrintedLinesTests(unittest.TestCase):
+    """The reader's printed lines travel with the block only when, joined,
+    they are the block's text; otherwise the text alone is kept."""
+
+    def test_lines_that_join_to_the_text_are_kept(self) -> None:
+        from mdcs.layout import printed_lines, printed_lines_agree
+
+        self.assertTrue(printed_lines_agree(["Further-", "more the law"], "Furthermore the law"))
+        self.assertTrue(printed_lines_agree(["a well-", "known case"], "a well-known case"))
+        self.assertFalse(printed_lines_agree(["Further-", "more the"], "Furthermore the law"))
+        self.assertFalse(printed_lines_agree([], "anything"))
+        self.assertEqual(printed_lines(["one", "  ", "two"], "one two"), ["one", "two"])
+        self.assertIsNone(printed_lines(["one", "three"], "one two"))
+
+    def test_the_conversion_carries_agreeing_lines_and_drops_the_rest(self) -> None:
+        from mdcs.layout import (
+            BlockReference,
+            FootnoteBlock,
+            ManuscriptPageExtraction,
+            ParagraphBlock,
+            extraction_to_document,
+        )
+
+        extraction = ManuscriptPageExtraction(
+            schema_version="1",
+            page_number=None,
+            page_number_position="unknown",
+            detected_languages=["en"],
+            page_header=[],
+            body_paragraphs=[
+                ParagraphBlock(
+                    text="Furthermore the law of Ghana", first_line_indent="no",
+                    alignment="justify", bounding_box=None, uncertainties=[], emphasis=[],
+                    lines=["Further-", "more the law of Ghana"],
+                ),
+                ParagraphBlock(
+                    text="Other concerns of the Courts", first_line_indent="no",
+                    alignment="justify", bounding_box=None, uncertainties=[], emphasis=[],
+                    lines=["Other concerns", "of the Court"],
+                ),
+            ],
+            special_passages=[],
+            footnotes=[
+                FootnoteBlock(
+                    marker="1", text="See the Courts Act.", bounding_box=None,
+                    uncertainties=[], emphasis=[], lines=["See the Courts Act."],
+                )
+            ],
+            reconstructed_overlay_fragments=[],
+            reading_order=[
+                BlockReference(section="body_paragraphs", index=0),
+                BlockReference(section="body_paragraphs", index=1),
+                BlockReference(section="footnotes", index=0),
+            ],
+            warnings=[],
+        )
+        document = extraction_to_document(extraction, page_id="p", source_sha256="0" * 64)
+        by_id = {block.id: block for block in document.blocks}
+        self.assertEqual(by_id["body-paragraph-0001"].lines, ["Further-", "more the law of Ghana"])
+        self.assertIsNone(by_id["body-paragraph-0002"].lines, "a line that lost a word is not kept")
+        self.assertEqual(by_id["footnote-0001"].lines, ["See the Courts Act."])
+        # A reading made before the field existed still validates, and so
+        # does one stored with the field.
+        again = LayoutDocument.model_validate(document.model_dump())
+        self.assertEqual(again.blocks[0].lines, document.blocks[0].lines)
+        self.assertIsNone(again.geometry)

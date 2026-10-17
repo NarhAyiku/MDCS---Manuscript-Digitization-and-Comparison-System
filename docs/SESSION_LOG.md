@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-104 — 2026-10-17 04:38 GMT — Claude — checkpoint
+
+- **Repository:** `feature/line-for-line` at `294bade` ("Merge pull request #54 from NarhAyiku/docs/log-2026-10-17-merges"), working tree 12 modified, 2 untracked
+- **Done:** Owner: 'go, continue building.' Built the line-for-line page on feature/line-for-line: (1) prompt v8 and schema — ParagraphBlock/FootnoteBlock.lines (the block as printed, one string per line), LayoutBlock.lines kept only when printed_lines_agree (spaces and hyphens ignored, letters exact), LineBox/PageGeometry and LayoutDocument.geometry; (2) mdcs/line_geometry.py — the printed lines measured on the prepared photograph in ~150 px strips with merged runs set aside, chains joined across strips, slivers dropped, medians for baseline and x-height; attached to every reading in vlm.py after extraction_to_document, never a gate; (3) PageItem.lines/line_boxes from the document's geometry; (4) the planner sizes the book from the x-height (Liberation Serif 0.459 em) and the baseline pitch when ≥8 lines are measured, and sets a block line for line (PlacedLine at its baseline, full lines justified to their measured width, wrapped italics split across lines) when the reader's lines and the measured lines agree in count; (5) PDF draws each line at its baseline (word spacing / horizontal scale), Word keeps the line endings; (6) fidelity counts lines per third and names a band that differs. EL-164, BUILD_STATUS step 41, README.
+- **Verified:** .venv/bin/python -m pytest tests -q: 1612 passed, 229 subtests, 0 failed (1594 before; 18 new in test_line_geometry, test_layout, test_page_facsimile, test_fidelity). Real page xi (b0010-0010) end to end with the probe's lines and geometry measured on the prepared photo: 9/21/8 lines found and set as printed, body 10.49 pt from the x-height, fits; side-by-side and overlay in manuscript_project/evaluation/reader_probe/line_for_line/*.v8.*. Paste-up page b0007 still under-counts (its blocks fall back to flowing).
+- **Open / next:** Merge and deploy: Render takes the web on merge; the workers read with prompt v8 only after the owner's modal deploy. Then re-read a few pages and check the live finished page. Not built yet: dewarping (top of a curved page drifts), typeface choice, the paste-up page's skewed strips, the acceptance gate and second reader.
+- **Records updated:** docs/ERROR_LEARNING.md EL-164; docs/BUILD_STATUS.md step 41; README.
+
 ## S-103 — 2026-10-17 04:13 GMT — Claude — session-end
 
 - **Repository:** `docs/log-2026-10-17-merges` at `0f226c8` ("Merge pull request #53 from NarhAyiku/docs/page-reading-research"), working tree clean

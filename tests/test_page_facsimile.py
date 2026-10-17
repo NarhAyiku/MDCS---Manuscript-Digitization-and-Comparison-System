@@ -736,3 +736,161 @@ class PlannedIndexTests(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+# --------------------------------------------------------------------------
+# Line for line: a page whose printed lines were measured on its photograph
+
+
+def _line_box(index: int, *, left: float, width: float, top: float = 0.20, pitch: float = 0.0225):
+    """One measured line, ``index`` lines down a block, as LineBox."""
+    from mdcs.layout import LineBox
+
+    y = top + index * pitch
+    return LineBox(
+        x=left, y=y, width=width, height=0.016, baseline=y + 0.012, x_height=0.0075
+    )
+
+
+LINE_TEXTS = [
+    "Furthermore, the basic question of the law of Ghana is of course a",
+    "constitutional one, and it is a question which neither courts nor",
+    "constitution-makers have found at all easy of resolution. The",
+    "problems unleashed by the long process of efforts at fusion of law",
+    "have been ably described and analysed by Professor Bentsi-",
+    "Enchill in his article, and the latest statutory provisions with",
+    "respect to the Rules are to be found in the Courts Act, 1971.",
+    "The latest statutory provisions with respect to the Rules are",
+    "to effect a choice of law in the Courts Act.",
+]
+
+
+def measured_page(*, with_geometry: bool = True, lines: int = len(LINE_TEXTS)) -> BookDraft:
+    """A page whose one paragraph carries its printed lines and, when asked,
+    the boxes those lines were measured in: full lines but the last, and
+    the second line a little short, as set type is."""
+    from mdcs.layout import EmphasisSpan
+
+    texts = LINE_TEXTS[:lines]
+    boxes = [
+        _line_box(
+            index,
+            left=BLOCK_LEFT,
+            width=BLOCK_WIDTH * (0.55 if index == len(texts) - 1 else 0.98 if index == 1 else 1.0),
+        )
+        for index in range(len(texts))
+    ]
+    paragraph = PageItem(
+        PARAGRAPH,
+        " ".join(texts).replace("Bentsi- Enchill", "Bentsi-Enchill"),
+        style="first-line-indent:no",
+        alignment="justify",
+        box=(BLOCK_LEFT, 0.20, BLOCK_WIDTH, len(texts) * 0.0225),
+        emphasis=[EmphasisSpan(text="Professor Bentsi-Enchill", style="italic")],
+        lines=texts,
+        line_boxes=boxes if with_geometry else None,
+    )
+    entry = BookPageEntry(
+        page_id="p1",
+        name="sheet-1.jpg",
+        position=1,
+        printed_number=11,
+        display_number="11",
+        number_source=NUMBER_PRINTED,
+        section=BODY,
+        items=[paragraph],
+        has_reading=True,
+    )
+    return BookDraft(title="Measured", author="", entries=[entry])
+
+
+class LineForLineTests(unittest.TestCase):
+    """When the reader gave a block's printed lines and the photograph gave
+    each line's place, the block is set line for line: each line at its
+    baseline, at the size the x-height shows, spread to its own width."""
+
+    def test_each_printed_line_is_placed_at_its_baseline(self) -> None:
+        metrics, layouts = page_facsimile.plan_book(measured_page(), half_em)
+        (layout,) = layouts.values()
+        (block,) = layout.blocks
+        self.assertIsNotNone(block.printed)
+        self.assertEqual(len(block.printed), len(LINE_TEXTS))
+        self.assertEqual([line.text for line in block.printed], LINE_TEXTS)
+        baselines = [line.baseline for line in block.printed]
+        self.assertEqual(baselines, sorted(baselines))
+        # The pitch drawn (0.0225 of the page) in points, line after line.
+        vscale = page_facsimile.PAGE_WIDTH * page_facsimile.DEFAULT_ASPECT
+        self.assertAlmostEqual(baselines[1] - baselines[0], 0.0225 * vscale, places=1)
+        self.assertEqual(block.lines, len(LINE_TEXTS))
+        self.assertTrue(layout.fits)
+
+    def test_the_type_is_sized_by_the_x_height_and_the_pitch(self) -> None:
+        metrics, _ = page_facsimile.plan_book(measured_page(), half_em)
+        self.assertTrue(metrics.from_geometry)
+        scale = page_facsimile.PAGE_WIDTH
+        vscale = scale * page_facsimile.DEFAULT_ASPECT
+        expected = 0.0075 * vscale / page_facsimile.X_HEIGHT_EM
+        self.assertAlmostEqual(metrics.body_size, round(expected, 2), delta=0.05)
+        self.assertAlmostEqual(metrics.pitch, round(0.0225 * vscale, 2), delta=0.05)
+
+    def test_full_lines_are_justified_and_the_last_is_not(self) -> None:
+        _, layouts = page_facsimile.plan_book(measured_page(), half_em)
+        (block,) = next(iter(layouts.values())).blocks
+        flags = [line.justify for line in block.printed]
+        self.assertTrue(all(flags[:-1]), "every full line is spread to its width")
+        self.assertFalse(flags[-1], "the paragraph's last line is set ragged")
+
+    def test_a_wrapped_italic_lands_on_both_of_its_lines(self) -> None:
+        _, layouts = page_facsimile.plan_book(measured_page(), half_em)
+        (block,) = next(iter(layouts.values())).blocks
+        fourth, fifth = block.printed[4], block.printed[5]
+        self.assertEqual(
+            [run.text for run in fourth.runs if run.italic], ["Professor Bentsi-"]
+        )
+        self.assertEqual([run.text for run in fifth.runs if run.italic], ["Enchill"])
+
+    def test_without_geometry_the_block_is_flowed_as_before(self) -> None:
+        metrics, layouts = page_facsimile.plan_book(measured_page(with_geometry=False), half_em)
+        (block,) = next(iter(layouts.values())).blocks
+        self.assertIsNone(block.printed)
+        self.assertFalse(metrics.from_geometry)
+
+    def test_too_few_measured_lines_do_not_size_the_book(self) -> None:
+        metrics, layouts = page_facsimile.plan_book(measured_page(lines=3), half_em)
+        self.assertFalse(metrics.from_geometry, "three lines cannot fix a size")
+        (block,) = next(iter(layouts.values())).blocks
+        self.assertIsNotNone(block.printed, "but the lines are still placed")
+
+    def test_the_pdf_sets_the_lines_where_the_plan_put_them(self) -> None:
+        from mdcs import fidelity
+
+        draft = measured_page()
+        page_map: dict[str, int] = {}
+        pdf = complete_book_export.complete_book_pdf_bytes(draft, page_map=page_map)
+        self.assertIn("p1", page_map)
+        rendered = fidelity.render_pdf_page(pdf, page_map["p1"], scale=2.0)
+        measures = fidelity.measure_image(rendered)
+        self.assertEqual(measures.line_count, len(LINE_TEXTS))
+        # The first line's capitals start a cap-height above the baseline
+        # the plan put it on, which is where the photograph's baseline is.
+        metrics, layouts = page_facsimile.plan_book(
+            draft, complete_book_export._reportlab_measurer(set())[0]
+        )
+        (block,) = next(iter(layouts.values())).blocks
+        first_baseline = block.top + block.printed[0].baseline
+        expected_top = (first_baseline - 0.66 * block.size) / metrics.page_height
+        self.assertAlmostEqual(measures.text_top, expected_top, delta=0.006)
+        self.assertAlmostEqual(first_baseline / metrics.page_height, 0.212, delta=0.002)
+
+    def test_word_keeps_the_printed_line_endings(self) -> None:
+        import io
+
+        from docx import Document
+
+        data = complete_book_export.complete_book_docx_bytes(measured_page())
+        document = Document(io.BytesIO(data))
+        joined = "\n".join(p.text for p in document.paragraphs)
+        self.assertIn(LINE_TEXTS[0], joined)
+        # python-docx reads a line break as a newline inside the paragraph.
+        target = next(p for p in document.paragraphs if LINE_TEXTS[0] in p.text)
+        self.assertEqual(target.text.count("\n"), len(LINE_TEXTS) - 1)

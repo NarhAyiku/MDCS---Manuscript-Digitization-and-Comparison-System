@@ -45,6 +45,14 @@ cropped, or displaced text outside the final text until a reviewer accepts
 them. A reading that fails leaves the page unread rather than writing a guess
 over it.
 
+The reader also returns every paragraph's lines as printed, and the
+photograph is measured for where each of those lines sits — its baseline,
+its x-height, its width — so the finished page is set line for line: the
+book's type size comes from the photographed x-height, its leading from
+the baseline pitch, and each printed line ends where the original's does.
+A page read before this existed, or whose lines cannot be measured, is set
+by the book's measurements as before.
+
 **The E-Book Studio** is the simpler side: photograph a hard-copy book, read
 the pages with the same AI vision reader, and download a formatted Word or
 PDF e-book.

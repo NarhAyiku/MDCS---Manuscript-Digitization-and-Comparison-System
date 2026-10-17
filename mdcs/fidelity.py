@@ -59,12 +59,20 @@ class PageMeasures:
     #: The typical distance from one line to the next, as a fraction of
     #: the page's height; the leading, seen from the outside.
     line_pitch: float
+    #: How many lines sit in the top, middle and bottom third of the page.
+    #: A page with the right number of lines in the wrong places — the
+    #: photograph's text set higher, or a curved page's lines drifting —
+    #: shows here when the total hides it.
+    band_lines: tuple[int, int, int] = (0, 0, 0)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        data["band_lines"] = list(self.band_lines)
+        return data
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "PageMeasures":
+        bands = data.get("band_lines") or (0, 0, 0)
         return cls(
             line_count=int(data.get("line_count", 0)),
             text_top=float(data.get("text_top", 0.0)),
@@ -73,6 +81,7 @@ class PageMeasures:
             text_right=float(data.get("text_right", 0.0)),
             ink_density=float(data.get("ink_density", 0.0)),
             line_pitch=float(data.get("line_pitch", 0.0)),
+            band_lines=tuple(int(value) for value in list(bands)[:3]) + (0,) * (3 - len(list(bands)[:3])),
         )
 
     @property
@@ -242,11 +251,17 @@ def measure_image(image: Image.Image) -> PageMeasures:
     ink_in_block = mask[top_row:bottom_row, int(text_left * width) : int(text_left * width) + area_cols]
     ink_density = float(ink_in_block.mean()) if ink_in_block.size else 0.0
 
+    centres = np.array([(s + e) / 2.0 for s, e in lines])
     if len(lines) >= 2:
-        centres = np.array([(s + e) / 2.0 for s, e in lines])
         line_pitch = float(np.median(np.diff(centres))) / height
     else:
         line_pitch = 0.0
+    thirds = centres / height
+    band_lines = (
+        int((thirds < 1 / 3).sum()),
+        int(((thirds >= 1 / 3) & (thirds < 2 / 3)).sum()),
+        int((thirds >= 2 / 3).sum()),
+    )
 
     return PageMeasures(
         line_count=len(lines),
@@ -256,6 +271,7 @@ def measure_image(image: Image.Image) -> PageMeasures:
         text_right=round(text_right, 4),
         ink_density=round(ink_density, 4),
         line_pitch=round(line_pitch, 4),
+        band_lines=band_lines,
     )
 
 
@@ -342,6 +358,24 @@ def compare(
             "One side carries no measurable text: the photograph "
             f"{photo.line_count} line(s), the finished page {finished.line_count}."
         )
+
+    # The same number of lines in different places: the finished page's
+    # text set higher or lower than the photograph's, or a curved
+    # photograph's lines drifting out of their thirds. Each band is
+    # judged on its own so the total cannot hide it.
+    band_drift = 0
+    for name, before, after in zip(
+        ("top", "middle", "bottom"), photo.band_lines, finished.band_lines
+    ):
+        if abs(after - before) >= 2 and (before or after):
+            band_drift += abs(after - before)
+            notes.append(
+                f"The {name} third of the finished page carries {after} "
+                f"line{'s' if after != 1 else ''} where the photograph's "
+                f"carries {before}."
+            )
+    if band_drift:
+        penalty += min(12.0, band_drift * 2.0)
 
     for name, before, after, cap in (
         ("starts", photo.text_top, finished.text_top, 20.0),
