@@ -220,3 +220,24 @@ class PageMapTests(unittest.TestCase):
         # not in the map at all.
         image = fidelity.render_pdf_page(pdf, page_map["book-p00002"])
         self.assertGreaterEqual(fidelity.measure_image(image).line_count, 1)
+
+
+class BandTests(unittest.TestCase):
+    """The same number of lines in different thirds of the page is a
+    difference the total hides; each third is judged on its own."""
+
+    def test_lines_are_counted_by_third(self) -> None:
+        measures = fidelity.measure_image(_page(lines=30, top=0.11, pitch=0.025))
+        self.assertEqual(sum(measures.band_lines), measures.line_count)
+        self.assertEqual(measures.band_lines[0], 9, "0.11 to 0.33 holds nine lines")
+        again = fidelity.PageMeasures.from_dict(measures.to_dict())
+        self.assertEqual(again.band_lines, measures.band_lines)
+        self.assertEqual(fidelity.PageMeasures.from_dict({}).band_lines, (0, 0, 0))
+
+    def test_the_same_lines_set_lower_are_named_by_their_third(self) -> None:
+        photo = fidelity.measure_image(_page(lines=30, top=0.10, pitch=0.025))
+        finished = fidelity.measure_image(_page(lines=30, top=0.20, pitch=0.025))
+        result = fidelity.compare(photo, finished)
+        self.assertTrue(any("third of the finished page" in note for note in result.notes))
+        same = fidelity.compare(photo, photo)
+        self.assertFalse(any("third" in note for note in same.notes))

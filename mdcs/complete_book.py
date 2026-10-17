@@ -280,10 +280,27 @@ class PageItem:
     #: Fragments of ``text`` printed in italic or bold (EmphasisSpan).
     emphasis: list = field(default_factory=list)
     label: str | None = None
+    #: The block as printed, one string per printed line, when the reader
+    #: reported them (LayoutBlock.lines); None otherwise.
+    lines: list[str] | None = None
+    #: Where each printed line sits on the photograph (LineBox), measured
+    #: by ``mdcs.line_geometry``; None when the page carries no geometry.
+    #: Only when this and ``lines`` agree in count can the finished page
+    #: set the block line for line.
+    line_boxes: list | None = None
 
     @property
     def first_line_indent(self) -> bool:
         return (self.style or "") == "first-line-indent:yes"
+
+    @property
+    def line_for_line(self) -> bool:
+        """True when every printed line has its text and its place."""
+        return bool(
+            self.lines
+            and self.line_boxes
+            and len(self.lines) == len(self.line_boxes)
+        )
 
 
 @dataclass
@@ -739,7 +756,11 @@ def _items_from_document(document: LayoutDocument) -> tuple[
             kind = SPECIAL
         else:
             kind = PARAGRAPH
-        items.append(_item_from_block(kind, part.text, part.block))
+        items.append(
+            _item_from_block(
+                kind, part.text, part.block, getattr(document, "geometry", None)
+            )
+        )
     footnote_emphasis = [
         list(block.emphasis) for block in page_footnote_blocks(document)
     ]
@@ -771,11 +792,24 @@ def _mark_unreadable_spans(spans: Sequence[Any]) -> list:
     return marked
 
 
-def _item_from_block(kind: str, text: str, block: Any | None) -> PageItem:
-    """A page item that remembers how the reader saw the block set."""
+def _item_from_block(
+    kind: str, text: str, block: Any | None, geometry: Any | None = None
+) -> PageItem:
+    """A page item that remembers how the reader saw the block set.
+
+    ``geometry`` is the page's measured line geometry (PageGeometry); the
+    block's own line boxes are looked up by its id, so an item knows where
+    each of its printed lines sits when the photograph was measured.
+    """
     if block is None:
         return PageItem(kind, text)
     box = block.bounding_box
+    printed = getattr(block, "lines", None)
+    line_boxes = None
+    if geometry is not None:
+        found = getattr(geometry, "lines", {}).get(block.id)
+        if found:
+            line_boxes = list(found)
     return PageItem(
         kind,
         text,
@@ -790,6 +824,8 @@ def _item_from_block(kind: str, text: str, block: Any | None) -> PageItem:
         ),
         emphasis=list(block.emphasis),
         label=block.label,
+        lines=list(printed) if printed else None,
+        line_boxes=line_boxes,
     )
 
 

@@ -4938,3 +4938,51 @@ close-up-check failure.
   the acceptance gate and second-reader signal in
   `docs/PAGE_READING_RESEARCH.md` §7. Until an in-house provider exists
   (§7 item 12), the sentence is not repeated to the library.
+
+## EL-164 — The finished page re-wrapped every line, and a whole-block projection could not see the lines of a curved page (2026-10-17)
+
+- **Date:** 2026-10-17
+- **Status:** Resolved in code (branch `feature/line-for-line`)
+- **Area:** Reading schema (`mdcs/layout.py`, `mdcs/vlm.py`), the new
+  `mdcs/line_geometry.py`, the planner (`mdcs/page_facsimile.py`), both
+  exports, `mdcs/fidelity.py`
+- **Observation:** The owner's standard is a page that sits beside the
+  original with no difference. Rendering today's facsimile beside its
+  photograph (PAGE_READING_RESEARCH §2b) showed the words right and the
+  page wrong: every line re-wrapped at the planner's own measure, block
+  paragraphs set with indents, the paste-up strips' positions lost. The
+  reader was never asked for the printed lines, and nothing measured
+  where they sit. The first line detector written for this — one ink
+  projection across the whole block — found one line where a paragraph
+  had nine, because a photographed page is never flat: the lines slope
+  a few pixels across the block and merge in the projection. Chaining
+  strips naively then chained every line into one through the strip
+  where they had merged.
+- **Learning:** Two things the reading must now carry, neither of which
+  the reader can be trusted for alone. The *words of each printed line*
+  come from the reader (prompt v8: `lines` beside `text`, kept only when
+  the lines, with spaces and hyphens ignored, are the text letter for
+  letter — `printed_lines_agree`). The *place of each line* comes from
+  the photograph, measured in narrow strips: runs of inked rows per
+  strip, a run that overlaps two runs of its neighbour set aside as a
+  merge, chains of overlapping runs through neighbouring strips joined
+  into lines, chains seen in one strip alone dropped, chains that overlap
+  joined back, the baseline and x-height taken as medians along the
+  chain so a sloping line keeps a middle baseline. On the owner's clean
+  page this finds exactly the printed counts (9, 21, 8) with an 18 px
+  x-height and a 43 px pitch; on the paste-up page it still under-counts,
+  and those blocks fall back to flowing, which is the right failure. The
+  book's size then comes from the x-height (Liberation Serif's is 0.459
+  em) and its leading from the baseline pitch, not from fitting words
+  into boxes; each printed line is set at its photographed baseline,
+  spread to its measured width by word spacing, condensed when the face
+  runs wider. Word keeps the line endings as line breaks. The fidelity
+  score now counts lines per third of the page, so the same number of
+  lines in the wrong places is named.
+- **Prevention / next check:** `tests/test_line_geometry.py` (real type
+  drawn with the vendored face), `PrintedLinesTests`, `LineForLineTests`,
+  `BandTests`. The live workers read with the new prompt only after
+  `modal deploy`; pages read before it carry no lines or geometry and are
+  set as before. Not yet done: dewarping (the top of a curved page still
+  drifts), the typeface itself (Liberation Serif's glyphs are not the
+  book's), and the paste-up page's skewed strips.

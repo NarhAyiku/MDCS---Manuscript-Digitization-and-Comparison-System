@@ -6,7 +6,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Annotated, Any, Iterable, Literal, Mapping
+from typing import Annotated, Any, Iterable, Literal, Mapping, Sequence
 
 from pydantic import (
     BaseModel,
@@ -199,6 +199,12 @@ class ParagraphBlock(StrictModel):
     bounding_box: BoundingBox | None
     uncertainties: list[UncertainSpan]
     emphasis: list[EmphasisSpan]
+    #: The paragraph as printed, one string per printed line, in order,
+    #: each copied as set — a word split by a hyphen at the line's end
+    #: keeps its hyphen here, though ``text`` joins it. Empty on a reading
+    #: made before the field existed; the finished page is then set from
+    #: ``text`` alone, by the book's measurements.
+    lines: list[str] = Field(default_factory=list)
 
 
 class SpecialPassageBlock(StrictModel):
@@ -223,6 +229,8 @@ class FootnoteBlock(StrictModel):
     bounding_box: BoundingBox | None
     uncertainties: list[UncertainSpan]
     emphasis: list[EmphasisSpan]
+    #: The note as printed, one string per printed line (see ParagraphBlock).
+    lines: list[str] = Field(default_factory=list)
 
 
 class BlockReference(StrictModel):
@@ -383,6 +391,11 @@ class LayoutBlock(StrictModel):
     #: Fragments of ``text`` printed in italic or bold. Empty on readings
     #: made before the field existed, which render as plain text.
     emphasis: list[EmphasisSpan] = Field(default_factory=list)
+    #: The block as printed, one string per printed line, when the reader
+    #: reported them and they agree with ``text`` (``printed_lines_agree``).
+    #: None on readings made before the field existed, and on a block
+    #: whose reported lines did not add up to its text.
+    lines: list[str] | None = None
     needs_review: bool = False
     reconstructed: bool = False
     accepted: bool = True
@@ -411,6 +424,44 @@ class ReadableSuggestion(StrictModel):
         return self
 
 
+class LineBox(StrictModel):
+    """Where one printed line sits on the photograph, in fractions of it.
+
+    ``x``, ``y``, ``width`` and ``height`` bound the line's ink; ``baseline``
+    is the row the letters stand on and ``x_height`` the height of their
+    small letters, both as fractions of the page's height. These are
+    measured from the photograph itself (``mdcs.line_geometry``), not
+    asked of the reader, because the reader's boxes are placement hints and
+    a line's baseline and x-height are what set its type.
+    """
+
+    x: Unit
+    y: Unit
+    width: Unit
+    height: Unit
+    baseline: Unit
+    x_height: Unit
+
+
+class PageGeometry(StrictModel):
+    """The printed lines of a page, measured on the photograph it was read from.
+
+    ``lines`` maps a block's id to the line boxes found inside its bounding
+    box, top to bottom. ``x_height`` and ``pitch`` are the page's medians —
+    the small-letter height and the baseline-to-baseline distance, as
+    fractions of the page's height — from which the book's type size and
+    leading are derived. ``width`` and ``height`` are the measured image's
+    pixels, kept so a later measurement can tell whether it saw the same
+    frame.
+    """
+
+    width: Annotated[int, Field(ge=1)]
+    height: Annotated[int, Field(ge=1)]
+    lines: dict[str, list[LineBox]] = Field(default_factory=dict)
+    x_height: Unit | None = None
+    pitch: Unit | None = None
+
+
 class LayoutDocument(StrictModel):
     schema_version: Literal[1] = 1
     page_id: str
@@ -423,6 +474,11 @@ class LayoutDocument(StrictModel):
     warnings: list[str] = Field(default_factory=list)
     blocks: list[LayoutBlock] = Field(default_factory=list)
     suggestions: list[ReadableSuggestion] = Field(default_factory=list)
+    #: The printed lines measured on the photograph, when the reading was
+    #: made with the photograph in hand. None on older readings, and on a
+    #: reading whose photograph could not be measured; the finished page
+    #: is then set by the book's measurements rather than line for line.
+    geometry: PageGeometry | None = None
 
     @model_validator(mode="after")
     def validate_blocks(self) -> "LayoutDocument":
@@ -485,6 +541,36 @@ def _extraction_fingerprint(
     return hashlib.sha256(encoded).hexdigest()
 
 
+#: Hyphens a printer uses to break a word at a line's end.
+_LINE_END_HYPHENS = "-‐­"
+
+
+def _letters_only(text: str) -> str:
+    """The text with every space and hyphen removed, for comparing lines
+    with the prose they were joined into."""
+    return re.sub(r"[\s" + re.escape(_LINE_END_HYPHENS) + "]+", "", text)
+
+
+def printed_lines_agree(lines: Sequence[str], text: str) -> bool:
+    """True when the printed lines, joined, are the block's text.
+
+    Spaces and hyphens are ignored on both sides, because that is exactly
+    what joining lines changes: a wrap becomes a space, and a word broken
+    at the line's end loses its hyphen. Everything else must match letter
+    for letter, so a reader that dropped or invented a line in one of the
+    two tellings cannot pass its lines off as the text.
+    """
+    if not lines or not any(line.strip() for line in lines):
+        return False
+    return _letters_only("".join(lines)) == _letters_only(text)
+
+
+def printed_lines(lines: Sequence[str], text: str) -> list[str] | None:
+    """The reader's printed lines when they agree with its text, else None."""
+    kept = [line.rstrip() for line in lines if line.strip()]
+    return kept if printed_lines_agree(kept, text) else None
+
+
 def extraction_to_document(
     extraction: ManuscriptPageExtraction,
     *,
@@ -529,6 +615,7 @@ def extraction_to_document(
         counters[kind] += 1
         identifier = f"{kind.replace('_', '-')}-{counters[kind]:04d}"
         alignment: str | None = None
+        printed: list[str] | None = None
         if isinstance(item, HeaderBlock):
             text = item.text
             label = None
@@ -541,17 +628,20 @@ def extraction_to_document(
             role = None
             style = f"first-line-indent:{item.first_line_indent}"
             alignment = item.alignment
+            printed = printed_lines(item.lines, text)
         elif isinstance(item, SpecialPassageBlock):
             text = "\n".join(item.lines)
             label = item.label
             role = item.passage_type
             style = None
             alignment = item.alignment
+            printed = [line for line in item.lines if line.strip()] or None
         else:
             text = item.text
             label = item.marker
             role = None
             style = None
+            printed = printed_lines(item.lines, text)
         blocks.append(
             LayoutBlock(
                 id=identifier,
@@ -564,6 +654,7 @@ def extraction_to_document(
                 alignment=alignment,
                 bounding_box=item.bounding_box,
                 emphasis=list(item.emphasis),
+                lines=printed,
                 needs_review=bool(item.uncertainties),
                 reconstructed=False,
                 accepted=True,
