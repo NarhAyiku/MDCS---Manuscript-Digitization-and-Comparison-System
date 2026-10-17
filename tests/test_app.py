@@ -934,7 +934,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     tuple(document_view.options),
-                    ("Edit text", "Page preview", "Finished page"),
+                    ("Edit text", "Finished page"),
                 )
                 # The finished page: the batch set by the book's planner,
                 # shown beside the photograph with its fidelity notes.
@@ -1022,10 +1022,10 @@ class StreamlitSmokeTests(unittest.TestCase):
                 document_view = next(
                     radio for radio in app.radio if radio.label == "Document view"
                 )
-                document_view.set_value("Page preview")
+                document_view.set_value("Finished page")
                 app.run()
                 self.assertIn(
-                    "### AI Transcription Preview — Check the Source",
+                    "### Finished Page — Set Like the Photograph",
                     {item.value for item in app.markdown},
                 )
 

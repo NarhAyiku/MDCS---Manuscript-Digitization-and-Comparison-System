@@ -948,9 +948,13 @@ def _measured_type(
         scale = measure_width / max(max(item.box[2] for item in paragraphs), 1e-6)
         vscale = scale * aspect
         for item in entry.items:
-            boxes = item.line_boxes or []
-            if not boxes:
+            # Only a measurement the reader's own line count confirms bears
+            # witness: on a stained or shadowed page the ink measurement
+            # finds fewer, taller "lines" than were printed, and those
+            # would size the book by the stains.
+            if not item.line_for_line:
                 continue
+            boxes = item.line_boxes or []
             x_heights.extend(float(box.x_height) * vscale for box in boxes)
             for before, after in zip(boxes, boxes[1:]):
                 step = (float(after.baseline) - float(before.baseline)) * vscale
@@ -1245,6 +1249,61 @@ def _line_runs(line: str, emphasis: Sequence) -> list[TextRun]:
     return emphasised_runs(line, found)
 
 
+@dataclass(frozen=True)
+class _SyntheticLine:
+    """A line placed from the block's box rather than measured: the same
+    fields as LineBox, without its bounds, so a box the reader drew too
+    low can run past the frame and be brought back by the page."""
+
+    x: float
+    y: float
+    width: float
+    height: float
+    baseline: float
+    x_height: float
+
+
+def _synthetic_line_boxes(
+    item: PageItem, pitch_units: float, min_pitch_units: float = 0.0
+) -> tuple[list, bool]:
+    """Line boxes for a block whose lines the reader gave but the photograph
+    did not yield: the lines spaced evenly down the block's own box.
+
+    A stained or shadowed photograph defeats the ink measurement while the
+    reader still reads the lines; the printed line endings are then the
+    reader's, and their places come from the box. The box traces the ink
+    from the first line's ascenders to the last line's descenders, a third
+    of a pitch short of ``lines × pitch`` (BOX_LINE_SLACK), so the pitch is
+    the box's height over that — unless the book's own pitch is known and
+    fits, in which case the lines keep the book's rhythm.
+    """
+    texts = item.lines or []
+    if not texts or item.box is None:
+        return [], False
+    x, y, width, height = item.box
+    count = len(texts)
+    # The book's own pitch when it is known; the box's height over the
+    # lines otherwise. Never tighter than the type can be set without the
+    # lines touching — a reader's box drawn too short must not crush them.
+    pitch = pitch_units if pitch_units > 0 else height / max(count - BOX_LINE_SLACK, 1.0)
+    pitch = max(pitch, min_pitch_units)
+    # A box that cannot hold half its lines at that pitch was drawn wrong
+    # — too low, too short — and its top is not believed: the block then
+    # follows the block before it, as a flowed block would.
+    trusted = height >= 0.5 * max(count - BOX_LINE_SLACK, 1.0) * pitch
+    line_height = pitch * (1 - 0.1)
+    boxes = []
+    for index in range(count):
+        top = y + index * pitch
+        boxes.append(
+            _SyntheticLine(
+                x=x, y=top, width=width, height=line_height,
+                baseline=top + 0.72 * pitch, x_height=0.3 * pitch,
+            )
+        )
+    return boxes, trusted
+
+
 def _printed_block(
     item: PageItem,
     *,
@@ -1253,38 +1312,64 @@ def _printed_block(
     page_left_units: float,
     first_top_units: float,
     top0: float,
-) -> tuple[list[PlacedLine], float, float, float, float] | None:
+    pitch_units: float = 0.0,
+    min_pitch_units: float = 0.0,
+    size: float = DEFAULT_BODY_SIZE,
+) -> tuple[list[PlacedLine], float, float, float | None, float] | None:
     """The block's printed lines placed, with the block's x, width, top and
-    height in points; None when the item cannot be set line for line."""
-    if not item.line_for_line:
-        return None
-    boxes = item.line_boxes or []
+    height in points; None when the item carries no printed lines.
+
+    The places come from the photograph's measured lines when they agree
+    with the reader's lines in count, and from the block's box otherwise:
+    the line endings are the reader's either way, so no line is ever
+    re-wrapped past where the original ends it.
+    """
     texts = item.lines or []
+    if not texts:
+        return None
+    measured = bool(item.line_for_line)
+    trusted = True
+    if measured:
+        boxes = item.line_boxes or []
+    else:
+        boxes, trusted = _synthetic_line_boxes(item, pitch_units, min_pitch_units)
+    if not boxes:
+        return None
     lefts = [float(box.x) for box in boxes]
     rights = [float(box.x) + float(box.width) for box in boxes]
     block_left = min(lefts)
     block_right = max(rights)
     widest = max(float(box.width) for box in boxes)
     x_block = _clamp((block_left - page_left_units) * scale, 0.0, 0.6 * PAGE_WIDTH)
-    top = top0 + (float(boxes[0].y) - first_top_units) * vscale
+    top: float | None = top0 + (float(boxes[0].y) - first_top_units) * vscale
     bottom = top0 + (
         max(float(box.y) + float(box.height) for box in boxes) - first_top_units
     ) * vscale
+    height = max(bottom - top, 1.0)
+    if not trusted:
+        # The box's top is not believed (see _synthetic_line_boxes); the
+        # caller places the block after the one before it.
+        top = None
+    # Lines placed from the box, not measured, keep the paragraph's own
+    # first-line indent, which the box cannot show.
+    indent = 1.5 * size if (not measured and item.first_line_indent) else 0.0
     lines: list[PlacedLine] = []
     for index, (text, box) in enumerate(zip(texts, boxes)):
         last = index == len(boxes) - 1
         full = float(box.width) >= FULL_LINE_SHARE * widest and not last
+        x = (float(box.x) - block_left) * scale + (indent if index == 0 else 0.0)
+        width_pt = float(box.width) * scale - (indent if index == 0 else 0.0)
         lines.append(
             PlacedLine(
                 runs=_line_runs(text, item.emphasis),
-                x=round((float(box.x) - block_left) * scale, 2),
+                x=round(x, 2),
                 baseline=round((float(box.baseline) - float(boxes[0].y)) * vscale, 2),
-                width=round(float(box.width) * scale, 2),
+                width=round(max(width_pt, 1.0), 2),
                 justify=full,
             )
         )
     width = (block_right - block_left) * scale
-    return lines, x_block, width, top, max(bottom - top, 1.0)
+    return lines, x_block, width, top, height
 
 
 def _default_gap(previous: PlacedBlock | None, kind: str, item: PageItem, leading: float) -> float:
@@ -1315,7 +1400,48 @@ def layout_page(
         if layout.fits:
             break
         layout = _layout_pass(entry, metrics, measure, step)
+    if not layout.fits and any(block.printed for block in layout.blocks):
+        _compress_to_page(layout)
     return layout
+
+
+def _compress_to_page(layout: PageLayout) -> None:
+    """Keep a page of printed lines on one sheet by closing it up evenly.
+
+    A page whose lines are set where the photograph has them is never run
+    on to a second sheet — that would re-wrap exactly the lines it kept.
+    When even the tightest setting leaves the foot below the page, every
+    block's distance from the first block's top, and every line's place
+    within its block, is scaled by the same factor, so the page keeps its
+    proportions and ends on the sheet.
+    """
+    metrics = layout.metrics
+    if not layout.blocks:
+        return
+    top0 = min(block.top for block in layout.blocks)
+    foot = max(block.bottom for block in layout.blocks)
+    if layout.footnotes:
+        foot = max(foot, max(note.bottom for note in layout.footnotes))
+    room = metrics.page_height - 0.25 * INCH - top0
+    span = foot - top0
+    if span <= 0 or room <= 0 or span <= room:
+        layout.fits = True
+        return
+    factor = room / span
+    for block in layout.blocks:
+        block.top = round(top0 + (block.top - top0) * factor, 2)
+        block.height = round(block.height * factor, 2)
+        if block.printed:
+            for line in block.printed:
+                line.baseline = round(line.baseline * factor, 2)
+        if factor < 0.9:
+            block.size = round(block.size * max(factor, 0.75), 2)
+            block.leading = round(block.leading * factor, 2)
+    for note in layout.footnotes:
+        note.top = round(top0 + (note.top - top0) * factor, 2)
+    if layout.footnote_rule_top is not None:
+        layout.footnote_rule_top = round(top0 + (layout.footnote_rule_top - top0) * factor, 2)
+    layout.fits = True
 
 
 def _layout_pass(
@@ -1373,9 +1499,14 @@ def _layout_pass(
         # the runs alone decide, and plain stays plain.
         bold = kind == KIND_HEADING and not emphasised and item.alignment is None
         italic = False
+        # Measured as it is drawn: a heading whose emphasis makes it wholly
+        # bold is as wide as bold type, whatever the block-wide flag says.
+        heavy = bold or (
+            kind == KIND_HEADING and bool(runs) and all(run.bold for run in runs)
+        )
         size = round(
             _block_size(
-                item, kind, metrics, scale, measure, bold=bold, italic=italic
+                item, kind, metrics, scale, measure, bold=heavy, italic=italic
             )
             * size_factor,
             2,
@@ -1421,7 +1552,7 @@ def _layout_pass(
             lines = sum(index_line_count(line, size, width, measure) for line in index)
         else:
             lines = count_lines(
-                item.text, size, width, measure, bold=bold, italic=italic, first_indent=first_indent
+                item.text, size, width, measure, bold=heavy, italic=italic, first_indent=first_indent
             )
         if (
             index is None
@@ -1442,6 +1573,29 @@ def _layout_pass(
             lines = count_lines(
                 item.text, size, width, measure, bold=bold, italic=italic, first_indent=first_indent
             )
+        if (
+            kind == KIND_HEADING
+            and "\n" not in item.text
+            and lines > 1
+            and item.box is not None
+            and _printed_lines(item, vscale, leading) == 1
+        ):
+            # A heading the original set on one line stays on one line: it
+            # takes the whole measure, and if it still wraps there, the
+            # type comes down to the size at which it fits, never below
+            # the body's.
+            x = 0.0
+            width = metrics.measure
+            # Measured as it is drawn: a heading whose emphasis makes it
+            # bold is wider than its plain text.
+            heavy = bold or (bool(runs) and all(run.bold for run in runs))
+            lines = count_lines(item.text, size, width, measure, bold=heavy, italic=italic)
+            if lines > 1:
+                fitted = width_fit_size(item.text, width, measure, bold=heavy, italic=italic)
+                if fitted is not None:
+                    size = round(max(min(size, fitted), metrics.body_size * size_factor), 2)
+                    leading = round(size * metrics.leading_ratio * leading_factor, 2)
+                    lines = count_lines(item.text, size, width, measure, bold=heavy, italic=italic)
         height = lines * leading
         printed: list[PlacedLine] | None = None
         placed = (
@@ -1452,6 +1606,11 @@ def _layout_pass(
                 page_left_units=page_left_units,
                 first_top_units=first_top_units,
                 top0=top0,
+                pitch_units=(
+                    (leading / vscale) if vscale else 0.0
+                ),
+                min_pitch_units=(LEADING_RANGE[0] * size / vscale) if vscale else 0.0,
+                size=size,
             )
             if index is None and kind != KIND_HEADING and first_top_units is not None
             else None
@@ -1463,6 +1622,8 @@ def _layout_pass(
             # measured width. Nothing is wrapped and nothing is counted.
             printed, x, width, top, height = placed
             lines = len(printed)
+            if top is None:
+                top = cursor + _default_gap(previous, kind, item, leading)
             x, width, top, height = round(x, 2), round(width, 2), top, round(height, 2)
             first_indent = 0.0
         elif item.box is not None and first_top_units is not None:
@@ -1555,10 +1716,12 @@ def _layout_pass(
         cursor = top
 
     layout.fits = cursor <= metrics.page_height - metrics.bottom + 0.5 * metrics.leading
-    if not layout.fits and layout.blocks and all(block.printed for block in layout.blocks):
-        # A page set line for line sits where its photograph sits; it fits
-        # whenever its last line is on the page, whatever the book's
-        # derived foot says, because the photograph is the authority.
+    if not layout.fits and any(block.printed for block in layout.blocks):
+        # A page with lines set where its photograph has them sits where
+        # the photograph sits; it fits whenever its last line is on the
+        # page, whatever the book's derived foot says, because the
+        # photograph is the authority. Running such a page on to a second
+        # sheet would re-wrap exactly the lines this kept.
         layout.fits = cursor <= metrics.page_height - 0.25 * INCH
     return layout
 

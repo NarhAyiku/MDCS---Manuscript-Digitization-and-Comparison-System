@@ -50,8 +50,11 @@ photograph is measured for where each of those lines sits — its baseline,
 its x-height, its width — so the finished page is set line for line: the
 book's type size comes from the photographed x-height, its leading from
 the baseline pitch, and each printed line ends where the original's does.
-A page read before this existed, or whose lines cannot be measured, is set
-by the book's measurements as before.
+A page whose lines cannot be measured — a stained or shadowed
+photograph — is still set line for line from the reader's lines, placed
+within each block's box; only a page read before the reader returned lines
+is set by the book's measurements. The editor shows the page the same way,
+one editable line per printed line, and saves the text those lines make.
 
 **The E-Book Studio** is the simpler side: photograph a hard-copy book, read
 the pages with the same AI vision reader, and download a formatted Word or
