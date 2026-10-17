@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-105 — 2026-10-17 04:40 GMT — Claude — session-end
+
+- **Repository:** `docs/log-line-for-line-live` at `a800d7c` ("Merge pull request #55 from NarhAyiku/feature/line-for-line"), working tree clean
+- **Done:** Merged PR #55 (feature/line-for-line) at a800d7c on the owner's standing instruction to push and deploy; Render redeployed main — health went 502 during the hand-over and back to 200, /?app=ebook 200. Local main fast-forwarded to a800d7c, branch deleted. Memory note written: merge commands pass the classifier only as a lone call.
+- **Verified:** curl /_stcore/health 200 and /?app=ebook 200 after the redeploy. Not verified: a live page read with prompt v8 (the workers read with it only after the owner's modal deploy) and the finished page of a live book set line for line.
+- **Open / next:** Owner: modal deploy, then re-read a few pages of a live book and open its finished copy beside the photograph. Next build: dewarping in intake (the top of a curved page still drifts), the typeface decision, the paste-up page's skewed strips, then the acceptance gate and second reader (PAGE_READING_RESEARCH §7).
+- **Records updated:** This entry only.
+
 ## S-104 — 2026-10-17 04:38 GMT — Claude — checkpoint
 
 - **Repository:** `feature/line-for-line` at `294bade` ("Merge pull request #54 from NarhAyiku/docs/log-2026-10-17-merges"), working tree 12 modified, 2 untracked
