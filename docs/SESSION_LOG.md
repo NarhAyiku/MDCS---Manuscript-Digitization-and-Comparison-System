@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-102 — 2026-10-17 03:58 GMT — Claude — checkpoint
+
+- **Repository:** `docs/page-reading-research` at `4f8b3a8` ("Record the page-reading research, the same-page probe and the line-for-line prototype [skip render]"), working tree 1 modified, 1 untracked
+- **Done:** Two research agents reported (page-faithful reproduction routes, font identification, dewarping, fidelity metrics; capture methods against FADGI 2023 and Metamorfoze 2.0). Written up as docs/PAGE_FACSIMILE_RESEARCH.md: nobody re-typesets a page indistinguishably — libraries and ABBYY/Acrobat reserve 'exact' for the photograph with hidden text; vision models cannot name a typeface (≤30% on 15 fonts) or a size; size/leading/measure come from line geometry; dewarping cuts phone-photo CER 0.51→0.14–0.17 but a curved page is never fully recovered. Capture answer: photograph, but on a copy stand at 48 MP ProRAW with even light and a flat page, not hand-held HEIF; flatbeds are not recommended for bound volumes by FADGI; a V-cradle past a few books; the library's brittle volumes and microfilm need cradle and film scanners. Product design: two layers in one frame (flattened photograph + line-for-line typeset page), a per-line schema, book-wide typography derived from geometry, the face chosen by a classifier and confirmed by the owner, and a per-band fidelity score.
+- **Verified:** Docs only; no code or tests changed. PR #52 and PR #53 still open at this time; Render health 200 on main at 785d002.
+- **Open / next:** Owner merges PR #52 then PR #53. Build order after that: line breaks and per-line geometry in the reading schema; local line detector (Tesseract hOCR, Kraken for curved pages) aligned to the reading; dewarp step in intake; line-anchored facsimile replacing block anchoring; per-band fidelity score; then the acceptance gate and second reader from PAGE_READING_RESEARCH §7.
+- **Records updated:** docs/PAGE_FACSIMILE_RESEARCH.md (new); docs/PAGE_READING_RESEARCH.md §2b link.
+
 ## S-101 — 2026-10-17 03:43 GMT — Claude — checkpoint
 
 - **Repository:** `docs/page-reading-research` at `785d002` ("Merge pull request #51 from NarhAyiku/fix/dual-lens-photo"), working tree 3 modified, 3 untracked

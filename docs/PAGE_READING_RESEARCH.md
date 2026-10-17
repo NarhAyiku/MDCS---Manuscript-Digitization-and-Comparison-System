@@ -155,7 +155,7 @@ line-for-line page is reachable with what OpenAI already returns plus a local
 line detector, and the remaining difference is the capture (curvature, which
 needs a flat page or dewarping) and the typeface (Liberation Serif's glyphs
 are not the book's), not the reading. The capture and reproduction research
-that follows from this is recorded in its own note when it lands.
+that follows from this is in [`PAGE_FACSIMILE_RESEARCH.md`](PAGE_FACSIMILE_RESEARCH.md).
 
 ## 3. How the frontier vendors read a page
 
