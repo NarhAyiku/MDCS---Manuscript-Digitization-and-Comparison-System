@@ -934,8 +934,31 @@ class StreamlitSmokeTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     tuple(document_view.options),
-                    ("Edit text", "Page preview"),
+                    ("Edit text", "Page preview", "Finished page"),
                 )
+                # The finished page: the batch set by the book's planner,
+                # shown beside the photograph with its fidelity notes.
+                document_view.set_value("Finished page")
+                app.run()
+                self.assertEqual(list(app.exception), [])
+                self.assertTrue(
+                    any("Finished Page" in block.value for block in app.markdown),
+                    "the finished page view is headed",
+                )
+                self.assertTrue(
+                    any(
+                        "Set by the book's measurements" in caption.value
+                        or "Set line for line" in caption.value
+                        for caption in app.caption
+                    ),
+                    "the caption says how the page was set",
+                )
+                document_view = next(
+                    radio for radio in app.radio if radio.label == "Document view"
+                )
+                document_view.set_value("Edit text")
+                app.run()
+                self.assertEqual(list(app.exception), [])
                 studio = app.get("bidi_component")
                 self.assertEqual(len(studio), 1)
                 studio_payload = json.loads(studio[0].proto.json)

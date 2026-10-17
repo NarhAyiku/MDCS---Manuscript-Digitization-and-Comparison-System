@@ -461,6 +461,49 @@ def _render_scattered_letters(
         st.text(merged_text[:30_000])
 
 
+def _render_finished_downloads(
+    store: ProjectStore, title: str, *, pdf_ready: bool, word_ready: bool
+) -> None:
+    """The finished pages of the active batch, as PDF and as Word.
+
+    Built by the same planner Import & Review shows them with, and only
+    when asked for: a batch of hundreds of pages takes seconds to set.
+    """
+    from mdcs import finished_page
+    from mdcs.complete_book_export import book_filename
+
+    pdf_column, word_column = st.columns(2)
+    try:
+        if pdf_ready:
+            copy = finished_page.build_finished_batch(store)
+            pdf_column.download_button(
+                "Download finished pages (PDF)",
+                copy.pdf,
+                file_name=book_filename(title, "pdf"),
+                mime="application/pdf",
+                type="primary",
+                width="stretch",
+            )
+        else:
+            pdf_column.button("Download finished pages (PDF)", disabled=True, width="stretch")
+        if word_ready:
+            word_column.download_button(
+                "Download finished pages (Word)",
+                finished_page.finished_docx(store),
+                file_name=book_filename(title, "docx"),
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                type="primary",
+                width="stretch",
+            )
+        else:
+            word_column.button("Download finished pages (Word)", disabled=True, width="stretch")
+    except Exception as error:  # noqa: BLE001 - the other downloads stay available
+        st.warning(
+            "The finished pages could not be built from this batch's "
+            f"readings ({type(error).__name__}). The copies below are still available."
+        )
+
+
 def _final_layout(document: LayoutDocument) -> LayoutDocument:
     """Exclude repair suggestions that the reviewer has not accepted."""
     return document.model_copy(
@@ -651,6 +694,15 @@ def render(store: ProjectStore) -> None:
         final_document = _final_layout(document)
         if layout_to_plain_text(final_document).strip():
             structured_documents.append(final_document)
+
+    st.markdown("### Download the finished pages")
+    st.caption(
+        "Each page set like its photograph — the book's own type size and "
+        "leading, every block where the photograph has it, and every "
+        "printed line at its own place when the reading carries its lines. "
+        "This is the page shown under Finished page in Import & Review."
+    )
+    _render_finished_downloads(store, title, pdf_ready=pdf_ready, word_ready=word_ready)
 
     st.markdown("### Download reconstructed book")
     st.caption(

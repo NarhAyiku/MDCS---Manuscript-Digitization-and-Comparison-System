@@ -134,7 +134,86 @@ SOURCE_VIEW_MODES = (
     "Natural cleaned",
     "High contrast",
 )
-DOCUMENT_VIEW_MODES = ("Edit text", "Page preview")
+DOCUMENT_VIEW_MODES = ("Edit text", "Page preview", "Finished page")
+#: The finished copy of the batch, kept in the session under this key as
+#: ``{"batch_id", "stamp", "copy"}`` and rebuilt only when a reading or a
+#: correction in the batch has changed (``finished_page.batch_stamp``).
+_FINISHED_BATCH = "finished_batch"
+
+
+def _finished_batch(store: ProjectStore) -> Any:
+    """The active batch set as a book, built once per change to it."""
+    from mdcs import finished_page
+
+    batch_id = store.active_batch_id()
+    stamp = finished_page.batch_stamp(store, batch_id)
+    cached = st.session_state.get(_FINISHED_BATCH)
+    if (
+        isinstance(cached, dict)
+        and cached.get("batch_id") == batch_id
+        and cached.get("stamp") == stamp
+    ):
+        return cached["copy"]
+    copy = finished_page.build_finished_batch(store, batch_id)
+    st.session_state[_FINISHED_BATCH] = {
+        "batch_id": batch_id, "stamp": stamp, "copy": copy
+    }
+    return copy
+
+
+def _render_finished_page(
+    store: ProjectStore, page: dict[str, Any], live_document: LayoutDocument, has_reading: bool
+) -> None:
+    """The page as the finished book sets it, beside its photograph.
+
+    Built by the same planner the downloads use, so what is seen here is
+    what is downloaded. A reading made before the reader returned printed
+    lines, or whose lines could not be measured, is set by the book's
+    measurements; the caption says so, and a re-read sets it line for line.
+    """
+    from mdcs import finished_page
+
+    st.markdown("### Finished Page — Set Like the Photograph")
+    if not has_reading:
+        st.caption("No transcription exists for this page yet. Read it with AI first.")
+        return
+    try:
+        copy = _finished_batch(store)
+        png = copy.page_png(page["id"])
+    except Exception as error:  # noqa: BLE001 - the preview must never take the page down
+        st.warning(
+            "The finished page could not be built from this batch's readings. "
+            f"The Export page may still build it. ({type(error).__name__})"
+        )
+        return
+    if png is None:
+        st.caption("This page is not in the finished book yet.")
+        return
+    if finished_page.reading_sets_lines(live_document):
+        st.caption(
+            "Set line for line: every printed line at the place the "
+            "photograph shows it, at the size and leading the photograph "
+            "measures. Saved corrections are included; unsaved edits are not."
+        )
+    else:
+        st.caption(
+            "Set by the book's measurements. This reading was made before "
+            "the reader returned the printed lines, or the lines could not "
+            "be measured on the photograph. Use Re-read with AI to set every "
+            "line where the photograph has it. Saved corrections are "
+            "included; unsaved edits are not."
+        )
+    st.image(png, width="stretch")
+    result = finished_page.page_fidelity(store, page, png)
+    if result is not None:
+        with st.expander(f"How it compares with the photograph · {result.score}/100"):
+            st.caption(
+                "The photograph is measured with its surroundings, so a "
+                "table or a shadow around the sheet counts against the "
+                "score; the notes say what differs."
+            )
+            for note in result.notes or ["No measurable difference in the shape of the page."]:
+                st.markdown(f"- {note}")
 # A reading run bigger than this leaves the Streamlit script thread. Any
 # rerun — a click, a browser refresh, a code change — kills an inline loop
 # mid-batch and strands the remaining pages, so large runs go to a detached
@@ -2232,6 +2311,8 @@ def render(store: ProjectStore) -> None:
                     height=1000,
                     width="stretch",
                 )
+            elif document_view == "Finished page":
+                _render_finished_page(store, page, live_document, has_reading)
             else:
                 studio_result = mount_editor(
                     document,
