@@ -1125,3 +1125,78 @@ class CropVerificationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KeyBelongsToItsServiceTests(unittest.TestCase):
+    """A key is used with the service that issued it, whatever it was named.
+
+    The owner's live service had a Google key under ``OPENAI_API_KEY``; the
+    manuscript product chose OpenAI for it and OpenAI refused it (EL-162).
+    """
+
+    GOOGLE_SHAPED = "AIzaSy" + "x" * 33
+    OPENAI_SHAPED = "sk-proj-" + "x" * 40
+
+    def _only(self, **named: str) -> dict[str, str]:
+        cleared = {
+            "OPENAI_API_KEY": "",
+            "ANTHROPIC_API_KEY": "",
+            "GEMINI_API_KEY": "",
+            "GOOGLE_API_KEY": "",
+            "MDCS_VLM_PROVIDER": "",
+        }
+        cleared.update(named)
+        return cleared
+
+    def test_a_google_key_under_the_openai_name_reads_through_gemini(self) -> None:
+        from mdcs import vlm
+
+        with patch.dict(os.environ, self._only(OPENAI_API_KEY=self.GOOGLE_SHAPED)):
+            self.assertIsNone(vlm.resolve_openai_api_key(secrets={}))
+            self.assertEqual(
+                vlm.resolve_gemini_api_key(secrets={}), self.GOOGLE_SHAPED
+            )
+            self.assertEqual(vlm.select_vlm_provider(secrets={}), "gemini")
+
+    def test_an_openai_key_under_the_gemini_name_reads_through_openai(self) -> None:
+        from mdcs import vlm
+
+        with patch.dict(os.environ, self._only(GEMINI_API_KEY=self.OPENAI_SHAPED)):
+            self.assertIsNone(vlm.resolve_gemini_api_key(secrets={}))
+            self.assertEqual(
+                vlm.resolve_openai_api_key(secrets={}), self.OPENAI_SHAPED
+            )
+            self.assertEqual(vlm.select_vlm_provider(secrets={}), "openai")
+
+    def test_a_key_of_unknown_shape_stays_where_it_was_named(self) -> None:
+        from mdcs import vlm
+
+        with patch.dict(os.environ, self._only(OPENAI_API_KEY="from-env")):
+            self.assertEqual(vlm.resolve_openai_api_key(secrets={}), "from-env")
+            self.assertIsNone(vlm.resolve_gemini_api_key(secrets={}))
+            self.assertEqual(vlm.select_vlm_provider(secrets={}), "openai")
+
+    def test_an_explicit_key_is_taken_as_given(self) -> None:
+        from mdcs import vlm
+
+        with patch.dict(os.environ, self._only()):
+            self.assertEqual(
+                vlm.resolve_openai_api_key(self.GOOGLE_SHAPED, secrets={}),
+                self.GOOGLE_SHAPED,
+            )
+
+    def test_the_forced_service_says_which_variable_is_wrong(self) -> None:
+        from mdcs import vlm
+
+        with patch.dict(
+            os.environ,
+            self._only(OPENAI_API_KEY=self.GOOGLE_SHAPED, MDCS_VLM_PROVIDER="openai"),
+        ):
+            self.assertEqual(vlm.select_vlm_provider(secrets={}), "openai")
+            with self.assertRaises(vlm.VLMConfigurationError) as caught:
+                vlm.create_openai_client(secrets={})
+        message = str(caught.exception)
+        self.assertIn("OPENAI_API_KEY holds a Gemini (Google) key", message)
+        self.assertIn("GEMINI_API_KEY", message)
+        self.assertNotIn(self.GOOGLE_SHAPED, message)
+

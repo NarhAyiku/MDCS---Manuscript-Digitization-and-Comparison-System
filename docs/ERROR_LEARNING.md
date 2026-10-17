@@ -4866,3 +4866,38 @@ close-up-check failure.
   any new hit is the same bug again. The "Multi-page image files" refusal
   stays for a sheet-per-frame format that somehow reaches the validator
   unexpanded, which `expand_upload` makes unreachable in practice.
+
+## EL-162 — A Google key under the OpenAI name was sent to OpenAI (2026-10-09)
+
+- **Date:** 2026-10-09
+- **Status:** Resolved in code (branch `fix/key-belongs-to-its-service`)
+- **Area:** `mdcs/vlm.py` key and provider resolution; the live Render service's environment
+- **Observation:** The first iPhone page imported after EL-161 was not read:
+  "The online page reconstruction request failed. (AuthenticationError:
+  Error code: 401 — Incorrect API key provided: AIzaSy…)". `AIza` is the
+  shape of a Google key. On the live service it is filed under
+  `OPENAI_API_KEY`, `MDCS_VLM_PROVIDER` is unset, and `select_vlm_provider`
+  chooses OpenAI whenever anything at all is under that name — so the
+  Google key went to OpenAI, which refused it. The cloud reader's workers
+  carry their own secret and were unaffected.
+- **Evidence:** The owner's pasted error (key masked by OpenAI); the
+  resolution order in `select_vlm_provider`, "preferring OpenAI when both
+  keys are present". BUILD_STATUS had already recorded (EL-059) that the
+  Gemini keys in the owner's environment were in doubt.
+- **Learning:** The name a key is filed under is a person's guess; the
+  key's first characters are the issuer's statement. `sk-ant-` is
+  Anthropic, `sk-` is OpenAI, `AIza` is Google. Choosing a service by
+  which variable is set treats the guess as the fact. A misfiled key is the
+  ordinary case for a person managing three dashboards, and the product
+  should read the page rather than fail on a filing error.
+- **Prevention / next check:** `key_issuer` judges a key by its shape;
+  each resolver ignores a key of another service's shape filed under its
+  own name and finds a key of its own shape filed under another's. A key of
+  unrecognised shape is believed as named, so test keys and future formats
+  still work. When a provider is forced by `MDCS_VLM_PROVIDER` and its
+  variable holds another service's key, the refusal now says which
+  variable is wrong and where to move it, without printing the key.
+  `tests/test_vlm.py::KeyBelongsToItsServiceTests` holds all of it. Still
+  the owner's: confirm the Google key is a Gemini API key with the
+  Generative Language API enabled; a Maps or Firebase key has the same
+  shape and will be refused by Google instead.

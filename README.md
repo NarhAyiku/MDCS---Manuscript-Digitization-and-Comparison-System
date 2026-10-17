@@ -114,6 +114,8 @@ supplies them.
 | `OPENAI_API_KEY` | AI page reading through OpenAI. |
 | `ANTHROPIC_API_KEY` | The same, through Claude. |
 | `GEMINI_API_KEY` | The same, through Gemini (`GOOGLE_API_KEY` also works). |
+
+A key is used with the service that issued it, whatever variable it was put in: a Google key (`AIza…`) under `OPENAI_API_KEY` reads pages through Gemini rather than being refused by OpenAI.
 | `MDCS_VLM_PROVIDER` | Which service reads a page: `openai` (default), `claude`, or `gemini`. Unset picks the first one with a key. |
 | `MDCS_VLM_FALLBACK_PROVIDERS` | Which services a failed page is retried on, in order (`gemini`, or `claude,gemini` once Claude is funded). Unset means every other configured service; `none` switches failover off. |
 | `MDCS_VLM_MODEL`, `MDCS_CLAUDE_VLM_MODEL`, `MDCS_GEMINI_VLM_MODEL`, `MDCS_HIGH_ACCURACY_VLM_MODEL` | Model overrides; unset uses the built-in defaults. |
