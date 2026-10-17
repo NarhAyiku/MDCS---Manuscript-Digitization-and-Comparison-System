@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-107 — 2026-10-17 05:07 GMT — Claude — session-end
+
+- **Repository:** `docs/log-finished-page-live` at `760aa85` ("Merge pull request #57 from NarhAyiku/feature/finished-page-view-manuscript"), working tree clean
+- **Done:** Merged PR #57 (feature/finished-page-view-manuscript) at 760aa85 on the owner's standing instruction; Render redeployed main — health 502 during the hand-over, then 200; /?app=manuscript 200. Local main fast-forwarded; branch deleted.
+- **Verified:** curl /_stcore/health 200 and /?app=manuscript 200 after the redeploy. Not verified by this window: the Finished page view on the owner's real page in the live browser, and a live Re-read with AI turning its caption to 'Set line for line' (needs the owner's sign-in).
+- **Open / next:** Owner: open the page from the screenshot, choose Finished page, press Re-read with AI, confirm the caption and the page; then Export → Download the finished pages. Next: dewarping in intake, the typeface decision, the paste-up page's skewed strips, acceptance gate and second reader.
+- **Records updated:** This entry only.
+
 ## S-106 — 2026-10-17 05:05 GMT — Claude — checkpoint
 
 - **Repository:** `feature/finished-page-view-manuscript` at `190ba13` ("Merge pull request #56 from NarhAyiku/docs/log-line-for-line-live"), working tree 5 modified, 2 untracked
