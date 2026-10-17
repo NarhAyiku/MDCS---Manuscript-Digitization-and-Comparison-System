@@ -4986,3 +4986,39 @@ close-up-check failure.
   set as before. Not yet done: dewarping (the top of a curved page still
   drifts), the typeface itself (Liberation Serif's glyphs are not the
   book's), and the paste-up page's skewed strips.
+
+## EL-165 — The manuscript studio never showed the finished page, and its downloads were set by a different flow (2026-10-17)
+
+- **Date:** 2026-10-17
+- **Status:** Resolved in code (branch `feature/finished-page-view-manuscript`)
+- **Area:** `mdcs/pages/import_review.py`, `mdcs/pages/export_page.py`, the
+  new `mdcs/finished_page.py`
+- **Observation:** The owner, looking at Import & Review on the live
+  manuscript product beside a photographed page: "the manuscript has an
+  orderly format to it, whilst the output has somewhat of a displaced
+  format". The right-hand pane was the correction editor — large sans
+  type, headings as web headings, no italics, no lines — and the other
+  view, "Page preview", a flowed HTML rendering. Neither was the page the
+  book is set to. That page existed only in Export, and Export's
+  "Book-style PDF/Word" were set by `structured_exports` — an A4 flow
+  with blank lines between boxes — not by the planner that sets the
+  e-book product's pages and, since EL-164, sets them line for line. So
+  the person could not see what their photograph had become, could not
+  tell whether a re-read would improve it, and what they downloaded was
+  not the facsimile either.
+- **Learning:** One planner, seen before it is downloaded. The studio
+  gains a third view, "Finished page", that sets the active batch with
+  the book's planner (`finished_page.build_finished_batch`, cached in the
+  session by a stamp of every page's effective reading) and shows this
+  page's image beside the photograph, with its fidelity notes, and a
+  caption that says whether the reading carries its printed lines or
+  needs a re-read to be set line for line. Export gains "Download the
+  finished pages" (PDF and Word) built the same way, above the older
+  copies. The editor stays what it is — a place to fix words — and is
+  no longer mistaken for the result.
+- **Prevention / next check:** `tests/test_finished_page.py`. On the live
+  service: open a manuscript page, choose Finished page, press Re-read
+  with AI, and watch the caption change from "set by the book's
+  measurements" to "set line for line". Not yet: the finished page of a
+  batch of hundreds of pages takes seconds to set the first time; it is
+  cached per change thereafter.

@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-106 — 2026-10-17 05:05 GMT — Claude — checkpoint
+
+- **Repository:** `feature/finished-page-view-manuscript` at `190ba13` ("Merge pull request #56 from NarhAyiku/docs/log-line-for-line-live"), working tree 5 modified, 2 untracked
+- **Done:** Owner's review of the live manuscript studio (page beside its photograph): the right pane 'has a displaced format'. Finding: that pane is the correction editor, the other view a flowed HTML preview, and Export's book-style copies come from structured_exports (an A4 flow) — the facsimile planner was never used by the manuscript product, so the finished page could not be seen or downloaded there. Built on feature/finished-page-view-manuscript: mdcs/finished_page.py (the active batch set by the book's planner, stamped by every page's effective reading, one page as PNG, fidelity against the photograph, reading_sets_lines); Import & Review gains the 'Finished page' document view beside the photograph with a caption saying whether a re-read would set it line for line and an expander with the fidelity notes; Export gains 'Download the finished pages' (PDF, Word) built the same way. EL-165, BUILD_STATUS step 42.
+- **Verified:** .venv/bin/python -m pytest tests -q: 1616 passed, 229 subtests, 0 failed (4 new in test_finished_page; the app smoke test now opens the Finished page view and checks its heading and caption).
+- **Open / next:** Merge and deploy (Render takes the web; the manuscript product reads in the web process, so Re-read with AI already uses prompt v8 live). Then on the live page: choose Finished page, press Re-read with AI, confirm the caption turns to 'Set line for line'. First build of a large batch's finished copy takes seconds; cached per change after.
+- **Records updated:** docs/ERROR_LEARNING.md EL-165; docs/BUILD_STATUS.md step 42.
+
 ## S-105 — 2026-10-17 04:40 GMT — Claude — session-end
 
 - **Repository:** `docs/log-line-for-line-live` at `a800d7c` ("Merge pull request #55 from NarhAyiku/feature/line-for-line"), working tree clean
