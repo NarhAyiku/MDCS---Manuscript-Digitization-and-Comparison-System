@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-109 — 2026-10-17 06:06 GMT — Claude — session-end
+
+- **Repository:** `docs/log-lines-everywhere-live` at `5817b62` ("Merge pull request #59 from NarhAyiku/feature/lines-everywhere"), working tree clean
+- **Done:** Merged PR #59 (feature/lines-everywhere) at 5817b62 on the owner's standing instruction; Render redeployed main — health 502 during the hand-over, then 200; /?app=manuscript 200. Local main fast-forwarded; branch deleted.
+- **Verified:** curl /_stcore/health 200 and /?app=manuscript 200 after the redeploy. Not verified by this window: the editor's line-by-line view in a real browser and a live Re-read of the owner's stained page (needs the owner's sign-in).
+- **Open / next:** Owner: on the live page, Re-read with AI, then Finished page and Edit text; report what differs. Printed-book product: modal deploy so its workers read with prompt v8; then its viewer editor should edit lines (next build). Still open: measured lines on stained pages (dewarping, ink mask), the typeface.
+- **Records updated:** This entry only.
+
 ## S-108 — 2026-10-17 06:04 GMT — Claude — checkpoint
 
 - **Repository:** `feature/lines-everywhere` at `71d29fd` ("Merge pull request #58 from NarhAyiku/docs/log-finished-page-live"), working tree 11 modified
