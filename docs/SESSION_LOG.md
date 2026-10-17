@@ -142,6 +142,14 @@ the entry.
 - **Open / next:** Reconstruct what this was: `python3 scripts/mdcs_session_log.py sweep`, then replace this entry's account with a real one.
 - **Records updated:** none — machine-written, records untouched
 
+## S-097 — 2026-10-09 12:51 GMT — Claude — checkpoint
+
+- **Repository:** `fix/key-belongs-to-its-service` at `785d002` ("Merge pull request #51 from NarhAyiku/fix/dual-lens-photo"), working tree 4 modified
+- **Done:** After PR #51 went live (785d002, Render dep-db4e2hn40ujc73ednie0 live 12:43 GMT, health 200), the owner's IMG_3008.jpeg imported but its AI reading failed: OpenAI 401 'Incorrect API key provided: AIzaSy…'. Root cause: the live service has a Google key filed under OPENAI_API_KEY and select_vlm_provider picks OpenAI whenever that variable is set. Fix on fix/key-belongs-to-its-service: key_issuer judges a key by its shape (sk-ant-, sk-, AIza); each resolver ignores a foreign-shaped key under its own name and finds its own shape under another's; a forced provider's refusal names the wrong variable without printing the key. EL-162; README note; KeyBelongsToItsServiceTests (5 tests).
+- **Verified:** Full suite in a worktree: 1594 passed, 229 subtests, 0 failed, 76 s. No live Gemini call made from this window (no key here).
+- **Open / next:** Merge and deploy on the owner's standing instruction ('merge also so it shows on the app now'), then the owner re-reads IMG_3008.jpeg. If Google refuses the key, it is not a Gemini API key (Maps/Firebase keys share the AIza shape): the owner makes one at aistudio.google.com and sets GEMINI_API_KEY on Render.
+- **Records updated:** docs/ERROR_LEARNING.md EL-162; README configuration note.
+
 ## S-096 — 2026-10-09 12:42 GMT — Claude — checkpoint
 
 - **Repository:** `fix/dual-lens-photo` at `3e1816c` ("Accept iPhone photographs in the manuscript product"), working tree clean
