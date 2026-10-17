@@ -97,6 +97,43 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-101 — 2026-10-17 03:43 GMT — Claude — checkpoint
+
+- **Repository:** `docs/page-reading-research` at `785d002` ("Merge pull request #51 from NarhAyiku/fix/dual-lens-photo"), working tree 3 modified, 3 untracked
+- **Done:**
+  - Owner: 'for now use OpenAI; investigate how it's done so the output can be placed beside the book with no difference; push and deploy what I can see live.' Rendered the current facsimile of two probe pages beside their photographs: words right, but every line re-wrapped, italics absent on pre-v7 readings, block paragraphs indented, paste-up strips' positions lost. Built scripts/mdcs_line_for_line.py: perspective-corrected photo, Tesseract hOCR line boxes/baselines/x-height, OpenAI line-broken reading with emphasis aligned by text similarity, each printed line set at its photographed baseline at one body size and stretched to the measure. 36/39 lines aligned; the overlay shows the lower two-thirds coinciding with the print, italics included; the top third drifts because the photographed page is curved. Ink overlap by band 0.25/0.33/0.47, row-profile correlation 0.63 vs 0.51 for today's facsimile. Recorded as §2b of docs/PAGE_READING_RESEARCH.md. Two research agents (page-faithful reproduction routes and font identification; capture methods phone vs scanner vs overhead, FADGI) still running; their note follows.
+  - Tried to merge PR #52 (the live key fix) on the owner's instruction; the window's permission layer refused the merge, as it did in S-096. The owner merges #52 on GitHub; Render deploys main. Moved this window's work off the stale local main onto docs/page-reading-research from origin/main (785d002): records rebuilt there, entries renumbered S-098/S-099/S-100 (S-097 belongs to PR #52), EL-163 after EL-161 (EL-162 is on PR #52). Local main's uncommitted copy is in a git stash named 'window-5e8afd92 pre-branch'.
+- **Verified:** scripts/mdcs_line_for_line.py on page-b0010-0010 (outputs in manuscript_project/evaluation/reader_probe/line_for_line/); no tests run; no application code changed. gh pr merge 52 denied by the permission classifier.
+- **Open / next:** Owner: merge PR #52, then this PR; confirm Render health. Research note on capture and reproduction when the two agents report. Then the plan in PAGE_READING_RESEARCH §8, now with the line-for-line route as the facsimile target: line breaks in the schema, a local line detector, dewarping or flat capture, a typeface decision.
+- **Records updated:** docs/PAGE_READING_RESEARCH.md §2b; docs/SESSION_LOG.md renumbered; scripts/mdcs_line_for_line.py (new).
+
+## S-100 — 2026-10-17 03:29 GMT — Claude — checkpoint
+
+- **Repository:** `main` at `430fcfb` ("Merge pull request #50 from NarhAyiku/docs/book-reader-live"), working tree 3 modified, 2 untracked
+- **Done:**
+  - Owner (via meeting notes from the University of Ghana library demo) asked to investigate the demo and find out how OpenAI/ChatGPT, Gemini, Claude and the open readers would read a book page, put the same page through them, record the output, and copy the mechanics so the manuscript/book product is precise (same letters, paragraphs across pages, type as printed). Four Agent Reach research agents (vendor mechanics; self-hostable readers; newspaper/microfilm practice; UGSpace discoverability) plus a same-page probe written for the repo: scripts/mdcs_reader_probe.py sent four of the owner's pages to gpt-5.6-terra, gpt-5.6-sol, gpt-6-sol and Tesseract with a naive and the production prompt (owner's instruction 'let's see the output they are going to give' taken as the authorization to send those four pages). Everything is in docs/PAGE_READING_RESEARCH.md (§1 demo claims vs code, §2 probe results, §3–6 research with URLs, §7 fourteen mechanics mapped to code, §8 order of work); raw outputs under manuscript_project/evaluation/reader_probe/ (gitignored).
+  - Findings: Gemini key answers 402 RESOURCE_EXHAUSTED, so the configured failover is dead; the demo claim 'open source and in-house, not relying on Claude/OpenAI/Gemini' is false of the code; eight stored readings are pre-AI Tesseract gibberish (batch-0010 0108, 0341–0346; batch-0014 0001); on a clean page three OpenAI readers conserve characters to 0.1% and agree at 0.00% CER; the production prompt turns 0 ⟦unclear⟧ marks into 1–30 on the cropped page and cuts CER vs the human reading from 16–19% to 7–15% (gpt-6-sol best at 7.1%, also fastest); identical italic fragments from all three models; the two-column list page has no schema kind so paragraph counts ranged 3–23. Not run: Gemini (no credit), Claude (no local key), ChatGPT product (chat-latest models not on the key; its PDF path is text-layer only). UGSpace is DSpace 9.3, already crawlable by every AI search bot; its http handle redirect is broken (ugspace.ug.edu.ghhandle).
+- **Verified:** scripts/mdcs_reader_probe.py run/report on 4 pages × 3 OpenAI models × 2 prompts + Tesseract, outputs and report.md kept locally; no tests run; no code behaviour changed. Working tree on local main (3 commits behind origin/main; PR #51 merged elsewhere): new docs/PAGE_READING_RESEARCH.md, scripts/mdcs_reader_probe.py, EL-163, BUILD_STATUS note, this entry — all uncommitted, nothing pushed.
+- **Open / next:** Owner: credit the Gemini key, merge PR #52, add ANTHROPIC_API_KEY to the probe environment, rerun the probe; decide whether gpt-6-sol becomes the accurate default after a 20-page run. Then P0 item 5 (type 20 ground-truth pages) before any accuracy claim; then §7 items 1, 2, 5 (acceptance gate, second-reader signal, continuation flags), re-read the eight Tesseract pages; line breaks and a definition-list kind in the schema; Surya 2 / dots.mocr on Modal as the in-house provider; newspaper kinds and ALTO/METS when the library's film-scanned pages arrive. Record numbers assumed: EL-163 (EL-161 on origin/main, EL-162 on PR #52); renumber at merge if another window took them. Local S-096/S-097 entries still collide with origin's and need renumbering before commit.
+- **Records updated:** docs/PAGE_READING_RESEARCH.md (new); docs/ERROR_LEARNING.md EL-163; docs/BUILD_STATUS.md dated note at the top of 'Work in flight'; scripts/mdcs_reader_probe.py (new).
+
+## S-099 — 2026-10-09 12:08 GMT — Claude — checkpoint
+
+- **Repository:** `main` at `430fcfb` ("Merge pull request #50 from NarhAyiku/docs/book-reader-live"), working tree 1 modified
+- **Done:** Owner asked, after the S-085 sale-price analysis, "how much are we talking from them?" S-085 recorded its evidence but not its figures, so this window gave its own from the same evidence (about 10 weeks of one-person AI-assisted work, ~45k lines app Python, ~28k lines tests, 1,588 tests, 20 ADRs, a proven 757-page read, no revenue, no second user, public repo without a LICENSE, EL-066 isolation open, accuracy unmeasured, PyMuPDF AGPL on the workers). Recorded here so the figures are not lost again: outright assignment ask USD 90k, floor USD 45k; or annual licence USD 20k/yr with the code staying the owner's; or USD 45k now plus USD 0.10 per page read for three years. Assumption stated to the owner: the buyer is one institution digitising its own collection, not a reseller; a reseller doubles the ask.
+- **Verified:** No tests run; read-only analysis from docs/SESSION_LOG.md S-085 and git log (162 commits, 2026-07-27..2026-10-09).
+- **Open / next:** Owner decides the price and deal shape. Before any sale: make the repo private, write an IP assignment, and do the S-085 fix-before-sale list (EL-066 isolation, 20-page CER/WER measurement, pypdfium2 for PyMuPDF, prove Google sign-in live, CI).
+- **Records updated:** None — no capability, verification or deployment state changed.
+
+## S-098 — 2026-10-09 08:44 GMT — Claude — session-end
+
+- **Repository:** `main` at `430fcfb` ("Merge pull request #50 from NarhAyiku/docs/book-reader-live"), working tree clean
+- **Done:**
+  - Written automatically when the window ended, because the repository moved and no entry described it. Nobody has read this work back; treat every line below as a pointer, not an account.
+  - Commits nobody logged: 430fcfb Merge pull request #50 from NarhAyiku/docs/book-reader-live; d6a347e Record the book-reader plan complete and live [skip render]
+- **Open / next:** Reconstruct what this was: `python3 scripts/mdcs_session_log.py sweep`, then replace this entry's account with a real one.
+- **Records updated:** none — machine-written, records untouched
+
 ## S-096 — 2026-10-09 12:42 GMT — Claude — checkpoint
 
 - **Repository:** `fix/dual-lens-photo` at `3e1816c` ("Accept iPhone photographs in the manuscript product"), working tree clean

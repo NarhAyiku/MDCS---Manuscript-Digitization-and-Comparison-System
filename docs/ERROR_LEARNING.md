@@ -4866,3 +4866,40 @@ close-up-check failure.
   any new hit is the same bug again. The "Multi-page image files" refusal
   stays for a sheet-per-frame format that somehow reaches the validator
   unexpanded, which `expand_upload` makes unreachable in practice.
+
+## EL-163 — The failover reader had no credit, and the room was told the system runs in-house (2026-10-17)
+
+- **Date:** 2026-10-17
+- **Status:** Open — recorded; fixes are owner actions and planned work
+  (`docs/PAGE_READING_RESEARCH.md` §7–§8)
+- **Area:** Provider selection (`mdcs/vlm.py`), the demo narrative, the
+  stored readings in `manuscript_project/`
+- **Observation:** Running the same-page probe
+  (`scripts/mdcs_reader_probe.py`) on 2026-10-17, every Gemini call answered
+  `402 RESOURCE_EXHAUSTED` — the prepaid credit on the Gemini key is gone, so
+  the service configured as OpenAI's failover cannot read a page, and nothing
+  in the app or the records knew. In the same week the library demo was told
+  the system "runs open source and in-house, not relying on Claude, OpenAI or
+  Gemini"; the code reads every page through OpenAI with Claude and Gemini as
+  failover and has no in-house reader. The demo's own failure was a Google
+  key filed under `OPENAI_API_KEY` (EL-162, PR #52, unmerged). Eight pages of
+  the local project still carry Tesseract readings from before the AI switch
+  (confidence 37–50, text gibberish); one of them, read today by the AI
+  readers, came out nearly perfect.
+- **Learning:** A failover that is never exercised is a belief, not a
+  capability: the probe, not a user, found it dead. What is said about the
+  system to a buyer must come from the records, which say "three cloud
+  services, none in-house". The probe also measured what the room was
+  promised: on a clean page three readers conserve the character count to
+  0.1%; on a cropped page the production prompt cuts invented completions
+  (0 → 1–30 `⟦unclear⟧` marks) and halves the error against the human
+  reading; three models return identical italic fragments. The gaps are a
+  dead failover, no acceptance gate, no in-house reader, no newspaper layout
+  kinds, and no ground truth.
+- **Prevention / next check:** Owner: credit on the Gemini key, merge PR #52,
+  add an Anthropic key to the probe environment, rerun the probe. Code: a
+  periodic one-token liveness call per configured provider surfaced in the
+  doctor check and the deployment notes; re-read the eight Tesseract pages;
+  the acceptance gate and second-reader signal in
+  `docs/PAGE_READING_RESEARCH.md` §7. Until an in-house provider exists
+  (§7 item 12), the sentence is not repeated to the library.
