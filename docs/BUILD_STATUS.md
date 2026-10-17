@@ -17,6 +17,28 @@ assistant picks the work up — Claude or Codex — continues from here instead 
 re-deriving it. **Whoever finishes a step edits this section in the same
 change.** If it disagrees with the repository, the repository is right.
 
+**2026-10-17 — page-reading research, after the library demo.** The owner
+asked how ChatGPT, Gemini, Claude and the open readers would read a page, to
+put the same page through them, and to copy the mechanics. Done and recorded
+in [`PAGE_READING_RESEARCH.md`](PAGE_READING_RESEARCH.md): four research
+reports (vendor mechanics, self-hostable readers, newspaper/microfilm practice,
+UGSpace discoverability) and a same-page probe (`scripts/mdcs_reader_probe.py`;
+raw outputs under `manuscript_project/evaluation/reader_probe/`). Facts that
+change this record: the Gemini failover key has **no credit** (`402`), so the
+configured failover is dead (EL-163); the demo claim "open source and in-house"
+is not true of the code — every page is read by OpenAI with Claude/Gemini
+failover; eight stored readings are pre-AI Tesseract gibberish (batch-0010
+pages 0108, 0341–0346; batch-0014 page 0001) and need re-reading; on a clean
+page three OpenAI readers conserve the character count to 0.1% and agree at
+0.00% CER, and all three return identical italic fragments; the production
+prompt halves the error against the one human-corrected page compared with a
+naive "transcribe this" prompt. No capability changed. Next, in order: credit
+the Gemini key, merge PR #52, add an Anthropic key and rerun the probe; type
+20 ground-truth pages (P0 item 5); then the acceptance gate, second-reader
+signal and paragraph-continuation flags (§7 of the research). Newspaper layout
+kinds, ALTO/METS output and an in-house reader (Surya 2 / dots.mocr on Modal)
+follow once the library's film-scanned pages arrive.
+
 **Current line of work:** prove the live cloud pipeline at progressively larger
 scales before entrusting it with a 700-page book.
 
