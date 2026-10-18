@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-117 — 2026-10-18 18:45 GMT — Claude — session-end
+
+- **Repository:** `docs/programme` at `26cdb5d` ("Merge remote-tracking branch 'origin/main' into docs/programme"), working tree 4 modified
+- **Done:** Owner: do the programme sequentially and in parallel with named, tagged agents, research how it is done elsewhere, implement all we can, then the ask-list. Ran it from an integration worktree (the shared checkout holds another window's hooks work): three scouts (scout-pdf-deposit, scout-film-newspaper, scout-gate-dewarp-inhouse → docs/SCOUT_*.md) and seven builders, each in its own worktree and PR, merged on the standing instruction: #64 ebook line editor, #65 searchable photographs + Dublin Core package, #66 acceptance gate + second reader, #67 ALTO/METS with vendored schemas (lxml added), #68 in-house reader (dots.mocr on Modal, provider inhouse; deploy is the owner's), #69 Sauvola + quadratic-baseline dewarp (stained page measures 4/8/8/7/7/5/2), #70 microfilm simulation on ten Chronicling America pages (frame recovery proven; the reader abandons the central columns of a seven-column page — EL-167; its boxes drift on the stained page — EL-168). Programme map and status in docs/PROGRAMME.md with the ask-list for Legon; BUILD_STATUS steps 46–52 (45 left to the hooks window); LIBRARY_PLAN §1/§3 updated.
+- **Verified:** Full suite on the merged main after every merge, last: 1764 passed, 232 subtests, 0 failed. Render health 200 through every redeploy observed. Not verified: the in-house reader against a live model; a live DSpace import of the package; the editor and Export in a real browser.
+- **Open / next:** Owner: modal deploy mdcs/cloud/reader_app.py and MDCS_INHOUSE_READER_APP; modal deploy for the book workers (prompt v8); Gemini credit or an OpenAI key on Render; send the ask-list to Legon. Next builds: column-by-column newspaper reading at full resolution (EL-167), then newspaper block kinds and XY-cut order, gate thresholds tuned on ground truth (scout §1), PDF/A-2b via pikepdf, the REST deposit route.
+- **Records updated:** docs/PROGRAMME.md; docs/SCOUT_PDF_DEPOSIT.md, docs/SCOUT_FILM_NEWSPAPER.md, docs/SCOUT_GATE_DEWARP_INHOUSE.md; docs/ERROR_LEARNING.md EL-167, EL-168; docs/BUILD_STATUS.md steps 46–52; docs/LIBRARY_PLAN.md.
+
 ## S-112 — 2026-10-18 06:58 GMT — Claude — session-end
 
 - **Repository:** `docs/calm-and-library-plan` at `133430d` ("Merge pull request #62 from NarhAyiku/feature/site-calm"), working tree 3 modified, 1 untracked
