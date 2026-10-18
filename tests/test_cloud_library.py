@@ -354,5 +354,141 @@ class RemoveBookTests(LibraryCase):
             library.remove_book("book-999")
 
 
+class PrintedLineCorrectionTests(LibraryCase):
+    """A block the reader gave the printed lines of is corrected line by
+    line, and the finished page is set from the corrected lines."""
+
+    LINES = ["Nkyerɛkyerɛmu a ɛdi kan, na ɛkyerɛ", "nea ɔkyerɛ-", "kyerɛfo no ka."]
+    PASSAGE = ["Ɔdomankoma,", "Nyankopɔn."]
+
+    def setUp(self) -> None:
+        super().setUp()
+        from mdcs.layout import join_printed_lines
+
+        self.reading = self.reading.model_copy(
+            update={
+                "blocks": [
+                    block.model_copy(
+                        update={
+                            "text": join_printed_lines(self.LINES),
+                            "lines": list(self.LINES),
+                        }
+                    )
+                    if block.id == "p1"
+                    else block
+                    for block in self.reading.blocks
+                ]
+                + [
+                    LayoutBlock(
+                        id="s1",
+                        kind="special_passage",
+                        order=5,
+                        text="\n".join(self.PASSAGE),
+                        lines=list(self.PASSAGE),
+                        role="verse",
+                    )
+                ]
+            }
+        )
+        self.row()["document"] = self.reading.model_dump(mode="json")
+
+    def corrected_block(self, block_id: str):
+        reading, correction = library.page_documents(self.row())
+        self.assertIsNotNone(correction)
+        return next(block for block in correction.blocks if block.id == block_id)
+
+    def test_the_editor_offers_the_lines_one_per_line(self) -> None:
+        blocks = {b.id: b for b in library.editable_blocks(self.reading)}
+        self.assertEqual(blocks["p1"].lines, self.LINES)
+        self.assertEqual(blocks["p1"].lines_text, "\n".join(self.LINES))
+        self.assertIsNone(blocks["p2"].lines)
+        self.assertEqual(blocks["p2"].lines_text, blocks["p2"].text)
+
+    def test_a_line_corrected_is_saved_as_lines_and_read_back_line_for_line(
+        self,
+    ) -> None:
+        from types import SimpleNamespace
+
+        from mdcs.complete_book import _item_from_block
+        from mdcs.layout import join_printed_lines, printed_lines
+
+        fixed = [self.LINES[0], "nea ɔkyerɛ-", "kyerɛfo no kae."]
+        # The box as the viewer hands it over: one string, a line per line,
+        # with a blank line that is dropped.
+        outcome = library.save_page_correction(
+            self.book_id, 1, {}, lines={"p1": "\n".join(fixed) + "\n\n"}
+        )
+        self.assertTrue(outcome.changed)
+        block = self.corrected_block("p1")
+        self.assertEqual(block.lines, fixed)
+        self.assertEqual(block.text, join_printed_lines(fixed))
+        self.assertEqual(block.text, "Nkyerɛkyerɛmu a ɛdi kan, na ɛkyerɛ nea ɔkyerɛkyerɛfo no kae.")
+        self.assertEqual(printed_lines(block.lines, block.text), block.lines)
+        self.assertIn(block.text, str(self.row()["corrected_text"]))
+
+        item = _item_from_block("PARAGRAPH", block.text, block)
+        self.assertEqual(item.lines, fixed)
+        geometry = SimpleNamespace(lines={"p1": [object(), object(), object()]})
+        placed = _item_from_block("PARAGRAPH", block.text, block, geometry)
+        self.assertTrue(placed.line_for_line)
+
+    def test_the_same_lines_again_write_nothing(self) -> None:
+        outcome = library.save_page_correction(
+            self.book_id, 1, {}, lines={"p1": "\n".join(self.LINES)}
+        )
+        self.assertFalse(outcome.changed)
+        self.assertIsNone(self.row()["correction"])
+
+    def test_a_changed_line_count_is_allowed(self) -> None:
+        four = ["Nkyerɛkyerɛmu a ɛdi", "kan, na ɛkyerɛ", "nea ɔkyerɛ-", "kyerɛfo no ka."]
+        library.save_page_correction(self.book_id, 1, {}, lines={"p1": four})
+        block = self.corrected_block("p1")
+        self.assertEqual(block.lines, four)
+        # The same prose, broken differently: the text is unchanged.
+        self.assertEqual(block.text, self.reading.blocks[1].text)
+
+    def test_a_set_off_passage_keeps_its_lines_as_lines(self) -> None:
+        library.save_page_correction(
+            self.book_id, 1, {}, lines={"s1": ["Ɔdomankoma,", "Nyankopɔn!"]}
+        )
+        block = self.corrected_block("s1")
+        self.assertEqual(block.text, "Ɔdomankoma,\nNyankopɔn!")
+        self.assertEqual(block.lines, ["Ɔdomankoma,", "Nyankopɔn!"])
+
+    def test_a_block_rewritten_whole_loses_lines_that_no_longer_add_up(
+        self,
+    ) -> None:
+        from mdcs.complete_book import _item_from_block
+
+        library.save_page_correction(self.book_id, 1, {"p1": "Rewritten whole."})
+        block = self.corrected_block("p1")
+        self.assertEqual(block.text, "Rewritten whole.")
+        self.assertIsNone(block.lines)
+        self.assertIsNone(_item_from_block("PARAGRAPH", block.text, block).lines)
+
+    def test_a_block_left_alone_keeps_its_lines(self) -> None:
+        library.save_page_correction(self.book_id, 1, {"p2": FIXED})
+        self.assertEqual(self.corrected_block("p1").lines, self.LINES)
+
+    def test_stale_lines_in_storage_are_dropped_on_the_way_back(self) -> None:
+        library.save_page_correction(self.book_id, 1, {"p2": FIXED})
+        stored = self.row()["correction"]
+        for block in stored["blocks"]:
+            if block["id"] == "p1":
+                block["lines"] = ["Some other", "telling entirely."]
+        block = self.corrected_block("p1")
+        self.assertIsNone(block.lines)
+        self.assertIsNone(
+            next(b for b in library.editable_blocks(
+                library.page_documents(self.row())[1]
+            ) if b.id == "p1").lines
+        )
+
+    def test_a_line_block_the_page_does_not_have_is_refused(self) -> None:
+        with self.assertRaises(library.CorrectionError) as caught:
+            library.build_correction(self.reading, {}, lines={"zz": ["x"]})
+        self.assertIn("zz", str(caught.exception))
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

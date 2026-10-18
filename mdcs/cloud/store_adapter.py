@@ -55,7 +55,7 @@ from mdcs.core import (
     utc_now,
 )
 from mdcs.complete_book import NOTICE_CHECK, NOTICE_HANDLED, NOTICE_RECORD, Notice
-from mdcs.layout import LayoutDocument, layout_to_plain_text
+from mdcs.layout import LayoutDocument, keep_agreeing_lines, layout_to_plain_text
 
 #: The one batch a cloud book becomes. ``batch_workspace()`` maps this id to
 #: the store root itself, so the book's settings file lands beside the
@@ -282,12 +282,16 @@ def _document_from_row(
             f"unexpected shape ({type(value).__name__})."
         )
     try:
-        return LayoutDocument.model_validate(value)
+        document = LayoutDocument.model_validate(value)
     except ValueError as exc:
         raise CloudBookError(
             f"Page {row.get('page_number')} holds a {what} that does not "
             f"match the structured page format: {exc}"
         ) from exc
+    # A block's printed lines are served only while they still add up to
+    # its text, so the finished page is never set from lines a correction
+    # rewrote away.
+    return keep_agreeing_lines(document)
 
 
 def _page_record(

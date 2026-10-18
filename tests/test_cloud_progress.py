@@ -522,6 +522,63 @@ class CorrectionTests(DashboardCase):
         app = self.open_editor()
         self.assertNotIn("Use the reader's text again", self.labels(app))
 
+    LINES = ["Nkyerɛkyerɛmu a ɛdi", "kan no."]
+
+    def with_printed_lines(self) -> None:
+        """Page 1 read again, its first paragraph with the lines printed."""
+        from mdcs.layout import join_printed_lines
+
+        document = self.document.model_copy(
+            update={
+                "blocks": [
+                    block.model_copy(
+                        update={
+                            "text": join_printed_lines(self.LINES),
+                            "lines": list(self.LINES),
+                        }
+                    )
+                    if block.id == "p1"
+                    else block
+                    for block in self.document.blocks
+                ]
+            }
+        )
+        self.database.write_page_result(
+            book_id=self.book_id,
+            page_number=1,
+            text="\n\n".join(block.text for block in document.blocks),
+            document=document.model_dump(mode="json"),
+            image_key=objects.page_image_key(self.book_id, 1),
+            provider="openai",
+            model="gpt-5.6-terra",
+            word_count=7,
+            unclear_count=1,
+        )
+
+    def test_a_section_with_printed_lines_is_edited_line_by_line(self) -> None:
+        self.with_printed_lines()
+        app = self.open_editor()
+        box = self.box(app, "Paragraph 1")
+        self.assertTrue(box.label.endswith("Printed lines — one per line"))
+        self.assertEqual(box.value, "\n".join(self.LINES))
+        # The unclear paragraph has no lines and is edited whole, as before.
+        self.assertEqual(self.box(app, "Paragraph 2").value, self.GAP)
+        captions = " ".join(caption.value for caption in app.caption)
+        self.assertIn("kept as printed", captions)
+
+        box.set_value("Nkyerɛkyerɛmu a ɛdi\nkan nso.\n").run()
+        app.button(key=f"cloud_page_save_{self.book_id}_1").click().run()
+        self.assertEqual(list(app.exception), [])
+        correction = self.row()["correction"]
+        first = next(b for b in correction["blocks"] if b["id"] == "p1")
+        self.assertEqual(first["lines"], ["Nkyerɛkyerɛmu a ɛdi", "kan nso."])
+        self.assertEqual(first["text"], "Nkyerɛkyerɛmu a ɛdi kan nso.")
+        # Opened again, the editor shows the corrected lines, still one per line.
+        app = self.open_editor(app)
+        self.assertEqual(
+            self.box(app, "Paragraph 1").value, "Nkyerɛkyerɛmu a ɛdi\nkan nso."
+        )
+
     def test_a_failed_page_offers_no_editor(self) -> None:
         self.database.write_page_failure(
             book_id=self.book_id, page_number=2, error="refused"
