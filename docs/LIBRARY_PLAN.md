@@ -11,6 +11,10 @@ every claim below are in [`PAGE_READING_RESEARCH.md`](PAGE_READING_RESEARCH.md)
 
 ## 1. What MDCS does today that already serves them
 
+*2026-10-18:* items 8, 9, 10, 13 and 14 below now exist (PRs #64–#70: searchable
+photographs, Dublin Core, ALTO and METS, the acceptance gate, the second reader,
+frame recovery and the newspaper simulation); 1–7, 11 and 12 remain.
+
 - Reads a photographed or scanned page into structured text with Ghanaian
   characters preserved, keeps uncertain spans marked, and sets a finished
   page line for line beside the photograph.
@@ -78,6 +82,10 @@ every claim below are in [`PAGE_READING_RESEARCH.md`](PAGE_READING_RESEARCH.md)
     handle redirect); tell them.
 
 ## 3. What to ask the library for
+
+Updated 2026-10-18 after the programme (`PROGRAMME.md`): the full ask-list,
+in blocking order, is in `PROGRAMME.md` § "What the simulation could not
+settle". In short:
 
 - Three to five scanned frames from one reel, as they come off the scanner
   (TIFF or the PDF they already make), with the reel's reduction ratio if

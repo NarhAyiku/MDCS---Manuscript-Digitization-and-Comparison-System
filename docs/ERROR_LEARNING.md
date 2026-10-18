@@ -5066,3 +5066,47 @@ close-up-check failure.
   ink mask), the typeface, and the printed-book product's viewer editor,
   which edits blocks whole (its corrections drop lines that no longer
   agree, which is safe but loses the line endings of an edited block).
+
+## EL-167 — On a seven-column newspaper page the reader kept the first column and gave up the rest (2026-10-18)
+
+- **Date:** 2026-10-18
+- **Status:** Open — measured; the fix is the next build
+- **Area:** Reading (`mdcs/vlm.py`), the film simulation (`scripts/mdcs_film_sim.py`, `mdcs/film_score.py`)
+- **Observation:** The microfilm simulation (PR #70) read a clean 1890
+  seven-column page (Richmond Planet, 2000 px long edge, gpt-5.6-terra):
+  bag-of-words F1 0.48, chunk F1 0.37, coverage 0.29, three fatal column
+  merges. The reader returned the first column and the advertisements in
+  full, then one ⟦unclear⟧ block half the page wide saying the central
+  columns were "not reliably legible at the supplied image resolution". A
+  six-column page with a photograph (Washington Bee) scored 0.92 / 0.92.
+  Separately: the row-projection skew cue the straightener uses has no
+  usable peak on a many-column page (up to 2° out); the column-projection
+  cue agrees to 0.2° on real pages.
+- **Learning:** At 2000 px a seven-column broadsheet gives each column
+  under 300 px; the model's own words name the limit. A newspaper page is
+  read column by column at full resolution (tile by the detected columns,
+  read each tile, keep the column order), not as one picture. Skew on such
+  pages is measured along the columns, not the rows.
+- **Prevention / next check:** `scripts/mdcs_film_sim.py read` on pages 1,
+  3 and 7 after the column-wise reader exists; target bag-of-words F1 above
+  0.85 on the Planet page with zero fatal merges.
+
+## EL-168 — The reader's boxes sat a line or two below the text on the stained page (2026-10-18)
+
+- **Date:** 2026-10-18
+- **Status:** Recorded; mitigated by the untrusted-box rule (EL-166) and the measurement (PR #69)
+- **Area:** Reading boxes (`mdcs/vlm.py` prompt), `mdcs/line_geometry.py`
+- **Observation:** While proving the dewarp, the overlay of the prompt v8
+  reading of the stained paste-up showed every paragraph's box drawn one to
+  two lines below its text, and the two foot paragraphs' boxes below the
+  page's text entirely; the earlier reading's boxes matched the page. With
+  the right boxes the new measurement finds every line (4/8/8/7/7/5/2).
+- **Learning:** The reader's boxes are hints and drift on a hard page; the
+  measurement must not depend on their exact top. The line finder already
+  searches a padded box; the planner already distrusts a box that cannot
+  hold its lines. What remains is to anchor a block's search region to the
+  measured lines nearest its box rather than to the box alone, and to
+  compare box drift across readings as a gate signal.
+- **Prevention / next check:** `scripts/mdcs_measure_check.py` with
+  `--printed-from` on the stained page; a drift test once the column-wise
+  reader lands.

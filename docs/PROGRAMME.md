@@ -55,7 +55,44 @@ Updated by the integrator as reports land.
 | `build-pdf-layer` | merged — PR #65 at 1c8faba; 1639 tests |
 | `build-gate` | merged — PR #66 at 32a9c12; 1662 tests on its branch |
 | `build-ebook-lines` | merged — PR #64 at 56f386c; 1633 tests |
-| `build-dewarp` | running (from the scout report) |
-| `build-film-sim` | running (from the scout report) |
-| `build-alto-mets` | running (from the scout report) |
-| `build-inhouse-reader` | running (from the scout report) |
+| `build-dewarp` | merged — PR #69 at 1335e2e; the stained page measures 4/8/8/7/7/5/2 |
+| `build-film-sim` | merged — PR #70 at 974183b; gutter within 0.35 %, skew under 0.11° on nine of ten; the reader abandons the central columns of a seven-column page |
+| `build-alto-mets` | merged — PR #67 at 205013c; 1674 tests on its branch |
+| `build-inhouse-reader` | merged — PR #68 at 80b9acc; 1702 tests on its branch; live run needs the owner's modal deploy |
+
+## What the simulation could not settle: the ask-list for Legon
+
+Everything above was built without a page from the library. These are the
+questions only their material answers, in the order they block work:
+
+1. **Three to five frames from one reel, as scanned** (TIFF or their PDF),
+   with the reel's reduction ratio if known. Settles: polarity and density
+   of their film, whether their frames are two-up, the real resolution per
+   page, and whether their scanner's output needs the crop the simulation
+   needed. Without it the gutter and polarity code is tested on synthetic
+   frames only.
+2. **The OCR they currently get for those same frames.** Settles: what
+   "misses text" means — columns abandoned (the failure we reproduced on
+   Chronicling America), headlines merged, or characters wrong — and the
+   bar to beat.
+3. **Three deteriorating manuscript pages, photographed flat under even
+   light**, and the same pages on a flatbed if they have one. Settles: how
+   their paper behaves under Sauvola and the dewarp, and whether their
+   capture needs a copy stand.
+4. **One UGSpace item they consider well described**, and whether they
+   want page-level or article-level items. Settles: the Dublin Core
+   values the package writes and the grain of the deposit.
+5. **How they import**: will an administrator run the SAF batch import,
+   or should the app deposit through the REST API under a submitter
+   account? Settles which of the two built routes to finish and test
+   against their instance.
+6. **Who checks readings against the photograph, and how many pages a
+   week.** Settles whether the gate and second reader run strict (reject)
+   or advisory (flag), and the review workload the editor must carry.
+7. **Ten minutes with whoever runs UGSpace** to fix the http handle
+   redirect (`ugspace.ug.edu.ghhandle`), which breaks every legacy citation
+   link, including the ones Google Scholar is given.
+
+Not needed from them: anything about AI search engines (UGSpace is already
+crawlable), raw two-up frames for development (synthesised), or sample
+newspapers for development (Chronicling America serves).
