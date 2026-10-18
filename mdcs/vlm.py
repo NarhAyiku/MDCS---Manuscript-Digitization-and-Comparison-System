@@ -27,11 +27,13 @@ import os
 import re
 import time
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Mapping
+from typing import TYPE_CHECKING, Any, Literal, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+
+from mdcs.reading_gate import ReadingRejected, assess_reading, reading_gate_enabled
 
 
 if TYPE_CHECKING:
@@ -447,6 +449,21 @@ class VLMParseError(VLMResponseError):
     """Raised when structured output is absent or fails local validation."""
 
 
+class VLMReadingRejectedError(VLMResponseError):
+    """Raised when the acceptance gate rejects a reading (``mdcs.reading_gate``).
+
+    The response arrived whole and parsed, but it is not plausibly the
+    page: it repeats itself, or it is empty while the photograph carries
+    lines of text. It is treated like any other unusable response, so the
+    same service is tried once more at high reasoning effort and then the
+    other configured services.
+    """
+
+    def __init__(self, message: str, findings: Sequence[Any] = ()) -> None:
+        super().__init__(message)
+        self.findings = tuple(findings)
+
+
 @dataclass(frozen=True)
 class PreparedImage:
     """Transient API-ready PNG plus non-sensitive provenance."""
@@ -515,6 +532,9 @@ class VLMProcessingResult:
     verification_error: str | None = None
     provider: str = "openai"
     straighten_applied: dict[str, float] = field(default_factory=dict)
+    #: What the acceptance gate measured and found (``mdcs.reading_gate``):
+    #: finding names, counts and messages, never the page's text.
+    reading_gate: dict[str, Any] = field(default_factory=dict)
 
     def metadata(self) -> dict[str, Any]:
         """Return JSON-safe metadata without the image or document payload."""
@@ -536,6 +556,7 @@ class VLMProcessingResult:
             "prepared_height": self.prepared_height,
             "usage": self.usage,
             "latency_seconds": self.latency_seconds,
+            "reading_gate": self.reading_gate,
             "verification": {
                 "response_id": self.verification_response_id,
                 "request_fingerprint": self.verification_request_fingerprint,
@@ -1856,6 +1877,35 @@ def _with_line_geometry(
         return document
 
 
+def _gated_reading(
+    document: "LayoutDocument", prepared: PreparedImage, extraction: Any
+) -> tuple["LayoutDocument", dict[str, Any]]:
+    """The document once the acceptance gate has seen it, and what it found.
+
+    The gate (``mdcs.reading_gate.assess_reading``) looks at the parsed
+    reading beside the prepared photograph. A hard finding — the reading
+    repeats itself, or is empty while the photograph shows lines of text —
+    becomes :class:`VLMReadingRejectedError`, which the caller treats like
+    any other failed response. Soft findings are already on the returned
+    document as warnings and review marks. ``MDCS_READING_GATE=off`` skips
+    the gate; so does a document without blocks (the test fakes).
+    """
+    if not reading_gate_enabled() or getattr(document, "blocks", None) is None:
+        return document, {}
+    try:
+        verdict = assess_reading(
+            document,
+            incomplete=False,
+            image=base64.b64decode(prepared.base64_data),
+            extraction=extraction,
+        )
+    except ReadingRejected as exc:
+        raise VLMReadingRejectedError(
+            str(exc), findings=[item.to_dict() for item in exc.findings]
+        ) from exc
+    return verdict.document, verdict.to_dict()
+
+
 def _schema_prompt_task(
     schema: Mapping[str, Any], language_hint: str | None = None
 ) -> str:
@@ -2040,6 +2090,7 @@ def _process_manuscript_claude(
             "The structured manuscript layout could not be reconstructed."
         ) from exc
     document = _with_line_geometry(document, prepared)
+    document, reading_gate = _gated_reading(document, prepared, parsed)
 
     return VLMProcessingResult(
         extraction=parsed,
@@ -2061,6 +2112,7 @@ def _process_manuscript_claude(
         latency_seconds=latency_seconds,
         provider="claude",
         straighten_applied=prepared.straighten_applied,
+        reading_gate=reading_gate,
     )
 
 
@@ -2258,6 +2310,7 @@ def _process_manuscript_gemini(
             "The structured manuscript layout could not be reconstructed."
         ) from exc
     document = _with_line_geometry(document, prepared)
+    document, reading_gate = _gated_reading(document, prepared, parsed)
 
     return VLMProcessingResult(
         extraction=parsed,
@@ -2279,6 +2332,7 @@ def _process_manuscript_gemini(
         latency_seconds=latency_seconds,
         provider="gemini",
         straighten_applied=prepared.straighten_applied,
+        reading_gate=reading_gate,
     )
 
 
@@ -2427,6 +2481,7 @@ def _process_manuscript_openai(
             "The structured manuscript layout could not be reconstructed."
         ) from exc
     document = _with_line_geometry(document, prepared)
+    document, reading_gate = _gated_reading(document, prepared, parsed)
 
     verification: VLMVerificationResult | None = None
     verification_error: str | None = None
@@ -2492,6 +2547,7 @@ def _process_manuscript_openai(
         verification_error=verification_error,
         provider="openai",
         straighten_applied=prepared.straighten_applied,
+        reading_gate=reading_gate,
     )
 
 
@@ -2558,6 +2614,11 @@ def select_vlm_fallback_providers(
     return tuple(ordered)
 
 
+#: Efforts from which the gate's retry steps up to "high"; a reading already
+#: made at high effort or above goes straight to the other services.
+_EFFORTS_BELOW_HIGH = frozenset({"none", "low", "medium"})
+
+
 def process_manuscript_vlm(
     image_path: Path | str,
     *,
@@ -2614,7 +2675,11 @@ def process_manuscript_vlm(
     )
     selected_provider = select_vlm_provider(provider, secrets=secrets)
 
-    def run(active_provider: VLMProvider, use_client: Any | None) -> VLMProcessingResult:
+    def run(
+        active_provider: VLMProvider,
+        use_client: Any | None,
+        effort: ReasoningEffort = selected_effort,
+    ) -> VLMProcessingResult:
         if active_provider == "gemini":
             return _process_manuscript_gemini(
                 image_path,
@@ -2624,7 +2689,7 @@ def process_manuscript_vlm(
                 secrets=secrets,
                 model=model if active_provider == selected_provider else None,
                 image_detail=image_detail,
-                reasoning_effort=selected_effort,
+                reasoning_effort=effort,
                 rotation=rotation,
                 max_long_edge=max_long_edge,
                 max_output_tokens=max_output_tokens,
@@ -2641,7 +2706,7 @@ def process_manuscript_vlm(
                 secrets=secrets,
                 model=model if active_provider == selected_provider else None,
                 image_detail=image_detail,
-                reasoning_effort=selected_effort,
+                reasoning_effort=effort,
                 rotation=rotation,
                 max_long_edge=max_long_edge,
                 max_output_tokens=max_output_tokens,
@@ -2658,7 +2723,7 @@ def process_manuscript_vlm(
             model=model if active_provider == selected_provider else None,
             high_accuracy=high_accuracy,
             image_detail=image_detail,
-            reasoning_effort=selected_effort,
+            reasoning_effort=effort,
             rotation=rotation,
             max_long_edge=max_long_edge,
             max_output_tokens=max_output_tokens,
@@ -2669,8 +2734,40 @@ def process_manuscript_vlm(
             language_hint=language_hint,
         )
 
+    def first_attempt() -> VLMProcessingResult:
+        """The chosen service's reading, tried once more if the gate rejects it.
+
+        A reading the acceptance gate rejects, or one the service cut
+        short, is read again on the same service at high reasoning effort
+        before the page goes to the other services — the retry ladder of
+        ``docs/PAGE_READING_RESEARCH.md`` §7, item 3. The original verdict
+        is the one surfaced when the second attempt fails too.
+        """
+        try:
+            return run(selected_provider, client)
+        except (VLMReadingRejectedError, VLMIncompleteResponseError) as rejected:
+            if (
+                not reading_gate_enabled()
+                or selected_effort not in _EFFORTS_BELOW_HIGH
+            ):
+                raise
+            try:
+                result = run(selected_provider, client, "high")
+            except VLMError:
+                raise rejected from None
+            if isinstance(result, VLMProcessingResult):
+                result = replace(
+                    result,
+                    reading_gate={
+                        **result.reading_gate,
+                        "retried_at_high_effort": True,
+                        "first_attempt": str(rejected)[:300],
+                    },
+                )
+            return result
+
     try:
-        return run(selected_provider, client)
+        return first_attempt()
     except VLMImageError:
         # The photograph itself is the problem; another service cannot help.
         raise
@@ -2718,6 +2815,7 @@ __all__ = [
     "VLMIncompleteResponseError",
     "VLMRefusalError",
     "VLMParseError",
+    "VLMReadingRejectedError",
     "resolve_openai_api_key",
     "resolve_claude_api_key",
     "resolve_gemini_api_key",
