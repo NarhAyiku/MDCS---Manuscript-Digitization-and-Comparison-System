@@ -65,7 +65,7 @@ class EbookStudioTests(unittest.TestCase):
     def test_manuscript_url_has_no_ebook_switch(self) -> None:
         app = self._app("manuscript")
         self.assertEqual(list(app.exception), [])
-        self.assertEqual(app.title[0].value, "Overview")
+        self.assertEqual(app.title[0].value, "Batch 1")
         self.assertEqual(app.query_params.get("app"), ["manuscript"])
         sidebar_keys = {button.key for button in app.sidebar.button}
         self.assertNotIn("open_ebook_studio", sidebar_keys)
@@ -77,7 +77,7 @@ class EbookStudioTests(unittest.TestCase):
 
         app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
         self.assertEqual(list(app.exception), [])
-        self.assertEqual(app.title[0].value, "Overview")
+        self.assertEqual(app.title[0].value, "Batch 1")
         self.assertNotIn("Choose your path", [t.value for t in app.title])
 
     def test_starting_an_ebook_creates_its_own_described_batch(self) -> None:
@@ -130,7 +130,7 @@ class EbookStudioTests(unittest.TestCase):
 
         manuscript_app = self._app("manuscript")
         self.assertEqual(list(manuscript_app.exception), [])
-        self.assertEqual(manuscript_app.title[0].value, "Overview")
+        self.assertEqual(manuscript_app.title[0].value, "Batch 1")
 
         from mdcs.core import ProjectStore
 

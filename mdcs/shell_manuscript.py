@@ -92,7 +92,8 @@ def render(store: ProjectStore) -> None:
             remembered if remembered in batch_ids else batch_ids[0]
         )
 
-    st.sidebar.caption("BATCH")
+    # Above the fold: which batch, which page, and two counts. Everything
+    # else about the batch sits below the workspace choice.
     selected_batch_id = st.sidebar.selectbox(
         "Current batch",
         batch_ids,
@@ -103,10 +104,7 @@ def render(store: ProjectStore) -> None:
             f"{'page' if page_counts[batch_id] == 1 else 'pages'}"
         ),
         label_visibility="collapsed",
-        help=(
-            "Only the selected batch appears in review, comparison, and "
-            "downloads."
-        ),
+        help="Only this batch is shown on every page.",
     )
     if selected_batch_id != store.active_batch_id():
         store.select_batch_for_product(
@@ -117,19 +115,25 @@ def render(store: ProjectStore) -> None:
 
     selected_batch = batch_by_id[selected_batch_id]
     selected_page_count = page_counts[selected_batch_id]
+
+    section = st.sidebar.radio(
+        "Main navigation",
+        NAVIGATION,
+        key="navigation",
+        label_visibility="collapsed",
+    )
+
+    pages = store.pages()
+    reviewed_count = sum(bool(page.get("source_checked")) for page in pages)
+    page_word = "page" if len(pages) == 1 else "pages"
     st.sidebar.caption(
-        batch_admin.describe(
-            store,
-            selected_batch,
-            noun="batch",
-            page_count=selected_page_count,
-        )
+        f"{len(pages)} {page_word} imported · {reviewed_count} checked"
     )
 
     if st.sidebar.button(
         "＋ New Batch",
         width="stretch",
-        help="Start a separate empty group of pages for upload and review.",
+        help="Start a separate, empty batch of pages.",
     ):
         batch = store.create_batch(
             description=(
@@ -139,7 +143,7 @@ def render(store: ProjectStore) -> None:
         )
         clear_batch_session(PRODUCT_MANUSCRIPT)
         st.session_state["manuscript_pending_batch_selection"] = batch["id"]
-        st.session_state["navigation"] = "Import & Review"
+        st.session_state["pending_navigation"] = "Import & Review"
         st.rerun()
 
     def _notice(level: str, message: str) -> None:
@@ -195,22 +199,8 @@ def render(store: ProjectStore) -> None:
         else:
             st.sidebar.error(batch_notice["message"], icon="⚠️")
 
-    st.sidebar.caption("WORKSPACE")
-    section = st.sidebar.radio(
-        "Main navigation",
-        NAVIGATION,
-        key="navigation",
-        label_visibility="collapsed",
-    )
     st.sidebar.divider()
     appearance.render_control(what="workspace")
-    st.sidebar.divider()
-    pages = store.pages()
-    reviewed_count = sum(bool(page.get("source_checked")) for page in pages)
-    page_word = "page" if len(pages) == 1 else "pages"
-    reviewed_word = "page" if reviewed_count == 1 else "pages"
-    st.sidebar.caption(f"{len(pages)} {page_word} imported")
-    st.sidebar.caption(f"{reviewed_count} {reviewed_word} source-checked")
     render_account_controls()
 
     try:

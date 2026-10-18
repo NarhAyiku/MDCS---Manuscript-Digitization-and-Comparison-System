@@ -132,7 +132,7 @@ def _render_reading_estimate(
     suggested_pages: int,
 ) -> None:
     """Show cost and duration before any page photograph is transmitted."""
-    with st.expander("Plan the reading · cost and time", expanded=True):
+    with st.expander("Plan the reading · cost and time", expanded=False):
         planned_pages = int(
             st.number_input(
                 "How many pages will be read?",
@@ -143,10 +143,7 @@ def _render_reading_estimate(
                 value=max(1, min(int(suggested_pages), 5_000)),
                 step=1,
                 key=f"book_estimate_pages_{batch_id}",
-                help=(
-                    "Use the number of page photographs, including covers "
-                    "and front matter. This calculation sends nothing."
-                ),
+                help="Count covers and front matter too. Nothing is sent.",
             )
         )
         model = str(diagnostics.get("model") or "")
@@ -183,21 +180,16 @@ def _render_reading_estimate(
             format_duration(estimate.typical_seconds),
             help="Six pages are read concurrently during a large run.",
         )
-        st.caption(
-            f"Cost: {format_cost_range(estimate)}. Time: "
-            f"{format_time_range(estimate)}. Keep at least the top of the "
-            "cost range available so a dense page or retry cannot stop the "
-            "book halfway through."
-        )
         evidence = (
             f"{shape.sample_size} saved e-book page readings"
             if shape.source == "measured"
             else "the conservative MDCS pilot default"
         )
         st.caption(
-            f"Basis: {evidence}; six parallel readers; price reference "
-            f"checked {RATES_RECORDED_ON}. This is a planning estimate. It "
-            "does not inspect or transmit the pages."
+            f"Cost {format_cost_range(estimate)}; time "
+            f"{format_time_range(estimate)}. Keep the top of the cost range "
+            f"available. Based on {evidence}, prices checked "
+            f"{RATES_RECORDED_ON}; an estimate, and nothing is sent."
         )
 
         cost_line = format_cost_range(estimate)
@@ -240,14 +232,9 @@ def _open_batch(batch_id: str) -> None:
 def _render_book_chooser(store: ProjectStore) -> None:
     """Shown until an e-book batch is active: open an e-book or start one."""
     st.markdown(
-        "Bring photographs of every page of a hard-copy book — cover to "
-        "cover, in any order, a thousand pages if you have them. Each page "
-        "is read at full accuracy, the flow of the book is worked out, the "
-        "pages are numbered exactly the way the original is numbered, the "
-        "table of contents is rebuilt properly, and you download a "
-        "finished e-book as Word or PDF that looks just like the book you "
-        "photographed. You preview everything and can fix any page before "
-        "downloading."
+        "Photograph every page, in any order. The pages are read, put in "
+        "order and numbered as the book numbers them; check any page you "
+        "like, then download the e-book as Word or PDF."
     )
     books = _book_batches(store)
     if books:
@@ -276,10 +263,7 @@ def _render_book_chooser(store: ProjectStore) -> None:
                     store.select_batch_for_product(PRODUCT_EBOOK, batch["id"])
                     _open_batch(batch["id"])
     else:
-        st.info(
-            "You have no e-books yet. Start one below, then add the "
-            "photographs of the book you want as a soft copy."
-        )
+        st.info("No e-books yet. Start one below.")
     if st.button(
         "＋ Start a new e-book",
         key="start_new_book",
@@ -334,9 +318,8 @@ def _render_background_panel(
     )
     if status["running"]:
         st.info(
-            f"The book is being read in the background: {accurate} of "
-            f"{total} pages are done. Reading keeps going even if you "
-            "close the browser or restart the app — come back any time."
+            f"Reading in the background: {accurate} of {total} pages done. "
+            "It carries on if you close the browser."
         )
         if total:
             st.progress(accurate / total)
@@ -349,15 +332,11 @@ def _render_background_panel(
         if st.button("Refresh progress", key="book_refresh_progress"):
             st.rerun()
     else:
-        st.success(
-            f"The background reading has finished: {accurate} of {total} "
-            "pages have an accurate reading."
-        )
+        st.success(f"Reading finished: {accurate} of {total} pages read.")
         if accurate < total:
             st.warning(
-                f"{total - accurate} page(s) do not have an accurate "
-                "reading yet — use “Read the remaining pages” below to "
-                "retry them."
+                f"{total - accurate} page(s) still to read — press "
+                "“Read the remaining pages” below."
             )
         if st.button("Dismiss", key="book_dismiss_background_read"):
             dismiss_background_read(store.root, channel=BACKGROUND_CHANNEL)
@@ -610,10 +589,8 @@ def _render_downloads(
 ) -> None:
     st.markdown("### 4 · Download the e-book")
     st.caption(
-        "The finished files are set as a bound book: trade-book pages, "
-        "binding margins, readable serif type, chapter openings, running "
-        "heads, folios, contents, and footnotes. Word stays editable; PDF "
-        "is ready to read, share, or print."
+        "Set as a bound book. Word stays editable; PDF is ready to read or "
+        "print. The photographs are not included."
     )
     settings = load_book_settings(store, batch_id)
     regenerate_toc = st.toggle(
@@ -621,26 +598,19 @@ def _render_downloads(
         value=bool(settings.get("regenerate_toc", True)),
         key="book_regenerate_toc",
         help=(
-            "On: the contents page is rebuilt in its place from the "
-            "actual chapter headings, so its numbers always match. Off: "
-            "the photographed contents page is reproduced word for "
-            "word, exactly as provided."
+            "On: the contents page is rebuilt from the chapter headings, so "
+            "its numbers match. Off: the photographed contents page is kept "
+            "word for word."
         ),
     )
     if regenerate_toc != bool(settings.get("regenerate_toc", True)):
         settings["regenerate_toc"] = regenerate_toc
         save_book_settings(store, batch_id, settings)
         st.rerun()
-    st.caption(
-        "The finished edition contains clean typeset pages only. Source "
-        "photographs stay in the studio for checking and are not placed in "
-        "the Word or PDF download."
-    )
     if draft.unread_count or draft.rough_count:
         st.warning(
-            "Some pages are not accurately read yet — the downloads "
-            "would carry gaps or rough text. Reading the remaining pages "
-            "first is recommended."
+            "Some pages are not read yet, so the files would have gaps. "
+            "Read the remaining pages first."
         )
     if st.button(
         "Prepare the book files",
@@ -669,10 +639,7 @@ def _render_downloads(
     if not files:
         return
     if files.get("title") != draft.title:
-        st.caption(
-            "The prepared files used an earlier title — prepare them "
-            "again to pick up your latest changes."
-        )
+        st.caption("The title changed — prepare the files again.")
     word_column, pdf_column = st.columns(2)
     with word_column:
         if "docx" in files:
@@ -706,10 +673,8 @@ def _render_downloads(
 def render(store: ProjectStore) -> None:
     st.title("E-Book Studio")
     st.markdown(
-        '<p class="mdcs-subtitle">Turn your hard copy book into an '
-        "e-book. Photographs of the book in — a finished, ordered, "
-        "numbered e-book out, as Word or PDF. Preview everything and fix "
-        "any page before downloading.</p>",
+        '<p class="mdcs-subtitle">Photographs of a hard-copy book in; a '
+        "finished e-book out, as Word or PDF.</p>",
         unsafe_allow_html=True,
     )
 
@@ -733,27 +698,20 @@ def render(store: ProjectStore) -> None:
         "Choose the photographs of the book",
         accept_multiple_files=True,
         key=f"complete_book_uploads_{nonce}",
-        help=(
-            "Add the whole book at once. The order does not matter — the "
-            "analysis arranges the pages by what they say."
-        ),
+        help="The whole book at once, in any order.",
     )
     if diagnostics["ready"]:
         consent = st.checkbox(
             "I authorize accurate reading of this e-book's page "
             "photographs.",
             key="complete_book_ai_consent",
-            help=(
-                "Reading starts only after you press the button below. "
-                "The photographs stay in this e-book batch and the saved "
-                "result remains yours to review."
-            ),
+            help="Reading starts only when you press the button below.",
         )
     else:
         consent = False
         st.error(
-            f"{diagnostics['message']} The photographs can still be "
-            "added now and read once the AI reader is set up."
+            f"{diagnostics['message']} You can add the photographs now and "
+            "read them once the reader is set up."
         )
     stored_pages = store.pages(batch_id)
     stored_unread = pages_needing_reading(
@@ -793,9 +751,8 @@ def render(store: ProjectStore) -> None:
     )
     if reader_busy_elsewhere:
         st.warning(
-            "Another e-book is being read in the background. You can add "
-            "these photographs now; their reading can start after that "
-            "e-book finishes."
+            "Another e-book is being read. Add these photographs now; "
+            "their reading can start once it finishes."
         )
     page_word = "page" if chosen_pages == 1 else "pages"
     add_clicked = st.button(
@@ -854,10 +811,7 @@ def render(store: ProjectStore) -> None:
             # results stay visible.
             _start_reading(store, batch_id)
         elif added:
-            st.info(
-                "Reading has not started yet — use the reading control "
-                "when the reader is available and authorized."
-            )
+            st.info("Not read yet — tick the box above, then read below.")
             st.rerun()
 
     background_status = background_read_status(
@@ -870,7 +824,7 @@ def render(store: ProjectStore) -> None:
 
     pages = store.pages(batch_id)
     if not pages:
-        st.caption("The book has no photographs yet — add them above.")
+        st.caption("No photographs yet — add them above.")
         return
 
     # 2 · Read ------------------------------------------------------------
@@ -887,38 +841,31 @@ def render(store: ProjectStore) -> None:
         and background_status.get("running")
         and background_status.get("batch_id") != batch_id
     )
-    st.markdown("### 2 · Reading")
+    st.markdown("### 2 · Read the pages")
     read_count = len(pages) - len(unread)
-    st.caption(
-        f"{read_count} of {len(pages)} pages have a full-accuracy reading."
-    )
+    st.caption(f"{read_count} of {len(pages)} pages read.")
     if unread and not background_running:
         if st.button(
             f"Read the remaining {len(unread)} page(s) accurately",
             key="complete_book_read_remaining",
+            type="primary",
             width="stretch",
             disabled=(
                 not (diagnostics["ready"] and consent)
                 or another_book_running
             ),
-            help=(
-                "Runs the full-accuracy AI reading for every page that "
-                "does not have one yet. Tick the consent box above first."
-            ),
+            help="Tick the box above first.",
         ):
             _start_reading(store, batch_id)
 
     if unread or background_running:
-        st.info(
-            "The preview below fills in as pages are read. Come back to "
-            "this section once reading has finished for the final result."
-        )
+        st.caption("The preview below fills in as pages are read.")
 
     # 3 · Understand, preview, fix ---------------------------------------
     _auto_arrange(store, batch_id)
     draft = build_book_draft(store, batch_id)
 
-    st.markdown("### 3 · Preview the book and fix anything")
+    st.markdown("### 3 · Check the book")
     settings = load_book_settings(store, batch_id)
     detail_columns = st.columns(2)
     with detail_columns[0]:
@@ -965,11 +912,7 @@ def render(store: ProjectStore) -> None:
     if st.button(
         "Arrange the pages by their content again",
         key="complete_book_rearrange",
-        help=(
-            "Re-runs the ordering analysis over every page — useful "
-            "after re-reading pages or fixing text. Your manual moves "
-            "are replaced by the new proposal."
-        ),
+        help="Orders every page afresh; your manual moves are replaced.",
     ):
         proposal = propose_store_sequence(store)
         if proposal.changed:
@@ -991,9 +934,8 @@ def render(store: ProjectStore) -> None:
             f"Table of contents · {len(draft.toc)} entries", expanded=False
         ):
             st.caption(
-                "Generated from the chapter headings found on the pages; "
-                "the numbers are the original book's page numbers. It is "
-                "rebuilt automatically as you fix pages."
+                "From the chapter headings, with the book's own page "
+                "numbers; rebuilt as you fix pages."
             )
             st.table(
                 [
