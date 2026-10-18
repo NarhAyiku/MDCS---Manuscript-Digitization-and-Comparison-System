@@ -5,14 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
 
     <title>MDCS — Manuscript Digitization &amp; Comparison System</title>
-    <meta name="description" content="Two independent tools for old pages: preserve and compare a manuscript where every word matters, or turn a photographed book into an ordered Word or PDF e-book." />
+    <meta name="description" content="Photograph the pages of a manuscript or a printed book, let MDCS read them, check the reading yourself, and take away a Word or PDF file." />
     <link rel="canonical" href="https://mdcs.onrender.com/" />
     <meta name="robots" content="index, follow, max-image-preview:large" />
 
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="MDCS" />
     <meta property="og:title" content="MDCS — Manuscript Digitization &amp; Comparison System" />
-    <meta property="og:description" content="Two independent tools for old pages: preserve and compare a manuscript where every word matters, or turn a photographed book into an ordered Word or PDF e-book." />
+    <meta property="og:description" content="Photograph the pages of a manuscript or a printed book, let MDCS read them, check the reading yourself, and take away a Word or PDF file." />
     <meta property="og:url" content="https://mdcs.onrender.com/" />
     <meta property="og:locale" content="en_GB" />
     <meta property="og:image" content="https://mdcs.onrender.com/assets/og-home.jpg" />
@@ -21,7 +21,7 @@
     <meta property="og:image:alt" content="An MDCS share card: the seal, the line &#x27;One home. Two independent products.&#x27;, and a photographed page of an 1875 Twi grammar." />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="MDCS — Manuscript Digitization &amp; Comparison System" />
-    <meta name="twitter:description" content="Two independent tools for old pages: preserve and compare a manuscript where every word matters, or turn a photographed book into an ordered Word or PDF e-book." />
+    <meta name="twitter:description" content="Photograph the pages of a manuscript or a printed book, let MDCS read them, check the reading yourself, and take away a Word or PDF file." />
     <meta name="twitter:image" content="https://mdcs.onrender.com/assets/og-home.jpg" />
     <meta name="twitter:image:alt" content="An MDCS share card: the seal, the line &#x27;One home. Two independent products.&#x27;, and a photographed page of an 1875 Twi grammar." />
 
@@ -51,7 +51,7 @@
         }
       } catch (error) {}
     </script>
-    <link rel="stylesheet" href="/assets/site.css?v=817203f6c8" />
+    <link rel="stylesheet" href="/assets/site.css?v=a7c2b72702" />
     <style>
       /* The splash shown the instant a door into the application is
          clicked: the same seal, name and colours the application's own
@@ -95,7 +95,7 @@ html[data-theme="dark"] #mdcs-splash{background:#171915;color:#F2F3ED;--mdcs-spl
       "@id": "https://mdcs.onrender.com/#website",
       "url": "https://mdcs.onrender.com/",
       "name": "MDCS",
-      "description": "Two independent tools for old pages: preserve and compare a manuscript where every word matters, or turn a photographed book into an ordered Word or PDF e-book.",
+      "description": "Photograph the pages of a manuscript or a printed book, let MDCS read them, check the reading yourself, and take away a Word or PDF file.",
       "publisher": {
         "@id": "https://mdcs.onrender.com/#organization"
       },
@@ -153,7 +153,6 @@ html[data-theme="dark"] #mdcs-splash{background:#171915;color:#F2F3ED;--mdcs-spl
           <li><a href="/ebook-studio/">E-Book Studio</a></li>
           <li><a href="/how-it-works/">How it works</a></li>
           <li><a href="/faq/">Questions</a></li>
-          <li><a href="/privacy/">Privacy</a></li>
         </ul>
       </nav>
       <label class="theme" title="Appearance: System follows this machine; Light and Dark hold one appearance">
@@ -174,205 +173,60 @@ html[data-theme="dark"] #mdcs-splash{background:#171915;color:#F2F3ED;--mdcs-spl
     <main id="main">
 <section class="hero">
         <div>
-          <p class="eyebrow">Manuscript Digitization &amp; Comparison System</p>
-          <h1>One home. Two independent products.</h1>
-          <p class="lede">Turn a printed book into a clean e-book, or preserve and
-          compare a manuscript where every word and mark matters.</p>
-          <div class="actions">
-            <a class="button" href="/?app=manuscript">Preserve a manuscript</a>
-            <a class="button button--gold" href="/?app=ebook">Rebuild a printed book</a>
+          <h1>Turn photographs of old pages into text you can trust.</h1>
+          <p class="lede">Photograph the pages, let MDCS read them, check the
+          reading yourself, and take away a Word or PDF file.</p>
+          <div class="doors">
+            <div class="door">
+              <a class="button" href="/?app=manuscript">Preserve a manuscript</a>
+              <p>You get back the text, checked beside each photograph, and a
+              note of every place it differs from a printed edition.</p>
+            </div>
+            <div class="door door--gold">
+              <a class="button button--gold" href="/?app=ebook">Rebuild a printed book</a>
+              <p>You get back a Word or PDF e-book in the book's own page
+              order, with a table of contents.</p>
+            </div>
           </div>
-          <ul class="pills">
-            <li>Manuscript Workspace</li>
-            <li>E-Book Studio</li>
-            <li>Human review before final use</li>
-            <li>Source characters preserved</li>
-            <li>Word and PDF exports</li>
-          </ul>
+          <p class="aside">Letters such as Ɔ, ɛ and ŋ come through as
+          themselves, from the first reading to the finished file.</p>
         </div>
         <figure>
           <img src="/assets/manuscript-page.jpg" width="900" height="1200"
                alt="A printed page from an 1875 grammar of Twi, showing the
                     alphabet in columns with accented vowels."
                fetchpriority="high" />
-          <figcaption>A page of Christaller's 1875 Twi grammar — the kind of
-          source MDCS was built to read without flattening its alphabet.</figcaption>
+          <figcaption>A page of Christaller's 1875 Twi grammar.</figcaption>
         </figure>
       </section>
 
-      <nav class="index" aria-label="On this page">
-        <ol>
-          <li><a href="#choose">Choose a path</a></li>
-          <li><a href="#process">See the process</a></li>
-          <li><a href="#try">Try the review</a></li>
+      <section id="how">
+        <h2>How it works</h2>
+        <ol class="steps">
+          <li>
+            <div>
+              <strong>Photograph the pages</strong>
+              <span>A phone or a scanner will do. Add the photographs, or a
+              PDF, in any order.</span>
+            </div>
+          </li>
+          <li>
+            <div>
+              <strong>MDCS reads them; you check</strong>
+              <span>Each page's text appears beside its photograph. Anything
+              uncertain is marked, and nothing is final until you say so.</span>
+            </div>
+          </li>
+          <li>
+            <div>
+              <strong>Take the file away</strong>
+              <span>Download a Word or PDF file. For a manuscript, a note of
+              where it differs from the printed edition comes with it.</span>
+            </div>
+          </li>
         </ol>
-      </nav>
-
-      <section id="choose">
-        <p class="eyebrow">Start here</p>
-        <h2>Choose your path</h2>
-        <div class="grid grid--2">
-          <article class="door">
-            <p class="kicker">Manuscript Workspace</p>
-            <h3>Preserve and compare a manuscript</h3>
-            <p>Choose this path when the exact wording, spelling, symbol, or
-            difference from another edition matters.</p>
-            <ul>
-              <li>Review every section beside its photograph.</li>
-              <li>Keep uncertain repairs separate from accepted text.</li>
-              <li>Compare your transcription with a published version.</li>
-            </ul>
-            <p class="outcome"><strong>You get:</strong> reviewed text, a
-            difference report, and publication-ready exports.
-            <a href="/manuscript-workspace/">See how it works</a>.</p>
-            <a class="button" href="/?app=manuscript">Open the Manuscript Workspace</a>
-          </article>
-          <article class="door door--gold">
-            <p class="kicker">E-Book Studio</p>
-            <h3>Turn a printed book into an e-book</h3>
-            <p>Choose this path when you want an accessible digital copy of a
-            hard-copy book, without manuscript comparison tools.</p>
-            <ul>
-              <li>Upload a whole run of photographed pages.</li>
-              <li>Check page order, printed numbers, and missing pages.</li>
-              <li>Assemble chapters and a fresh table of contents.</li>
-            </ul>
-            <p class="outcome"><strong>You get:</strong> an ordered Word or PDF
-            e-book that follows the printed original.
-            <a href="/ebook-studio/">See how it works</a>.</p>
-            <a class="button button--gold" href="/?app=ebook">Open the E-Book Studio</a>
-          </article>
-        </div>
-        <p>Both products protect source characters: <strong>Ɔ/O, ɛ/e, and ŋ/n</strong> are treated as meaningful from reading through export.</p>
-      </section>
-
-      <section id="process">
-        <p class="eyebrow">The process</p>
-        <h2>See the process</h2>
-        <div class="grid grid--2">
-          <article class="door">
-            <p class="kicker">Manuscript Workspace</p>
-            <h3>From source page to reviewed edition</h3>
-            <ol class="steps">
-              <li>
-                <div>
-                  <strong>Read the source</strong>
-                  <span>Import photographs and create a structured reading.</span>
-                </div>
-              </li>
-              <li>
-                <div>
-                  <strong>Verify every section</strong>
-                  <span>Check each section beside the source.</span>
-                </div>
-              </li>
-              <li>
-                <div>
-                  <strong>Compare and publish</strong>
-                  <span>Review each difference, then export accepted wording.</span>
-                </div>
-              </li>
-            </ol>
-            <a class="button" href="/?app=manuscript">Start manuscript work</a>
-          </article>
-          <article class="door door--gold">
-            <p class="kicker">E-Book Studio</p>
-            <h3>From printed pages to a digital book</h3>
-            <ol class="steps steps--gold">
-              <li>
-                <div>
-                  <strong>Read the book</strong>
-                  <span>Upload the photographed pages and read them as a batch.</span>
-                </div>
-              </li>
-              <li>
-                <div>
-                  <strong>Restore its structure</strong>
-                  <span>Use printed page numbers and gap checks to restore order.</span>
-                </div>
-              </li>
-              <li>
-                <div>
-                  <strong>Build the e-book</strong>
-                  <span>Create an ordered Word or PDF e-book.</span>
-                </div>
-              </li>
-            </ol>
-            <a class="button button--gold" href="/?app=ebook">Start an e-book</a>
-          </article>
-        </div>
-        <p><a href="/how-it-works/">Read the full process for both paths</a>.</p>
-      </section>
-
-      <section class="notice">
-        <p><strong>Reading starts only when you choose it</strong>, and only
-        the photographs you selected are sent. <a href="/privacy/">What happens to your pages</a>.</p>
-      </section>
-
-      <section id="try">
-        <p class="eyebrow">Try the review</p>
-        <h2>Try one representative decision from each workspace</h2>
-        <p class="lede">Nothing here is uploaded or saved.</p>
-        <div class="grid grid--2">
-          <article class="door try">
-            <h3>Manuscript: protect the wording</h3>
-            <p class="caption">One mistake slipped into this line. Correct it.</p>
-            <label class="visually-hidden" for="drafted-line">Drafted line</label>
-            <input class="line" id="drafted-line" type="text"
-                   value="The scribe wr0te each line with care."
-                   pattern="[^0]*" spellcheck="false" />
-            <p class="hint">Hint: look closely at “wr0te” — a zero has slipped
-            in where the letter o belongs.</p>
-            <p class="fixed">Fixed. In the workspace this correction is saved
-            with the page's history, next to the photograph it came from.</p>
-
-            <h3>Try it: decide a difference</h3>
-            <fieldset class="choice">
-              <legend>Which wording should the reviewed text keep?</legend>
-              <input type="radio" name="wording" id="wording-manuscript" checked />
-              <label for="wording-manuscript">Manuscript: “The lamp was lit at dusk.”</label>
-              <input type="radio" name="wording" id="wording-book" />
-              <label for="wording-book">Book: “The lamp was lighted at dusk.”</label>
-              <p class="reads reads--manuscript">Reviewed text now reads:
-              <strong>The lamp was lit at dusk.</strong></p>
-              <p class="reads reads--book">Reviewed text now reads:
-              <strong>The lamp was lighted at dusk.</strong></p>
-            </fieldset>
-            <a class="button" href="/?app=manuscript">Open the Manuscript Workspace</a>
-          </article>
-          <article class="door door--gold try">
-            <h3>E-book: restore the page order</h3>
-            <p class="caption">Three photographs arrived as 42, 40, 41. Choose the reading order.</p>
-            <fieldset class="choice">
-              <legend>Which order should the e-book use?</legend>
-              <input type="radio" name="order" id="order-printed" checked />
-              <label for="order-printed">40 → 41 → 42</label>
-              <input type="radio" name="order" id="order-upload" />
-              <label for="order-upload">42 → 40 → 41</label>
-              <p class="verdict verdict--printed">Correct. E-Book Studio follows
-              the printed sequence and flags gaps before export.</p>
-              <p class="verdict verdict--upload">That is upload order. E-Book
-              Studio uses the printed page numbers to restore 40 → 41 → 42.</p>
-            </fieldset>
-            <figure>
-              <img src="/assets/manuscript-page.jpg" width="900" height="1200"
-                   alt="A printed page from an 1875 grammar of Twi, showing the
-                        alphabet in columns with accented vowels."
-                   loading="lazy" />
-              <figcaption>Printed order and printed characters stay visible for review.</figcaption>
-            </figure>
-            <a class="button button--gold" href="/?app=ebook">Open the E-Book Studio</a>
-          </article>
-        </div>
-
-        <p class="eyebrow">Manuscript shortcuts</p>
-        <h3>Jump to a specific review stage</h3>
-        <div class="shortcuts">
-          <a class="button button--quiet" href="/?app=manuscript&amp;go=import">Import pages</a>
-          <a class="button button--quiet" href="/?app=manuscript&amp;go=compare">Compare with the book</a>
-          <a class="button button--quiet" href="/?app=manuscript&amp;go=export">Download copies</a>
-        </div>
-        <p class="enter"><a class="button" href="/?app=manuscript">Enter MDCS</a></p>
+        <p class="aside">Pages are sent for reading only when you ask, and only
+        the pages you chose. <a href="/privacy/">What happens to your pages</a>.</p>
       </section>
     </main>
 

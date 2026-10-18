@@ -383,81 +383,70 @@ class OneOriginTests(unittest.TestCase):
         self.assertNotIn("/app/", self.blueprint)
 
 
-class HomeCarriesTheLandingTests(unittest.TestCase):
-    """The public home page holds everything the application's landing has.
+class HomeIsCalmTests(unittest.TestCase):
+    """The home page is one promise, two doors and three steps.
 
-    The home page carries the landing's doors, process, trials and
-    shortcuts in fewer words, by the owner's direction. The trials work
-    without JavaScript: native controls whose state the stylesheet reads.
+    By the owner's direction (2026-10-18) the page says one thing and offers
+    two ways in. The trials, the shortcuts row, the page index and the
+    duplicate buttons are gone, and nothing on the page is a box.
     """
 
     @classmethod
     def setUpClass(cls) -> None:
         cls.home = (ROOT / "site" / "index.html").read_text(encoding="utf-8")
         cls.css = (ROOT / "site" / "assets" / "site.css").read_text(encoding="utf-8")
-
-    def test_the_index_names_the_landings_three_parts_in_order(self) -> None:
-        index = re.search(r'<nav class="index".*?</nav>', self.home, re.S).group(0)
-        self.assertEqual(
-            re.findall(r'href="#(\w+)">([^<]+)<', index),
-            [("choose", "Choose a path"), ("process", "See the process"), ("try", "Try the review")],
-        )
-        for anchor in ("choose", "process", "try"):
-            self.assertIn(f'<section id="{anchor}">', self.home)
-
-    def test_the_akan_sentence_stays_and_the_cut_sections_are_gone(self) -> None:
-        self.assertIn("<strong>Ɔ/O, ɛ/e, and ŋ/n</strong>", self.home)
-        self.assertIn("Both products protect source characters", self.home)
-        self.assertNotIn('id="glance"', self.home)
-        self.assertNotIn('id="boundary"', self.home)
-
-    def test_the_home_page_says_less(self) -> None:
-        text = re.sub(r"<(script|style)\b.*?</\1>", " ", self.home, flags=re.S | re.I)
+        text = re.sub(r"<(script|style)\b.*?</\1>", " ", cls.home, flags=re.S | re.I)
         # The splash is carried hidden and shown only once a door is clicked;
         # its words are not words the page says.
         text = re.sub(r'<div id="mdcs-splash"[^>]*hidden>.*?\n</div>', " ", text, flags=re.S)
-        body = re.search(r"<body\b.*?</body>", text, re.S | re.I).group(0)
-        words = html.unescape(re.sub(r"<[^>]+>", " ", body)).split()
-        self.assertLessEqual(len(words), 650, len(words))
+        cls.body = re.search(r"<body\b.*?</body>", text, re.S | re.I).group(0)
+        cls.main = re.search(r"<main\b.*?</main>", cls.body, re.S).group(0)
 
-    def test_every_door_opens_the_application_with_its_product(self) -> None:
-        for label, href in (
-            ("Open the Manuscript Workspace", "/?app=manuscript"),
-            ("Open the E-Book Studio", "/?app=ebook"),
-            ("Start manuscript work", "/?app=manuscript"),
-            ("Start an e-book", "/?app=ebook"),
-            ("Enter MDCS", "/?app=manuscript"),
-        ):
-            with self.subTest(button=label):
-                self.assertIn(f'href="{href}">{label}<', self.home)
-
-    def test_the_shortcuts_name_a_stage_the_application_understands(self) -> None:
-        from mdcs.session import STAGE_LINKS
-
-        found = dict(re.findall(r'href="/\?app=manuscript&amp;go=(\w+)">([^<]+)<', self.home))
+    def test_the_two_doors_are_the_only_buttons_on_the_page(self) -> None:
+        buttons = re.findall(r'<a class="button[^"]*" href="([^"]+)">([^<]+)<', self.main)
         self.assertEqual(
-            found, {"import": "Import pages", "compare": "Compare with the book", "export": "Download copies"}
+            buttons,
+            [("/?app=manuscript", "Preserve a manuscript"), ("/?app=ebook", "Rebuild a printed book")],
         )
-        self.assertEqual(set(found), set(STAGE_LINKS))
+        # The masthead's "Open MDCS" is the only other way in.
+        self.assertEqual(self.body.count("?app="), 3, self.body.count("?app="))
 
-    def test_the_trials_work_from_native_controls_and_the_stylesheet(self) -> None:
-        # The drafted line: a text field whose pattern refuses the stray zero.
-        self.assertRegex(
-            self.home, r'value="The scribe wr0te each line with care\."\s+pattern="\[\^0\]\*"'
+    def test_each_door_says_what_comes_back(self) -> None:
+        doors = re.findall(r'<div class="door[^"]*">\s*<a class="button[^>]*>[^<]+</a>\s*<p>You get back', self.main)
+        self.assertEqual(len(doors), 2)
+
+    def test_the_page_is_a_promise_three_steps_and_nothing_else(self) -> None:
+        self.assertEqual(re.findall(r"<h2>([^<]+)</h2>", self.main), ["How it works"])
+        self.assertEqual(len(re.findall(r'<ol class="steps">', self.main)), 1)
+        self.assertEqual(len(re.findall(r"<li>", self.main)), 3)
+        for gone in ('class="index"', 'class="try"', 'class="shortcuts"', 'class="pills"', "&amp;go=", "<input", "<fieldset"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, self.main)
+
+    def test_the_home_page_says_little_and_plainly(self) -> None:
+        words = html.unescape(re.sub(r"<[^>]+>", " ", self.body)).split()
+        self.assertLessEqual(len(words), 320, len(words))
+        plain = " ".join(words).lower()
+        for jargon in ("canonical", "diplomatic", "pipeline", "extraction"):
+            with self.subTest(jargon=jargon):
+                self.assertNotIn(jargon, plain)
+
+    def test_the_akan_letters_are_still_promised(self) -> None:
+        self.assertIn("Ɔ, ɛ and ŋ", self.main)
+
+    def test_the_masthead_holds_home_and_four_links(self) -> None:
+        nav = re.search(r'<nav aria-label="Primary">.*?</nav>', self.home, re.S).group(0)
+        self.assertEqual(
+            re.findall(r">([^<]+)</a>", nav),
+            ["Home", "Manuscript Workspace", "E-Book Studio", "How it works", "Questions"],
         )
-        self.assertIn(".try .line:invalid ~ .hint { display: block; }", self.css)
-        self.assertIn(".try .line:valid ~ .fixed { display: block; }", self.css)
-        # Two decisions, each a pair of radios whose answer is a later sibling.
-        for radio, answer in (
-            ("wording-manuscript", "The lamp was lit at dusk."),
-            ("wording-book", "The lamp was lighted at dusk."),
-            ("order-printed", "Correct. E-Book Studio follows"),
-            ("order-upload", "That is upload order."),
-        ):
-            with self.subTest(radio=radio):
-                self.assertIn(f'type="radio" name="{radio.split("-")[0]}" id="{radio}"', self.home)
-                self.assertIn(answer, self.home)
-                self.assertIn(f"#{radio}:checked ~ ", self.css)
+
+    def test_the_stylesheet_stays_calm(self) -> None:
+        # Hover changes colour; nothing lifts, and no door is a box.
+        self.assertNotIn("translateY(-1px)", self.css)
+        self.assertNotIn("translateY(-2px)", self.css)
+        self.assertNotIn("border-inline-start: 3px", self.css)
+        self.assertIn("--measure: 68ch;", self.css)
 
 
 class AppearanceSwitchTests(unittest.TestCase):

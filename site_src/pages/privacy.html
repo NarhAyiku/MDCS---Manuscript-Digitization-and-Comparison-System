@@ -1,56 +1,51 @@
       <section class="prose">
         <p class="eyebrow">Privacy</p>
         <h1>What MDCS does with your pages</h1>
-        <p class="lede">This page describes the hosted MDCS service. It is
-        written to be checked against the software's behaviour rather than to
-        cover the operator, so if the two ever disagree, the behaviour is the
-        bug.</p>
+        <p class="lede">This page describes the hosted MDCS service, and it is
+        written to be checked against what the software does. If the two ever
+        disagree, the software is wrong.</p>
 
         <h2>What MDCS holds</h2>
         <ul>
-          <li><strong>Your account.</strong> An email address, and the sign-in
-          record that proves the address is yours.</li>
-          <li><strong>The pages you add.</strong> The photographs, scans, or
-          PDF pages you upload, together with the levelled copy MDCS makes of
-          a tilted photograph.</li>
-          <li><strong>The text read from them,</strong> your edits to it, which
-          proposals you accepted or rejected, and the exports you built.</li>
+          <li><strong>Your account:</strong> an email address and the sign-in
+          record that proves it is yours.</li>
+          <li><strong>The pages you add:</strong> the photographs, scans or PDF
+          pages, with the straightened copy MDCS makes of a tilted one.</li>
+          <li><strong>The text read from them,</strong> your corrections, what
+          you accepted or rejected, and the files you downloaded.</li>
         </ul>
-        <p>MDCS does not ask for a name, an address, a phone number, or a
-        payment card, and it has no advertising or behavioural tracking of any
-        kind. This site loads no third-party scripts and sets no cookies.</p>
+        <p>MDCS does not ask for a name, an address, a phone number or a
+        payment card, and it has no advertising or tracking of any kind. This
+        site loads no third-party scripts and sets no cookie other than your
+        choice of light or dark appearance.</p>
 
-        <h2>When your pages are transmitted</h2>
+        <h2>When your pages are sent</h2>
         <p>At one moment only: when you start a reading. Adding pages,
-        reviewing text, correcting it, and exporting it do not transmit your
-        material to a reading service. A reading never starts on its own, and
-        only the pages you selected in that run are sent.</p>
-        <p>If a reading fails, nothing is written: the page keeps the text it
-        already had, and no partial or invented wording is saved in its
-        place.</p>
+        checking text, correcting it and downloading files send nothing to a
+        reading service. A reading never starts on its own, and only the pages
+        you chose are sent. If a reading fails, nothing is written and the
+        page keeps the text it already had.</p>
 
         <h2>Which services are involved</h2>
         <ul>
-          <li><strong>The reading service.</strong> Pages are read by an AI
-          vision model. The current deployment sends them to OpenAI, and falls
-          back to Anthropic or Google if a page cannot be read. These
-          providers receive the page image and return the text on it.</li>
+          <li><strong>Reading.</strong> Pages are read by an AI vision model.
+          The current deployment sends them to OpenAI, and to Anthropic or
+          Google if a page cannot be read there. They receive the page image
+          and return the text on it.</li>
           <li><strong>Accounts</strong> are handled by Supabase, which holds
           your email address and sign-in record.</li>
-          <li><strong>Storage.</strong> Page images live in Cloudflare R2
-          object storage; the records that describe books and pages live in a
-          Postgres database.</li>
-          <li><strong>Hosting.</strong> The application runs on Render, in its
-          Frankfurt region.</li>
+          <li><strong>Storage.</strong> Page images live in Cloudflare R2; the
+          records that describe books and pages live in a Postgres
+          database.</li>
+          <li><strong>Hosting.</strong> The application runs on Render, in
+          Frankfurt.</li>
         </ul>
         <p>Each of these holds your material only so that MDCS can do the work
-        you asked for. None of them is sent your pages for their own purposes,
-        and nothing is sold or shared for advertising.</p>
+        you asked for. Nothing is sold or shared for advertising.</p>
 
         <h2>How long it is kept</h2>
-        <p>Your pages, readings, and exports stay until you delete them or ask
-        for the account to be removed. Deleting a book removes its pages and
-        the text read from them.</p>
+        <p>Until you delete it or ask for the account to be removed. Deleting
+        a book removes its pages and the text read from them.</p>
 
         <h2>What you can ask for</h2>
         <ul>
@@ -61,7 +56,7 @@
         <!--contact-->
 
         <h2>Changes</h2>
-        <p>If what MDCS does with your pages changes, this page changes with
-        it in the same release, because it is generated from the same source
-        tree as the software it describes.</p>
+        <p>If what MDCS does with your pages changes, this page changes in the
+        same release: it is built from the same source as the software it
+        describes.</p>
       </section>
