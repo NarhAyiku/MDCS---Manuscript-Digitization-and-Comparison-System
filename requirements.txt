@@ -7,6 +7,9 @@ python-docx>=1.1,<2
 pypdf>=5,<7
 pypdfium2>=4,<5
 reportlab>=4.2,<5
+# ALTO and METS for repository deposit, and their schema validation
+# (mdcs.alto). BSD-3; binary wheels for Debian slim.
+lxml>=5,<7
 openai>=2.46,<3
 anthropic>=0.116,<1
 google-genai>=1.60,<2
