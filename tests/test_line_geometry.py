@@ -8,12 +8,16 @@ type was drawn, and the x-height must be the face's, within a pixel.
 
 from __future__ import annotations
 
+import os
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import cv2
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from mdcs import line_geometry
+from mdcs import dewarp, line_geometry
 from mdcs.layout import BoundingBox, LayoutBlock, LayoutDocument
 
 FONT = Path(__file__).resolve().parents[1] / "assets" / "fonts" / "LiberationSerif-Regular.ttf"
@@ -125,6 +129,175 @@ class MeasuredLinesTests(unittest.TestCase):
         self.assertEqual(len(a.lines["body-paragraph-0001"]), len(b.lines["body-paragraph-0001"]))
         for x, y in zip(a.lines["body-paragraph-0001"], b.lines["body-paragraph-0001"]):
             self.assertAlmostEqual(x.baseline, y.baseline, delta=0.003)
+
+
+def bend(image: Image.Image, amplitude: float) -> tuple[Image.Image, np.ndarray]:
+    """``image`` with its rows pushed down by ``d(x) = amplitude * u²``,
+    ``u`` running from -1 at the left edge to 1 at the right: every line
+    becomes the same known quadratic. Returns the bent page and ``d``."""
+    width, height = image.size
+    u = (np.arange(width, dtype=np.float32) - width / 2) / (width / 2)
+    d = (amplitude * u * u).astype(np.float32)
+    map_x = np.tile(np.arange(width, dtype=np.float32), (height, 1))
+    map_y = np.arange(height, dtype=np.float32)[:, None] - d[None, :]
+    bent = cv2.remap(np.asarray(image), map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return Image.fromarray(bent), d
+
+
+def line_spans(size: int = 28, left: int = 90) -> list[tuple[int, int]]:
+    font = ImageFont.truetype(str(FONT), size)
+    return [(left, left + int(font.getlength(text))) for text in LINES]
+
+
+class DewarpTests(unittest.TestCase):
+    AMPLITUDE = 14.0
+
+    def test_bent_lines_are_all_found_and_reported_on_the_bent_page(self) -> None:
+        straight, baselines, box = drawn_page()
+        page, d = bend(straight, self.AMPLITUDE)
+        geometry = line_geometry.measure_page(page, [paragraph(box)])
+        self.assertIsNotNone(geometry)
+        found = geometry.lines["body-paragraph-0001"]
+        self.assertEqual(len(found), len(LINES))
+        # Each line is reported where its middle lies on the bent page:
+        # the drawn baseline plus the median of the bend over its columns.
+        for line, drawn, (x0, x1) in zip(found, baselines, line_spans()):
+            expected = drawn + float(np.median(d[x0:x1]))
+            measured = line.baseline * page.height
+            self.assertLessEqual(
+                abs(measured - expected), 2.0,
+                f"baseline {measured:.1f} px against {expected:.1f} expected",
+            )
+            self.assertGreater(line.x * page.width, x0 - 6)
+            self.assertLess((line.x + line.width) * page.width, x1 + 6)
+        self.assertAlmostEqual(geometry.pitch * page.height, 40, delta=1.0)
+        self.assertAlmostEqual(geometry.x_height * page.height, 0.459 * 28, delta=2.0)
+
+    def test_levelling_puts_the_baselines_back_within_two_pixels(self) -> None:
+        straight, baselines, box = drawn_page()
+        page, d = bend(straight, self.AMPLITUDE)
+        mask = line_geometry.page_mask(page)
+        levelled, info = dewarp.straighten_curvature(page, mask=mask)
+        self.assertTrue(info["applied"], info)
+        self.assertGreaterEqual(info["long_lines"], 3)
+        self.assertGreater(info["curvature"], 2.0)
+        self.assertIsNot(levelled, page)
+        # Measured flat, the levelled page's lines sit at the drawn
+        # baselines shifted by the bend at each line's mid-span, which is
+        # the row each was levelled to.
+        geometry = line_geometry.measure_page(levelled, [paragraph(box)], dewarp=False)
+        found = geometry.lines["body-paragraph-0001"]
+        self.assertEqual(len(found), len(LINES))
+        for line, drawn, (x0, x1) in zip(found, baselines, line_spans()):
+            expected = drawn + float(d[(x0 + x1) // 2])
+            measured = line.baseline * page.height
+            self.assertLessEqual(abs(measured - expected), 2.0, f"{measured:.1f} vs {expected:.1f}")
+        # The field maps the levelled page back to the bent one: along a
+        # line's levelled row it is the bend less the bend at mid-span.
+        field = info["field"]
+        self.assertEqual(field.shape, (page.height, page.width))
+        for fit in dewarp.fit_baselines(mask, dewarp.page_lines(mask)):
+            row = int(round(fit.y_ref))
+            for x in (fit.left + 10, int(fit.x_ref), fit.right - 10):
+                self.assertLessEqual(
+                    abs(float(field[row, x]) - (d[x] - d[int(fit.x_ref)])), 2.0
+                )
+
+    def test_a_flat_page_is_left_exactly_as_it_is(self) -> None:
+        page, _, box = drawn_page()
+        levelled, info = dewarp.straighten_curvature(page)
+        self.assertIs(levelled, page)
+        self.assertFalse(info["applied"])
+        self.assertIsNone(info["field"])
+        self.assertLess(info["displacement"], dewarp.MIN_DISPLACEMENT)
+        with_dewarp = line_geometry.measure_page(page, [paragraph(box)], dewarp=True)
+        without = line_geometry.measure_page(page, [paragraph(box)], dewarp=False)
+        self.assertEqual(with_dewarp, without)
+
+    def test_too_few_long_lines_means_no_levelling(self) -> None:
+        page, _, _ = drawn_page(lines=LINES[:2])
+        bent, _ = bend(page, self.AMPLITUDE)
+        levelled, info = dewarp.straighten_curvature(bent)
+        self.assertIs(levelled, bent)
+        self.assertFalse(info["applied"])
+        self.assertLess(info["long_lines"], dewarp.MIN_LONG_LINES)
+
+    def test_the_field_is_built_from_the_fits_and_remap_undoes_the_bend(self) -> None:
+        straight, _, _ = drawn_page()
+        page, _ = bend(straight, self.AMPLITUDE)
+        mask = line_geometry.page_mask(page)
+        fits = dewarp.fit_baselines(mask, dewarp.page_lines(mask))
+        self.assertEqual(len(fits), len(LINES))
+        for fit in fits:
+            self.assertLess(fit.residual, 2.0)
+        field = dewarp.disparity_field(fits, mask.shape)
+        self.assertEqual(field.dtype, np.float32)
+        levelled_mask = dewarp.dewarp(mask, field)
+        self.assertEqual(levelled_mask.dtype, bool)
+        # Level, each line is one run of rows in a projection of the whole width.
+        row_ink = levelled_mask[:, 80:720].mean(axis=1)
+        runs = [run for run in line_geometry._runs(row_ink > 0.02) if run[1] - run[0] > 8]
+        self.assertEqual(len(runs), len(LINES))
+
+
+def stained_page(*, darkest: float = 0.38) -> tuple[Image.Image, list[int], BoundingBox]:
+    """The drawn page under a smooth dark stain: a gradient that falls to
+    ``darkest`` of the paper's brightness over the right half of the
+    paragraph, the way a water stain shades a photographed page."""
+    page, baselines, box = drawn_page()
+    array = np.asarray(page).astype(np.float32)
+    height, width = array.shape[:2]
+    ys, xs = np.mgrid[0:height, 0:width]
+    centre_x, centre_y = width * 0.65, baselines[2]
+    radius = np.sqrt(((xs - centre_x) / (width * 0.45)) ** 2 + ((ys - centre_y) / (height * 0.2)) ** 2)
+    shade = darkest + (1.0 - darkest) * np.clip(radius, 0.0, 1.0) ** 1.5
+    stained = (array * shade[:, :, None]).clip(0, 255).astype(np.uint8)
+    return Image.fromarray(stained), baselines, box
+
+
+class SauvolaTests(unittest.TestCase):
+    def test_flat_paper_has_no_ink_and_a_stroke_is_ink(self) -> None:
+        gray = np.full((200, 300), 240, dtype=np.uint8)
+        rng = np.random.default_rng(1)
+        gray = (gray.astype(np.int16) + rng.integers(-6, 7, gray.shape)).clip(0, 255).astype(np.uint8)
+        self.assertFalse(line_geometry.sauvola_mask(gray, 31).any())
+        gray[100:104, 50:250] = 40
+        mask = line_geometry.sauvola_mask(gray, 31)
+        self.assertTrue(mask[100:104, 60:240].all())
+        self.assertFalse(mask[:90].any())
+        self.assertFalse(mask[114:].any())
+
+    def test_every_line_is_found_under_a_dark_gradient_stain(self) -> None:
+        page, baselines, box = stained_page()
+        geometry = line_geometry.measure_page(page, [paragraph(box)], ink_mask="sauvola")
+        self.assertIsNotNone(geometry)
+        found = geometry.lines["body-paragraph-0001"]
+        self.assertEqual(len(found), len(LINES))
+        for line, drawn in zip(found, baselines):
+            self.assertLessEqual(abs(line.baseline * page.height - drawn), 2.0)
+        self.assertAlmostEqual(geometry.x_height * page.height, 0.459 * 28, delta=2.0)
+        # The percentile mask reads the stain as ink and loses lines
+        # there, which is why Sauvola is the default.
+        percentile = line_geometry.measure_page(page, [paragraph(box)], ink_mask="percentile")
+        lost = percentile is None or len(percentile.lines.get("body-paragraph-0001", [])) < len(LINES)
+        self.assertTrue(lost)
+
+    def test_the_mask_is_chosen_by_argument_then_environment_then_default(self) -> None:
+        self.assertEqual(line_geometry.DEFAULT_LINE_MASK, "sauvola")
+        with mock.patch.dict(os.environ, {line_geometry.LINE_MASK_ENV: "percentile"}):
+            self.assertEqual(line_geometry.line_mask_name(), "percentile")
+            self.assertEqual(line_geometry.line_mask_name("sauvola"), "sauvola")
+        with mock.patch.dict(os.environ, {line_geometry.LINE_MASK_ENV: "otsu"}):
+            self.assertEqual(line_geometry.line_mask_name(), "sauvola")
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(line_geometry.LINE_MASK_ENV, None)
+            self.assertEqual(line_geometry.line_mask_name(), "sauvola")
+
+    def test_the_window_follows_the_x_height(self) -> None:
+        page, _, _ = drawn_page(size=28)
+        self.assertAlmostEqual(line_geometry._x_height_estimate(page), 0.459 * 28, delta=3.0)
+        blank = Image.new("RGB", (400, 600), PAPER)
+        self.assertEqual(line_geometry._x_height_estimate(blank), 6.0)
 
 
 if __name__ == "__main__":
