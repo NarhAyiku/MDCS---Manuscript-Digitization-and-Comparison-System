@@ -554,13 +554,14 @@ def _render_deposit(
 
     The description is saved with the batch's book settings; the package
     is a DSpace Simple Archive Format zip of the searchable photographs,
-    the finished pages and ``dublin_core.xml``.
+    the finished pages, ``dublin_core.xml``, an ALTO file per page and a
+    ``mets.xml`` (``mdcs.alto``).
     """
     from mdcs.complete_book import build_book_draft
     from mdcs.complete_book_export import book_filename
     from mdcs.deposit import (
         DepositMetadata,
-        deposit_package_bytes,
+        deposit_package_with_alto,
         load_deposit_metadata,
         save_deposit_metadata,
         split_list,
@@ -619,19 +620,28 @@ def _render_deposit(
             save_deposit_metadata(store, batch_id, typed)
             st.success("The description is saved with this batch.")
         if finished_pdf is not None and searchable_pdf is not None:
+            photographs_name = book_filename(f"{title} — photographs", "pdf")
             files = {
-                book_filename(f"{title} — photographs", "pdf"): searchable_pdf,
+                photographs_name: searchable_pdf,
                 book_filename(title, "pdf"): finished_pdf,
             }
             package_column.download_button(
                 "Download repository package (zip)",
-                deposit_package_bytes(typed, files),
+                deposit_package_with_alto(
+                    typed,
+                    files,
+                    draft=build_book_draft(store, batch_id),
+                    store_or_image_path_for=store,
+                    batch_id=batch_id,
+                    primary=photographs_name,
+                ),
                 file_name=book_filename(f"{title} — repository package", "zip"),
                 mime="application/zip",
                 width="stretch",
                 help=(
                     "A DSpace Simple Archive Format item: the searchable "
-                    "photographs, the finished pages and dublin_core.xml."
+                    "photographs, the finished pages, dublin_core.xml, the "
+                    "reading of every page as ALTO and a METS file."
                 ),
             )
         else:
