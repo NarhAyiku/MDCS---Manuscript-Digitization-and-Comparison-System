@@ -680,6 +680,7 @@ def default_book_settings() -> dict[str, Any]:
         "kinds": {},  # page_id -> manual page kind (cover, blank, ...)
         "regenerate_toc": True,  # rebuild the contents, or keep it as shot
         "arranged_fingerprint": "",  # page set the auto-arrange last ran on
+        "deposit": {},  # how the batch is described to a repository (mdcs.deposit)
     }
 
 

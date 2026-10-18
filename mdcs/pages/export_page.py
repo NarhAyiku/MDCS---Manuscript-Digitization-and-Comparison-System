@@ -472,10 +472,13 @@ def _render_finished_downloads(
     from mdcs import finished_page
     from mdcs.complete_book_export import book_filename
 
-    pdf_column, word_column = st.columns(2)
+    pdf_column, word_column, photo_column = st.columns(3)
+    finished_pdf: bytes | None = None
+    searchable_pdf: bytes | None = None
     try:
         if pdf_ready:
             copy = finished_page.build_finished_batch(store)
+            finished_pdf = copy.pdf
             pdf_column.download_button(
                 "Download finished pages (PDF)",
                 copy.pdf,
@@ -484,8 +487,24 @@ def _render_finished_downloads(
                 type="primary",
                 width="stretch",
             )
+            searchable_pdf = _searchable_photographs_pdf(store, copy.stamp)
+            photo_column.download_button(
+                "Download searchable photographs (PDF)",
+                searchable_pdf,
+                file_name=book_filename(f"{title} — photographs", "pdf"),
+                mime="application/pdf",
+                type="primary",
+                width="stretch",
+                help=(
+                    "Every photograph as a page, with the reading hidden "
+                    "under it so the text can be selected and searched."
+                ),
+            )
         else:
             pdf_column.button("Download finished pages (PDF)", disabled=True, width="stretch")
+            photo_column.button(
+                "Download searchable photographs (PDF)", disabled=True, width="stretch"
+            )
         if word_ready:
             word_column.download_button(
                 "Download finished pages (Word)",
@@ -502,6 +521,123 @@ def _render_finished_downloads(
             "The finished pages could not be built from this batch's "
             f"readings ({type(error).__name__}). The copies below are still available."
         )
+    _render_deposit(store, title, finished_pdf=finished_pdf, searchable_pdf=searchable_pdf)
+
+
+def _searchable_photographs_pdf(store: ProjectStore, stamp: str) -> bytes:
+    """The photographs with the reading under them, built once per state
+    of the batch: the photographs are re-encoded, which takes a moment a
+    page, so the copy is kept in the session until a reading changes."""
+    from mdcs.complete_book import build_book_draft
+    from mdcs.deposit import load_deposit_metadata
+    from mdcs.text_under_image import text_under_image_pdf_bytes
+
+    batch_id = store.active_batch_id()
+    metadata = load_deposit_metadata(store, batch_id)
+    key = ("searchable_photographs", batch_id, stamp, repr(metadata))
+    cached = st.session_state.get("export_searchable_photographs")
+    if cached and cached[0] == key:
+        return cached[1]
+    pdf = text_under_image_pdf_bytes(build_book_draft(store, batch_id), store, metadata=metadata)
+    st.session_state["export_searchable_photographs"] = (key, pdf)
+    return pdf
+
+
+def _render_deposit(
+    store: ProjectStore,
+    title: str,
+    *,
+    finished_pdf: bytes | None,
+    searchable_pdf: bytes | None,
+) -> None:
+    """Describe the batch for a repository and pack it for deposit.
+
+    The description is saved with the batch's book settings; the package
+    is a DSpace Simple Archive Format zip of the searchable photographs,
+    the finished pages and ``dublin_core.xml``.
+    """
+    from mdcs.complete_book import build_book_draft
+    from mdcs.complete_book_export import book_filename
+    from mdcs.deposit import (
+        DepositMetadata,
+        deposit_package_bytes,
+        load_deposit_metadata,
+        save_deposit_metadata,
+        split_list,
+    )
+
+    batch_id = store.active_batch_id()
+    with st.expander("Describe this batch for a repository", expanded=False):
+        st.caption(
+            "What the repository's item page will say about this batch — "
+            "the title, who made it, when, and what it is about. Names "
+            "and subjects are separated by commas."
+        )
+        saved = load_deposit_metadata(store, batch_id)
+        current = saved or DepositMetadata.from_draft(build_book_draft(store, batch_id))
+        prefix = f"deposit_{batch_id}_"
+        left, right = st.columns(2)
+        form_title = left.text_input("Title", value=current.title, key=f"{prefix}title")
+        creators = right.text_input(
+            "Creators", value=", ".join(current.creators), key=f"{prefix}creators"
+        )
+        date_issued = left.text_input(
+            "Date issued", value=current.date_issued, key=f"{prefix}date",
+            placeholder="YYYY or YYYY-MM-DD",
+        )
+        language = right.text_input(
+            "Language (ISO code)", value=current.language, key=f"{prefix}language"
+        )
+        subjects = st.text_input(
+            "Subjects", value=", ".join(current.subjects), key=f"{prefix}subjects"
+        )
+        description = st.text_area(
+            "Description (abstract)", value=current.description, key=f"{prefix}description"
+        )
+        kind = left.text_input("Type", value=current.type, key=f"{prefix}type")
+        publisher = right.text_input(
+            "Publisher", value=current.publisher, key=f"{prefix}publisher"
+        )
+        rights = left.text_input("Rights", value=current.rights, key=f"{prefix}rights")
+        identifier = right.text_input(
+            "Identifier", value=current.identifier, key=f"{prefix}identifier"
+        )
+        typed = DepositMetadata(
+            title=form_title.strip(),
+            creators=split_list(creators),
+            date_issued=date_issued.strip(),
+            language=language.strip(),
+            subjects=split_list(subjects),
+            description=description.strip(),
+            type=kind.strip(),
+            publisher=publisher.strip(),
+            rights=rights.strip(),
+            identifier=identifier.strip(),
+        )
+        save_column, package_column = st.columns(2)
+        if save_column.button("Save description", key=f"{prefix}save", width="stretch"):
+            save_deposit_metadata(store, batch_id, typed)
+            st.success("The description is saved with this batch.")
+        if finished_pdf is not None and searchable_pdf is not None:
+            files = {
+                book_filename(f"{title} — photographs", "pdf"): searchable_pdf,
+                book_filename(title, "pdf"): finished_pdf,
+            }
+            package_column.download_button(
+                "Download repository package (zip)",
+                deposit_package_bytes(typed, files),
+                file_name=book_filename(f"{title} — repository package", "zip"),
+                mime="application/zip",
+                width="stretch",
+                help=(
+                    "A DSpace Simple Archive Format item: the searchable "
+                    "photographs, the finished pages and dublin_core.xml."
+                ),
+            )
+        else:
+            package_column.button(
+                "Download repository package (zip)", disabled=True, width="stretch"
+            )
 
 
 def _final_layout(document: LayoutDocument) -> LayoutDocument:
