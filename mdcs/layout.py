@@ -590,6 +590,28 @@ def printed_lines(lines: Sequence[str], text: str) -> list[str] | None:
     return kept if printed_lines_agree(kept, text) else None
 
 
+def keep_agreeing_lines(document: "LayoutDocument") -> "LayoutDocument":
+    """The document with each block's printed lines kept only where they
+    still add up to its text.
+
+    A reading stored before a block's text was rewritten whole may carry
+    lines that no longer make that text; read back, they are dropped, so
+    ``printed_lines(block.lines, block.text)`` holds for every block that
+    carries lines and the finished page is never set from a telling the
+    person corrected away.
+    """
+    changed = False
+    blocks = []
+    for block in document.blocks:
+        kept = printed_lines(block.lines, block.text) if block.lines else None
+        if kept != block.lines:
+            changed = True
+            blocks.append(block.model_copy(update={"lines": kept}))
+        else:
+            blocks.append(block)
+    return document.model_copy(update={"blocks": blocks}) if changed else document
+
+
 def extraction_to_document(
     extraction: ManuscriptPageExtraction,
     *,

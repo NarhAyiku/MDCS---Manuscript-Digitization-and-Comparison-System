@@ -557,7 +557,11 @@ def _render_page_editor(
     footnotes — rather than one box holding the whole page, so a correction
     keeps the page's structure and the finished book keeps its footnotes.
     Where the reader marked a section unclear, the box says so and carries
-    the reader's note about what it could see.
+    the reader's note about what it could see. A section the reader gave
+    the printed lines of is edited line by line — one line of the box per
+    line of the page — and saved as lines, so the finished page keeps its
+    line endings after a correction; a section without lines is edited
+    whole, as before.
     """
     book_id = str(page.get("book_id"))
     number = int(page.get("page_number") or 0)
@@ -586,6 +590,7 @@ def _render_page_editor(
         "place, or leave it and the finished book shows [...] there."
     )
     typed: dict[str, str] = {}
+    typed_lines: dict[str, str] = {}
     confirmed: list[str] = []
     widget_keys: list[str] = []
     for block in blocks:
@@ -594,13 +599,25 @@ def _render_page_editor(
         title = block.title + (
             " · marked unclear by the reader" if block.needs_review else ""
         )
-        typed[block.id] = st.text_area(
-            title,
-            value=block.text,
-            key=key,
-            height=_editor_height(block.text),
-            help=block.note or None,
-        )
+        if block.lines:
+            # The lines as printed, one per line of the box. What is saved
+            # is the lines, and the text they make; the library splits the
+            # box on its newlines and drops the empty ones.
+            typed_lines[block.id] = st.text_area(
+                f"{title} · Printed lines — one per line",
+                value=block.lines_text,
+                key=key,
+                height=_editor_height(block.lines_text),
+                help=block.note or None,
+            )
+        else:
+            typed[block.id] = st.text_area(
+                title,
+                value=block.text,
+                key=key,
+                height=_editor_height(block.text),
+                help=block.note or None,
+            )
         if block.needs_review:
             ok_key = f"cloud_block_ok_{book_id}_{number}_{stamp}_{block.id}"
             widget_keys.append(ok_key)
@@ -610,6 +627,13 @@ def _render_page_editor(
                 help="Clears the reader's mark without changing the words.",
             ):
                 confirmed.append(block.id)
+
+    if typed_lines:
+        st.caption(
+            "Line endings are kept as printed: each line of a printed-lines "
+            "box is one line of the page, and the finished page sets them "
+            "line for line."
+        )
 
     save_column, cancel_column, restore_column = st.columns(3)
     saved = save_column.button(
@@ -637,7 +661,7 @@ def _render_page_editor(
     if saved:
         try:
             outcome = library.save_page_correction(
-                book_id, number, typed, confirmed=confirmed
+                book_id, number, typed, confirmed=confirmed, lines=typed_lines
             )
         except Exception as exc:
             st.error(f"The correction could not be saved: {exc}")

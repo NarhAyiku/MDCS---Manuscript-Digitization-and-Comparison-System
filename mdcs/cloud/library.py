@@ -26,14 +26,17 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from mdcs.cloud import db, objects
 from mdcs.layout import (
     LayoutDocument,
     apply_document_edits,
     document_fingerprint,
+    join_printed_lines,
+    keep_agreeing_lines,
     layout_to_plain_text,
+    printed_lines,
 )
 
 #: What the reader writes where it could not make out the text. The same
@@ -70,6 +73,17 @@ class EditableBlock:
     needs_review: bool
     note: str | None
     label: str | None
+    #: The block as printed, one string per line, when the reader gave
+    #: its lines and they still add up to ``text``; None otherwise. The
+    #: editor shows such a block one line per line and saves the lines
+    #: back, so the printed line endings survive a correction.
+    lines: list[str] | None = None
+
+    @property
+    def lines_text(self) -> str:
+        """What the editor's box holds: the lines, one per line, or the
+        text whole when the reader gave no lines."""
+        return "\n".join(self.lines) if self.lines else self.text
 
 
 @dataclass(frozen=True)
@@ -112,11 +126,15 @@ def _parse(value: Any, *, what: str) -> LayoutDocument | None:
             f"The {what} is of an unexpected shape ({type(value).__name__})."
         )
     try:
-        return LayoutDocument.model_validate(value)
+        document = LayoutDocument.model_validate(value)
     except ValueError as exc:
         raise CorrectionError(
             f"The {what} does not match the structured page format: {exc}"
         ) from exc
+    # Lines that no longer add up to their block's text are not the
+    # page's lines any more; dropped here, so the editor never offers
+    # them and the finished page is never set from them.
+    return keep_agreeing_lines(document)
 
 
 def page_documents(
@@ -175,9 +193,36 @@ def editable_blocks(document: LayoutDocument) -> list[EditableBlock]:
                 needs_review=bool(block.needs_review),
                 note=block.note,
                 label=block.label,
+                lines=printed_lines(block.lines, block.text) if block.lines else None,
             )
         )
     return result
+
+
+def clean_printed_lines(raw: str | Sequence[str]) -> list[str]:
+    """The printed lines a person typed, one per line, blank lines dropped.
+
+    ``raw`` is the editor's box — one string with a newline between
+    lines — or lines already split. A changed count is allowed: the
+    finished page places however many lines there are from the block's
+    box.
+    """
+    pieces = raw.split("\n") if isinstance(raw, str) else list(raw)
+    return [str(piece).strip() for piece in pieces if str(piece).strip()]
+
+
+def text_of_lines(kind: str, lines: Sequence[str]) -> str:
+    """The block's text the printed lines make.
+
+    A set-off passage keeps its lines as lines (its text is the lines
+    joined with newlines, as the reader gives it); any other block is
+    prose, in which a wrap becomes a space and a word broken at a line's
+    end is joined back (``join_printed_lines``, the same rule the
+    manuscript editor applies).
+    """
+    if kind == "special_passage":
+        return "\n".join(lines)
+    return join_printed_lines(lines)
 
 
 def build_correction(
@@ -186,6 +231,7 @@ def build_correction(
     *,
     previous: LayoutDocument | None = None,
     confirmed: Iterable[str] = (),
+    lines: Mapping[str, str | Sequence[str]] | None = None,
 ) -> LayoutDocument:
     """The corrected document, from what the person typed.
 
@@ -196,20 +242,53 @@ def build_correction(
     because nothing about it has been checked. ``confirmed`` names blocks
     the person looked at and found right as they stand — those lose their
     mark without a change of text.
+
+    ``lines`` holds the blocks edited line by line: the printed lines the
+    person typed, one per line. For those, the text is what the lines make
+    (``text_of_lines``) and the lines are saved with it, so the printed
+    line endings survive the correction; what ``values`` says for such a
+    block is ignored. A block edited whole, through ``values`` alone,
+    keeps its lines only while they still add up to the new text.
     """
     base = previous or reading
     known = {block.id for block in base.blocks}
-    unknown = sorted(set(values) - known)
+    typed_lines: dict[str, list[str]] = {
+        str(block_id): clean_printed_lines(raw)
+        for block_id, raw in (lines or {}).items()
+    }
+    unknown = sorted((set(values) | set(typed_lines)) - known)
     if unknown:
         raise CorrectionError(
             f"The page has no section called {unknown[0]!r}. The reading "
             "may have been replaced since the editor was opened."
         )
+    texts = dict(values)
+    for block in base.blocks:
+        if block.id not in typed_lines:
+            continue
+        kept = typed_lines[block.id]
+        if kept and kept == (printed_lines(block.lines, block.text) if block.lines else None):
+            # The same lines as before make the same text as before; the
+            # reader's own spacing and hyphens are not rewritten.
+            texts[block.id] = block.text
+        else:
+            texts[block.id] = text_of_lines(block.kind, kept)
+    values = texts
     confirmed_ids = {str(item) for item in confirmed} & known
     edited = apply_document_edits(base, values)
     blocks = []
     for before, after in zip(base.blocks, edited.blocks):
-        changed = before.id in values and after.text != before.text
+        if before.id in typed_lines:
+            kept_lines = printed_lines(typed_lines[before.id], after.text)
+        elif before.lines:
+            kept_lines = printed_lines(before.lines, after.text)
+        else:
+            kept_lines = None
+        if kept_lines != after.lines:
+            after = after.model_copy(update={"lines": kept_lines})
+        changed = before.id in values and (
+            after.text != before.text or after.lines != before.lines
+        )
         if changed:
             blocks.append(
                 after.model_copy(
@@ -243,8 +322,14 @@ def save_page_correction(
     values: Mapping[str, str],
     *,
     confirmed: Iterable[str] = (),
+    lines: Mapping[str, str | Sequence[str]] | None = None,
 ) -> SavedCorrection:
-    """Save what the person typed for one page, if it changed anything."""
+    """Save what the person typed for one page, if it changed anything.
+
+    ``lines`` names the blocks edited line by line (see
+    :func:`build_correction`); their text and lines are saved together,
+    in the same ``correction`` document, so a read-back has both.
+    """
     row = db.get_page(book_id, int(page_number))
     if row is None:
         raise CorrectionError("This page is no longer in the book.")
@@ -259,7 +344,7 @@ def save_page_correction(
             "This page's reading has no sections to edit."
         )
     corrected = build_correction(
-        reading, values, previous=previous, confirmed=confirmed
+        reading, values, previous=previous, confirmed=confirmed, lines=lines
     )
     baseline = previous or reading
     if document_fingerprint(corrected) == document_fingerprint(baseline):
@@ -327,11 +412,13 @@ __all__ = [
     "RemovedBook",
     "SavedCorrection",
     "build_correction",
+    "clean_printed_lines",
     "discard_page_correction",
     "editable_blocks",
     "page_documents",
     "remove_book",
     "save_page_correction",
     "still_unclear",
+    "text_of_lines",
     "unclear_blocks",
 ]
