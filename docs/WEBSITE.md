@@ -12,6 +12,13 @@ point.
 | Who may read it | anyone, including crawlers | account holders only (`noindex`, `robots.txt`) |
 | Built from | `site_src/`, by `scripts/build_site.py` | the repository, by the Dockerfile |
 
+Since 2026-10-18 the home page is one hero — a headline, a one-sentence
+lede, the two doors each with a "You get back…" line, the photograph — then
+a three-step "How it works" and one privacy line; the path chooser, process
+grid, trials and shortcut rows it once carried are gone (owner's review:
+"too robust"). Navigation is Home plus four pages; Privacy lives in the
+footer and the sitemap.
+
 The two hero buttons on the home page lead straight into the application
 with the product chosen (`/?app=manuscript`, `/?app=ebook`), which is the
 sign-in page for a visitor without a session and the workspace for one with
