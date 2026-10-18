@@ -968,9 +968,8 @@ def _render_sign_in() -> None:
               {logo_mark}
               <div class="mdcs-auth__name">MDCS</div>
               <div class="mdcs-auth__tag">Manuscript Digitization</div>
-              <p class="mdcs-auth__lede">Your pages, your transcriptions and
-              your e-books are private to your account. Sign in to open
-              them.</p>
+              <p class="mdcs-auth__lede">Sign in to open your pages,
+              transcriptions and e-books.</p>
             </div>
             """,
             unsafe_allow_html=True,
@@ -994,8 +993,8 @@ def _render_sign_in() -> None:
             _render_sign_in_form()
 
         st.markdown(
-            '<div class="mdcs-auth__foot">MDCS never sees your password. '
-            "Accounts and sign-in are handled by Supabase.</div>",
+            '<div class="mdcs-auth__foot">Sign-in is handled by Supabase; '
+            "MDCS never sees your password.</div>",
             unsafe_allow_html=True,
         )
 

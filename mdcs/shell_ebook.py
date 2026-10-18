@@ -96,13 +96,11 @@ def _render_studio_sidebar(store: ProjectStore) -> list[dict]:
         if remembered in book_ids:
             store.select_batch_for_product(PRODUCT_EBOOK, remembered)
 
-    st.sidebar.caption("YOUR E-BOOKS")
     active_id = store.active_batch_id()
     page_counts = {batch["id"]: len(store.pages(batch["id"])) for batch in books}
     if not books:
-        st.sidebar.caption(
-            "No e-books yet. Start one below and add the photographs."
-        )
+        st.sidebar.caption("No e-books yet.")
+    # One line per e-book; what it holds is in the tooltip, not under it.
     for batch in books:
         count = page_counts[batch["id"]]
         page_word = "page" if count == 1 else "pages"
@@ -119,17 +117,13 @@ def _render_studio_sidebar(store: ProjectStore) -> list[dict]:
             store.select_batch_for_product(PRODUCT_EBOOK, batch["id"])
             clear_batch_session(PRODUCT_EBOOK)
             st.rerun()
-        st.sidebar.caption(description)
 
     if st.sidebar.button(
         "＋ New e-book",
         key="ebook_new_batch",
         type="primary",
         width="stretch",
-        help=(
-            "Start a new e-book: upload the photographs of another "
-            "hard-copy book and download it as Word or PDF."
-        ),
+        help="Start another e-book from its photographs.",
     ):
         store.create_batch(
             new_book_name(len(books)),
@@ -224,16 +218,11 @@ def render(store: ProjectStore) -> None:
     # to show. That band moved rather than appeared when the "where should
     # this be read" radio was removed, and it was the radio that had been
     # hiding it.
-    books: list[dict] = []
     if view == _VIEW_STUDIO:
-        books = _render_studio_sidebar(store)
+        _render_studio_sidebar(store)
         st.sidebar.divider()
 
     appearance.render_control(what="studio")
-    st.sidebar.divider()
-    if view == _VIEW_STUDIO:
-        book_word = "e-book" if len(books) == 1 else "e-books"
-        st.sidebar.caption(f"{len(books)} {book_word} in the studio")
     render_account_controls()
 
     if view == _VIEW_CLOUD:

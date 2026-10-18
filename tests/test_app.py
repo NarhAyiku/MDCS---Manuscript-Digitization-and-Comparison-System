@@ -30,6 +30,10 @@ from mdcs.vlm import VLMRequestError
 #: working directory is one nobody can trust (EL-117).
 APP_SCRIPT = str(Path(__file__).resolve().parent.parent / "app.py")
 
+#: The Overview page is headed by the open batch's name, not the word
+#: "Overview"; a fresh project has exactly one batch, named by the store.
+OVERVIEW_TITLE = "Batch 1"
+
 
 
 
@@ -66,7 +70,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 self.assertNotIn("go", app.query_params)
                 app.sidebar.radio[0].set_value("Overview")
                 app.run()
-                self.assertEqual(app.title[0].value, "Overview")
+                self.assertEqual(app.title[0].value, OVERVIEW_TITLE)
 
     def test_an_error_inside_a_page_is_an_apology_with_a_reference(self) -> None:
         """Not a traceback. The owner read psycopg.errors.UndefinedColumn
@@ -103,7 +107,7 @@ class StreamlitSmokeTests(unittest.TestCase):
                 app.query_params["go"] = "nowhere"
                 app.run()
                 self.assertEqual(list(app.exception), [])
-                self.assertEqual(app.title[0].value, "Overview")
+                self.assertEqual(app.title[0].value, OVERVIEW_TITLE)
                 self.assertNotIn("go", app.query_params)
 
     def test_all_empty_project_sections_render_without_exceptions(self) -> None:
@@ -114,7 +118,7 @@ class StreamlitSmokeTests(unittest.TestCase):
             ):
                 app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
                 self.assertEqual(list(app.exception), [])
-                self.assertEqual(app.title[0].value, "Overview")
+                self.assertEqual(app.title[0].value, OVERVIEW_TITLE)
 
                 for section, title in {
                     "Import & Review": "Import & Review",
@@ -149,40 +153,83 @@ class StreamlitSmokeTests(unittest.TestCase):
                 app.session_state["pending_navigation"] = "Overview"
                 app.run()
                 self.assertEqual(app.sidebar.radio[0].value, "Overview")
-                self.assertEqual(app.title[0].value, "Overview")
+                self.assertEqual(app.title[0].value, OVERVIEW_TITLE)
                 # The appearance control is three-way now (mdcs.appearance).
                 app.sidebar.radio(key="theme_mode").set_value("Dark")
                 app.run()
                 self.assertEqual(list(app.exception), [])
                 self.assertTrue(app.session_state["dark_mode"])
 
-    def test_overview_workflow_buttons_open_the_respective_pages(self) -> None:
+    def test_overview_offers_one_next_step_that_opens_its_page(self) -> None:
+        """The Overview is one sentence and one primary button: the next
+        step for the batch as it stands. An empty batch imports; unread
+        pages are read; read pages are reviewed; a checked batch downloads.
+        The quiet links beside it open the other pages."""
+
+        def next_step(app: AppTest):
+            return app.button(key="overview_next_step")
+
         with tempfile.TemporaryDirectory() as project_directory:
             with patch.dict(
                 os.environ,
                 {"MDCS_PROJECT_DIR": project_directory},
             ):
                 app = AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
-                destinations = {
-                    "Import pages": "Import & Review",
-                    "Check every character": "Import & Review",
-                    "Compare versions": "Compare & Review",
-                    "Download copies": "Export",
-                }
+                self.assertEqual(next_step(app).label, "Import pages")
+                self.assertTrue(
+                    any(
+                        "No pages yet" in block.value for block in app.markdown
+                    )
+                )
+                next_step(app).click()
+                app.run()
+                self.assertEqual(list(app.exception), [])
+                self.assertEqual(app.title[0].value, "Import & Review")
 
-                for label, destination in destinations.items():
+                store = ProjectStore(project_directory)
+                page = store.add_uploads([("one.png", sample_png())])["added"][0]
+                app.sidebar.radio[0].set_value("Overview")
+                app.run()
+                self.assertEqual(next_step(app).label, "Read with AI")
+                self.assertTrue(
+                    any(
+                        "1 page imported, 1 still to read, 0 checked "
+                        "against the photograph" in block.value
+                        for block in app.markdown
+                    )
+                )
+                quiet = {
+                    "Compare with the book": "Compare & Review",
+                    "Download": "Export",
+                }
+                for label, destination in quiet.items():
                     app.sidebar.radio[0].set_value("Overview")
                     app.run()
-                    workflow_button = next(
-                        button
-                        for button in app.button
-                        if button.label == label
+                    link = next(
+                        button for button in app.button if button.label == label
                     )
-                    workflow_button.click()
+                    link.click()
                     app.run()
                     self.assertEqual(list(app.exception), [])
-                    self.assertEqual(app.sidebar.radio[0].value, destination)
                     self.assertEqual(app.title[0].value, destination)
+
+                store.save_ocr(
+                    page["id"],
+                    OCRResult("A line of text.", 90.0, 4, []),
+                    {"language": "eng"},
+                )
+                app.sidebar.radio[0].set_value("Overview")
+                app.run()
+                self.assertEqual(next_step(app).label, "Review pages")
+
+                store.mark_page_source_checked(page["id"])
+                app.sidebar.radio[0].set_value("Overview")
+                app.run()
+                self.assertEqual(next_step(app).label, "Download")
+                next_step(app).click()
+                app.run()
+                self.assertEqual(list(app.exception), [])
+                self.assertEqual(app.title[0].value, "Export")
 
     def test_new_batch_starts_empty_and_can_switch_back_to_batch_one(self) -> None:
         with tempfile.TemporaryDirectory() as project_directory:
