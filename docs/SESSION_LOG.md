@@ -97,6 +97,32 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-112 — 2026-10-18 06:58 GMT — Claude — session-end
+
+- **Repository:** `docs/calm-and-library-plan` at `133430d` ("Merge pull request #62 from NarhAyiku/feature/site-calm"), working tree 3 modified, 1 untracked
+- **Done:** Owner asked for the library walkthrough (answered; docs/LIBRARY_PLAN.md) and for the landing site and the signed-in home to be made calmer, by agents. Two agents in worktrees, resumed after the window break: feature/home-calm (PR #61, 6a1d61e) — Manuscript Overview as the batch name, one sentence of standing, one next-step button, readiness and the page table folded away; lighter sidebars; E-Book Studio copy halved; sign-in one sentence. feature/site-calm (PR #62, 133430d) — home page reduced to one promise, two doors and three steps; other pages trimmed; Home + 4 navigation; site.css 921 → 661. Both merged on the owner's standing instruction; Render redeployed; docs/WEBSITE.md and BUILD_STATUS step 44 updated here.
+- **Verified:** Full suite on merged main: 1623 passed, 230 subtests, 0 failed. Render health 200 after the redeploy; the landing page serves the new headline. Not verified by this window: the signed-in screens in a real browser (needs the owner's sign-in).
+- **Open / next:** Owner: look at mdcs.onrender.com and the Overview after sign-in; say what still feels heavy. Still pending from before: modal deploy for the printed-book workers; Gemini credit or an OpenAI key on Render; the printed-book viewer's editor to edit lines; measured lines on stained pages; the typeface; the library's sample frames (LIBRARY_PLAN §3).
+- **Records updated:** docs/LIBRARY_PLAN.md (new); docs/WEBSITE.md; docs/BUILD_STATUS.md step 44; this entry.
+
+## S-111 — 2026-10-18 06:48 GMT — Claude — reconnect
+
+- **Repository:** `main` at `ad62d53` ("Merge pull request #60 from NarhAyiku/docs/log-lines-everywhere-live"), working tree 1 modified, 1 untracked
+- **Done:** Resumed after the window ended on 2026-10-17 ~07:30 GMT. Before the break: PRs #59 and #60 merged and live; the owner asked for a walkthrough of the library work (answered in chat; written as docs/LIBRARY_PLAN.md, uncommitted) and for the landing site and the signed-in home to be made calmer, assigned to two agents in worktrees (branches feature/site-calm and feature/home-calm, created from ad62d53). The window closed before either agent finished; neither branch has a commit. S-110 is the machine entry for this gap.
+- **Verified:** git status on main: docs/LIBRARY_PLAN.md untracked, SESSION_LOG modified (S-110). Both agent worktrees inspected for partial work before resuming them.
+- **Open / next:** Resume or relaunch the two design agents; review, test, PR and merge their branches; commit LIBRARY_PLAN.md with them.
+- **Records updated:** This entry.
+
+## S-110 — 2026-10-17 07:32 GMT — Claude — session-end
+
+- **Repository:** `main` at `ad62d53` ("Merge pull request #60 from NarhAyiku/docs/log-lines-everywhere-live"), working tree 1 untracked
+- **Done:**
+  - Written automatically when the window ended, because the repository moved and no entry described it. Nobody has read this work back; treat every line below as a pointer, not an account.
+  - Commits nobody logged: ad62d53 Merge pull request #60 from NarhAyiku/docs/log-lines-everywhere-live; 5d35b16 Log the lines-everywhere merge and deploy check [skip render]
+  - Uncommitted when the window ended: docs/LIBRARY_PLAN.md
+- **Open / next:** Reconstruct what this was: `python3 scripts/mdcs_session_log.py sweep`, then replace this entry's account with a real one.
+- **Records updated:** none — machine-written, records untouched
+
 ## S-109 — 2026-10-17 06:06 GMT — Claude — session-end
 
 - **Repository:** `docs/log-lines-everywhere-live` at `5817b62` ("Merge pull request #59 from NarhAyiku/feature/lines-everywhere"), working tree clean
