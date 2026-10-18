@@ -5,15 +5,18 @@ prepares a natural, automatically straightened PNG from a source photograph,
 makes a structured vision request, and validates every response state,
 returning serializable request metadata alongside the parsed layout.
 
-Three AI services are supported: OpenAI (Responses API), Claude (Anthropic
-Messages API), and Gemini (Google GenAI).  The active provider is chosen with
-``MDCS_VLM_PROVIDER`` or, when unset, by whichever API key is configured
-(OpenAI first).  When a page fails on the active service it is retried on the
-remaining configured services, in the order given by
-``MDCS_VLM_FALLBACK_PROVIDERS``.  Provider packages are imported only when a
-client needs to be created.  Tests and callers may inject any object exposing
-``client.responses.parse(...)`` (OpenAI), ``client.messages.create(...)``
-(Claude), or ``client.models.generate_content(...)`` (Gemini).
+Four readers are supported: OpenAI (Responses API), Claude (Anthropic
+Messages API), Gemini (Google GenAI), and the in-house reader — dots.mocr on
+a Modal GPU, :mod:`mdcs.cloud.reader_app`.  The active provider is chosen
+with ``MDCS_VLM_PROVIDER`` or, when unset, by whichever API key is configured
+(OpenAI first); the in-house reader is chosen when no key is configured but
+``MDCS_INHOUSE_READER_APP`` names a deployed reader app.  When a page fails
+on the active service it is retried on the remaining configured services, in
+the order given by ``MDCS_VLM_FALLBACK_PROVIDERS``.  Provider packages are
+imported only when a client needs to be created.  Tests and callers may
+inject any object exposing ``client.responses.parse(...)`` (OpenAI),
+``client.messages.create(...)`` (Claude), ``client.models.generate_content(...)``
+(Gemini), or ``client.read_page.remote(jpeg, page_id)`` (in-house).
 """
 
 from __future__ import annotations
@@ -50,9 +53,17 @@ CLAUDE_MAX_LONG_EDGE = 2576
 # Gemini tiles images into 768px patches; ~3000px on the long edge is the
 # point past which extra pixels stop changing what the model can resolve.
 GEMINI_MAX_LONG_EDGE = 3072
-VLMProvider = Literal["openai", "claude", "gemini"]
+#: The in-house reader (``mdcs.cloud.reader_app``): the Modal app it is
+#: deployed as, the model it serves, and the frame it reads in. The dots
+#: family reads at most about 11 megapixels; 3072 on the long edge keeps a
+#: page well inside that and inside an L4's memory for one page at a time.
+DEFAULT_INHOUSE_READER_APP = "mdcs-reader"
+INHOUSE_READER_MODEL = "rednote-hilab/dots.mocr"
+INHOUSE_PROMPT_VERSION = "dots-mocr-v1"
+INHOUSE_MAX_LONG_EDGE = 3072
+VLMProvider = Literal["openai", "claude", "gemini", "inhouse"]
 #: Every supported service, in the order a page is retried across them.
-VLM_PROVIDERS: tuple[VLMProvider, ...] = ("openai", "claude", "gemini")
+VLM_PROVIDERS: tuple[VLMProvider, ...] = ("openai", "claude", "gemini", "inhouse")
 VLM_PROMPT_VERSION = "mdcs-layout-v8-printed-lines"
 VERIFICATION_PROMPT_VERSION = "mdcs-crop-verification-v5-book-pages-hyphens"
 DEFAULT_MAX_OUTPUT_TOKENS = 16_000
@@ -741,6 +752,7 @@ _SERVICE_NAME: dict[VLMProvider, str] = {
     "openai": "OpenAI",
     "claude": "Claude (Anthropic)",
     "gemini": "Gemini (Google)",
+    "inhouse": "the in-house reader (dots.mocr on Modal)",
 }
 
 
@@ -887,6 +899,30 @@ def create_gemini_client(
     )
 
 
+def select_inhouse_reader_app(app_name: str | None = None) -> str:
+    """The Modal app the in-house reader is deployed as.
+
+    An explicit argument, then ``MDCS_INHOUSE_READER_APP``, then the name
+    ``mdcs/cloud/reader_app.py`` deploys under by default.
+    """
+    explicit = _clean_secret(app_name)
+    if explicit:
+        return explicit
+    configured = _clean_secret(os.environ.get("MDCS_INHOUSE_READER_APP"))
+    return configured or DEFAULT_INHOUSE_READER_APP
+
+
+def inhouse_reader_configured() -> bool:
+    """Whether a deployment has asked for the in-house reader by name.
+
+    Only an explicit ``MDCS_INHOUSE_READER_APP`` counts. The default name
+    exists so ``MDCS_VLM_PROVIDER=inhouse`` works on its own; it must not
+    make every installation with the ``modal`` package try to call a
+    reader app nobody deployed.
+    """
+    return _clean_secret(os.environ.get("MDCS_INHOUSE_READER_APP")) is not None
+
+
 def select_vlm_provider(
     provider: str | None = None,
     *,
@@ -896,7 +932,9 @@ def select_vlm_provider(
 
     An explicit argument or ``MDCS_VLM_PROVIDER`` wins; otherwise the
     provider with a configured API key is used, preferring OpenAI when both
-    keys are present so an existing setup never changes silently.
+    keys are present so an existing setup never changes silently. With no
+    key at all, the in-house reader is used when ``MDCS_INHOUSE_READER_APP``
+    names its Modal app.
     """
     explicit = _clean_secret(provider) or _clean_secret(
         os.environ.get("MDCS_VLM_PROVIDER")
@@ -915,6 +953,8 @@ def select_vlm_provider(
         return "claude"
     if resolve_gemini_api_key(secrets=secrets):
         return "gemini"
+    if inhouse_reader_configured():
+        return "inhouse"
     return "openai"
 
 
@@ -1006,6 +1046,15 @@ def vlm_diagnostics(
             "Add a Gemini (Google GenAI) API key to use online page "
             "reconstruction."
         )
+    elif provider == "inhouse":
+        package_installed = importlib.util.find_spec("modal") is not None
+        # No key: the reader is reached by the name of its Modal app, and
+        # whether that app is deployed is only known when a page is read.
+        configured = True
+        selected_model = INHOUSE_READER_MODEL
+        missing_key_message = (
+            "Name the in-house reader's Modal app in MDCS_INHOUSE_READER_APP."
+        )
     else:
         package_installed = importlib.util.find_spec("openai") is not None
         configured = resolve_openai_api_key(api_key, secrets=secrets) is not None
@@ -1015,7 +1064,13 @@ def vlm_diagnostics(
             "reconstruction."
         )
     ready = package_installed and configured
-    if ready:
+    if ready and provider == "inhouse":
+        message = (
+            "Online page reconstruction is ready through the in-house "
+            f"reader app {select_inhouse_reader_app()!r} on Modal, if it "
+            "is deployed (modal deploy mdcs/cloud/reader_app.py)."
+        )
+    elif ready:
         message = "Online page reconstruction is ready."
     elif not package_installed:
         message = "The online page reconstruction package is not installed."
@@ -1031,6 +1086,11 @@ def vlm_diagnostics(
         "message": message,
         "fallback_providers": list(
             select_vlm_fallback_providers(provider, secrets=secrets)
+        ),
+        "inhouse_reader_app": (
+            select_inhouse_reader_app()
+            if provider == "inhouse" or inhouse_reader_configured()
+            else None
         ),
     }
 
@@ -2336,6 +2396,452 @@ def _process_manuscript_gemini(
     )
 
 
+#: What one dots block looks like, hashed into every in-house reading's
+#: ``schema_sha256`` the way the other providers hash their response schema.
+_DOTS_BLOCK_SCHEMA: dict[str, Any] = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {
+            "bbox": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "minItems": 4,
+                "maxItems": 4,
+            },
+            "category": {"type": "string"},
+            "text": {"type": "string"},
+        },
+        "required": ["bbox", "category"],
+    },
+}
+
+#: How the dots family's categories become the page's block kinds. A
+#: heading of any rank is a header block with the matching role; running
+#: heads and feet are headers too, unless they are nothing but a folio, in
+#: which case they are the printed page number. Captions and list items
+#: are read as body paragraphs because the page's text is in them;
+#: pictures, tables and formulae are left out with a warning, because a
+#: transcription of a picture is not text and a table's HTML is not prose.
+_DOTS_HEADER_ROLES: dict[str, str] = {
+    "Title": "title",
+    "Section-header": "section",
+    "Page-header": "running_header",
+    "Page-footer": "running_header",
+}
+_DOTS_BODY_CATEGORIES = frozenset({"Text", "List-item", "Caption"})
+_DOTS_DROPPED_CATEGORIES = frozenset({"Picture", "Table", "Formula"})
+_DOTS_FOLIO = re.compile(r"^(?:\d{1,4}|[ivxlcdm]{1,8})$", re.IGNORECASE)
+_DOTS_FOOTNOTE_MARKER = re.compile(
+    r"^(?P<marker>\d{1,3}|[*†‡§¶]{1,3}|[a-z])[.)]?\s+(?=\S)"
+)
+_MARKDOWN_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+")
+_MARKDOWN_BOLD = re.compile(r"\*\*(.+?)\*\*|__(.+?)__")
+
+
+def _dots_box(bbox: Sequence[Any], width: int, height: int) -> Any:
+    """A dots ``[x1, y1, x2, y2]`` in pixels as fractions of the frame."""
+    from mdcs.layout import BoundingBox
+
+    try:
+        x1, y1, x2, y2 = (float(value) for value in bbox)
+    except (TypeError, ValueError):
+        return None
+    left, right = sorted((max(0.0, x1), min(float(width), x2)))
+    top, bottom = sorted((max(0.0, y1), min(float(height), y2)))
+    if right - left <= 0 or bottom - top <= 0:
+        return None
+    return BoundingBox(
+        x=left / width,
+        y=top / height,
+        width=(right - left) / width,
+        height=(bottom - top) / height,
+    )
+
+
+def _dots_text(raw: Any) -> tuple[str, list[str]]:
+    """The block's text without its markdown dressing, and its printed lines.
+
+    dots answers in markdown — a heading carries its ``#``, an emphasised
+    word its ``**`` — and a diplomatic transcription carries neither. The
+    lines are the text split where the reader broke it; when it broke it
+    nowhere, the text is one line and the page is set by the book's
+    measurements, as for a reading made before printed lines existed.
+    """
+    if not isinstance(raw, str):
+        return "", []
+    lines: list[str] = []
+    for line in raw.split("\n"):
+        piece = _MARKDOWN_HEADING.sub("", line)
+        piece = _MARKDOWN_BOLD.sub(lambda m: m.group(1) or m.group(2), piece)
+        piece = piece.strip()
+        if piece:
+            lines.append(piece)
+    if len(lines) > 1:
+        from mdcs.layout import join_printed_lines
+
+        return join_printed_lines(lines), lines
+    return (lines[0] if lines else ""), []
+
+
+def _dots_alignment(box: Any) -> str:
+    """Where a short block sits on the page, read from its box."""
+    if box is None or box.width > 0.7:
+        return "unknown"
+    centre = box.x + box.width / 2
+    if abs(centre - 0.5) <= 0.06:
+        return "center"
+    return "left" if centre < 0.5 else "right"
+
+
+def _dots_folio_position(box: Any) -> str:
+    if box is None:
+        return "unknown"
+    vertical = "top" if box.y + box.height / 2 < 0.5 else "bottom"
+    centre = box.x + box.width / 2
+    if centre < 0.35:
+        return f"{vertical}_left"
+    if centre > 0.65:
+        return f"{vertical}_right"
+    return f"{vertical}_center"
+
+
+def _dots_extraction(
+    blocks: Sequence[Mapping[str, Any]], width: int, height: int
+) -> tuple["ManuscriptPageExtraction", int]:
+    """The reader's blocks as the page extraction the pipeline is built on.
+
+    Returns the extraction and how many blocks were left out of it.
+    """
+    from mdcs.layout import (
+        BlockReference,
+        FootnoteBlock,
+        HeaderBlock,
+        ManuscriptPageExtraction,
+        ParagraphBlock,
+    )
+
+    headers: list[Any] = []
+    paragraphs: list[Any] = []
+    footnotes: list[Any] = []
+    order: list[Any] = []
+    warnings: list[str] = []
+    left_out: dict[str, int] = {}
+    page_number: str | None = None
+    page_number_position = "unknown"
+    dropped = 0
+
+    for position, block in enumerate(blocks, start=1):
+        category = str(block.get("category") or "").strip()
+        box = _dots_box(block.get("bbox") or (), width, height)
+        text, lines = _dots_text(block.get("text"))
+
+        if category in _DOTS_DROPPED_CATEGORIES:
+            left_out[category] = left_out.get(category, 0) + 1
+            dropped += 1
+            continue
+        if not text:
+            warnings.append(
+                f"The reader returned block {position} ({category or 'untyped'}) "
+                "with no text; it was left out."
+            )
+            dropped += 1
+            continue
+
+        if category in _DOTS_HEADER_ROLES:
+            if (
+                category in {"Page-header", "Page-footer"}
+                and page_number is None
+                and _DOTS_FOLIO.match(text)
+            ):
+                page_number = text
+                page_number_position = _dots_folio_position(box)
+                continue
+            headers.append(
+                HeaderBlock(
+                    text=text,
+                    role=_DOTS_HEADER_ROLES[category],
+                    alignment=_dots_alignment(box),
+                    bounding_box=box,
+                    uncertainties=[],
+                    emphasis=[],
+                )
+            )
+            order.append(
+                BlockReference(section="page_header", index=len(headers) - 1)
+            )
+        elif category == "Footnote":
+            marker = ""
+            matched = _DOTS_FOOTNOTE_MARKER.match(text)
+            if matched:
+                marker = matched.group("marker")
+                text = text[matched.end():]
+                if lines:
+                    lines[0] = _DOTS_FOOTNOTE_MARKER.sub("", lines[0], count=1)
+            footnotes.append(
+                FootnoteBlock(
+                    marker=marker,
+                    text=text,
+                    bounding_box=box,
+                    uncertainties=[],
+                    emphasis=[],
+                    lines=lines,
+                )
+            )
+            order.append(
+                BlockReference(section="footnotes", index=len(footnotes) - 1)
+            )
+        else:
+            if category not in _DOTS_BODY_CATEGORIES:
+                warnings.append(
+                    f"The reader returned block {position} as "
+                    f"{category or 'untyped'!r}, a kind this page does not "
+                    "know; it was kept as a paragraph."
+                )
+            paragraphs.append(
+                ParagraphBlock(
+                    text=text,
+                    first_line_indent="unknown",
+                    alignment="unknown",
+                    bounding_box=box,
+                    uncertainties=[],
+                    emphasis=[],
+                    lines=lines,
+                )
+            )
+            order.append(
+                BlockReference(
+                    section="body_paragraphs", index=len(paragraphs) - 1
+                )
+            )
+
+    for category, count in left_out.items():
+        noun = {
+            "Picture": "picture",
+            "Table": "table",
+            "Formula": "formula",
+        }[category]
+        warnings.append(
+            f"The reader saw {count} {noun}{'s' if count != 1 else ''} on "
+            "this page; they are not transcribed and were left out."
+        )
+
+    extraction = ManuscriptPageExtraction(
+        schema_version="1",
+        page_number=page_number,
+        page_number_position=page_number_position,
+        detected_languages=[],
+        page_header=headers,
+        body_paragraphs=paragraphs,
+        special_passages=[],
+        footnotes=footnotes,
+        reconstructed_overlay_fragments=[],
+        reading_order=order,
+        warnings=warnings,
+    )
+    return extraction, dropped
+
+
+def _jpeg_bytes(prepared: PreparedImage, *, quality: int = 95) -> bytes:
+    """The prepared page re-encoded as JPEG for the trip to the reader.
+
+    Same pixels, same frame — only the encoding changes, because a 12-
+    megapixel PNG is tens of megabytes and the same page as a quality-95
+    JPEG is a few. The boxes the reader returns therefore refer to the
+    prepared image, which is also the frame the line geometry is measured in.
+    """
+    from PIL import Image
+
+    with Image.open(io.BytesIO(base64.b64decode(prepared.base64_data))) as png:
+        buffer = io.BytesIO()
+        png.convert("RGB").save(buffer, format="JPEG", quality=quality)
+    return buffer.getvalue()
+
+
+def _inhouse_reader(app_name: str) -> Any:
+    """A handle on the deployed reader class, looked up by its app's name."""
+    try:
+        import modal
+    except ImportError as exc:
+        raise VLMConfigurationError(
+            "The modal package is required to reach the in-house reader."
+        ) from exc
+    try:
+        return modal.Cls.from_name(app_name, "DotsReader")()
+    except Exception as exc:  # noqa: BLE001 - whatever the lookup raised
+        reason, _batch_fatal = _request_failure_reason(exc)
+        raise VLMConfigurationError(
+            f"The in-house reader app {app_name!r} could not be found on "
+            f"Modal ({reason}). Deploy it with: modal deploy "
+            "mdcs/cloud/reader_app.py"
+        ) from exc
+
+
+def _process_manuscript_inhouse(
+    image_path: Path | str,
+    *,
+    page_id: str | None,
+    client: Any | None,
+    image_detail: ImageDetail,
+    reasoning_effort: ReasoningEffort,
+    rotation: int,
+    max_long_edge: int | None,
+    auto_straighten: bool,
+    app_name: str | None = None,
+) -> VLMProcessingResult:
+    """Extract one page with the in-house reader (``mdcs.cloud.reader_app``).
+
+    The reader answers with dots blocks — a category, a box in pixels, and
+    the text, in reading order — which become the same page extraction the
+    other services return, and go through the same line geometry and the
+    same acceptance gate. ``client`` may be any object with
+    ``read_page.remote(jpeg, page_id)``; without one, the deployed Modal
+    class is looked up by its app's name. Reasoning effort has no meaning
+    for this reader and is only recorded.
+    """
+    reader_app = select_inhouse_reader_app(app_name)
+    prepared = prepare_manuscript_image(
+        image_path,
+        rotation=rotation,
+        max_long_edge=max_long_edge or INHOUSE_MAX_LONG_EDGE,
+        auto_straighten=auto_straighten,
+    )
+    _extraction_model, _document_model, extraction_to_document = _layout_api()
+    schema_sha256 = _json_hash(_DOTS_BLOCK_SCHEMA)
+    request_fingerprint = _json_hash(
+        {
+            "provider": "inhouse",
+            "reader_app": reader_app,
+            "source_sha256": prepared.source_sha256,
+            "prepared_image_sha256": prepared.png_sha256,
+            "model": INHOUSE_READER_MODEL,
+            "prompt_version": INHOUSE_PROMPT_VERSION,
+            "schema_sha256": schema_sha256,
+            "rotation": rotation,
+            "max_long_edge": max_long_edge,
+        }
+    )
+    page_name = page_id or Path(image_path).stem
+    reader = client if client is not None else _inhouse_reader(reader_app)
+
+    try:
+        jpeg = _jpeg_bytes(prepared)
+    except Exception as exc:  # noqa: BLE001 - Pillow's own errors vary
+        raise VLMImageError(
+            "The manuscript image could not be encoded for the reader."
+        ) from exc
+
+    request_started = time.perf_counter()
+    try:
+        response = reader.read_page.remote(jpeg, page_name)
+    except Exception as exc:
+        reason, batch_fatal = _request_failure_reason(exc)
+        if "NotFound" in reason:
+            reason += (
+                f"; the reader app {reader_app!r} may not be deployed "
+                "(modal deploy mdcs/cloud/reader_app.py)"
+            )
+        raise VLMRequestError(
+            "The in-house reader request failed.",
+            reason=reason,
+            batch_fatal=batch_fatal,
+        ) from exc
+    latency_seconds = round(time.perf_counter() - request_started, 3)
+
+    if not isinstance(response, Mapping):
+        raise VLMParseError("The in-house reader returned no page.")
+    finish_reason = str(response.get("finish_reason") or "").lower()
+    if finish_reason == "length":
+        raise VLMIncompleteResponseError("max_tokens")
+    if finish_reason == "content_filter":
+        raise VLMRefusalError(
+            "The in-house reader could not process this manuscript page."
+        )
+    parse_error = response.get("parse_error")
+    if parse_error:
+        raise VLMParseError(
+            f"The in-house reader's reply could not be read ({parse_error})."
+        )
+    blocks = response.get("blocks")
+    if not isinstance(blocks, list):
+        raise VLMParseError(
+            "The in-house reader returned no structured manuscript layout."
+        )
+    frame_width = int(response.get("width") or prepared.width)
+    frame_height = int(response.get("height") or prepared.height)
+    if frame_width <= 0 or frame_height <= 0:
+        raise VLMParseError("The in-house reader reported an empty frame.")
+
+    try:
+        parsed, dropped = _dots_extraction(blocks, frame_width, frame_height)
+    except Exception as exc:  # noqa: BLE001 - a block the schema refuses
+        raise VLMParseError(
+            "The in-house reader's blocks did not make a manuscript layout "
+            f"({str(exc)[:300]})."
+        ) from exc
+
+    returned_model = (
+        _clean_secret(response.get("model_name"))
+        or _clean_secret(response.get("model"))
+        or INHOUSE_READER_MODEL
+    )
+    try:
+        document = extraction_to_document(
+            parsed,
+            page_id=page_name,
+            source_sha256=prepared.source_sha256,
+            provider="inhouse",
+            model=returned_model,
+        )
+    except Exception as exc:
+        raise VLMParseError(
+            "The structured manuscript layout could not be reconstructed."
+        ) from exc
+    document = _with_line_geometry(document, prepared)
+    document, reading_gate = _gated_reading(document, prepared, parsed)
+
+    usage: dict[str, Any] = {"modal_call_seconds": latency_seconds}
+    reported = response.get("usage")
+    if isinstance(reported, Mapping):
+        for name in (
+            "input_tokens",
+            "output_tokens",
+            "total_tokens",
+            "generation_seconds",
+        ):
+            value = reported.get(name)
+            if isinstance(value, (int, float)):
+                usage[name] = value
+    usage["blocks_returned"] = len(blocks)
+    usage["blocks_dropped"] = dropped
+
+    prompt_sha256 = _clean_secret(response.get("prompt_sha256")) or (
+        hashlib.sha256(INHOUSE_PROMPT_VERSION.encode("utf-8")).hexdigest()
+    )
+    return VLMProcessingResult(
+        extraction=parsed,
+        document=document,
+        model_requested=INHOUSE_READER_MODEL,
+        model_returned=returned_model,
+        reasoning_effort=reasoning_effort,
+        image_detail=image_detail,
+        response_id=_clean_secret(response.get("response_id")),
+        request_fingerprint=request_fingerprint,
+        prompt_version=INHOUSE_PROMPT_VERSION,
+        prompt_sha256=prompt_sha256,
+        schema_sha256=schema_sha256,
+        source_sha256=prepared.source_sha256,
+        prepared_image_sha256=prepared.png_sha256,
+        prepared_width=prepared.width,
+        prepared_height=prepared.height,
+        usage=usage,
+        latency_seconds=latency_seconds,
+        provider="inhouse",
+        straighten_applied=prepared.straighten_applied,
+        reading_gate=reading_gate,
+    )
+
+
 def _process_manuscript_openai(
     image_path: Path | str,
     *,
@@ -2567,6 +3073,11 @@ def _provider_is_configured(
             importlib.util.find_spec("google.genai") is not None
             and resolve_gemini_api_key(secrets=secrets) is not None
         )
+    if provider == "inhouse":
+        return (
+            importlib.util.find_spec("modal") is not None
+            and inhouse_reader_configured()
+        )
     return (
         importlib.util.find_spec("openai") is not None
         and resolve_openai_api_key(secrets=secrets) is not None
@@ -2714,6 +3225,17 @@ def process_manuscript_vlm(
                 auto_straighten=auto_straighten,
                 language_hint=language_hint,
             )
+        if active_provider == "inhouse":
+            return _process_manuscript_inhouse(
+                image_path,
+                page_id=page_id,
+                client=use_client,
+                image_detail=image_detail,
+                reasoning_effort=effort,
+                rotation=rotation,
+                max_long_edge=max_long_edge,
+                auto_straighten=auto_straighten,
+            )
         return _process_manuscript_openai(
             image_path,
             page_id=page_id,
@@ -2793,6 +3315,10 @@ __all__ = [
     "DEFAULT_GEMINI_VLM_MODEL",
     "CLAUDE_MAX_LONG_EDGE",
     "GEMINI_MAX_LONG_EDGE",
+    "DEFAULT_INHOUSE_READER_APP",
+    "INHOUSE_READER_MODEL",
+    "INHOUSE_PROMPT_VERSION",
+    "INHOUSE_MAX_LONG_EDGE",
     "VLM_PROVIDERS",
     "VLM_PROMPT_VERSION",
     "VERIFICATION_PROMPT_VERSION",
@@ -2824,6 +3350,8 @@ __all__ = [
     "select_gemini_vlm_model",
     "select_vlm_provider",
     "select_vlm_fallback_providers",
+    "select_inhouse_reader_app",
+    "inhouse_reader_configured",
     "vlm_diagnostics",
     "create_openai_client",
     "create_claude_client",
