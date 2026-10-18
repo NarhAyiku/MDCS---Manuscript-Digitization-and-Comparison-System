@@ -16,6 +16,17 @@ reader was sent, provided both show the same frame — which is why the
 measurement is taken on the prepared image the reader saw
 (``mdcs.vlm.prepare_manuscript_image``), never on the raw file.
 
+Two things happen before a block is read in strips. The ink is told from
+the paper by Sauvola's rule (``sauvola_mask``: a pixel is ink when it is
+darker than its own neighbourhood allows), so a smooth stain across a
+paste-up page is paper and not a wall of ink that bridges the lines
+under it; and the page's lines are levelled (``mdcs.dewarp``), so lines
+that slope or bow across a block do not fuse in its strips. The lines
+are measured on the levelled page and reported in the photograph's own
+frame, through the levelling field, so they and the reader's boxes
+refer to the same image. The photograph the reader is sent is never
+binarised or levelled: this is for measuring, not for reading.
+
 Nothing here reads text, and nothing here fails a reading: a page whose
 lines cannot be measured simply carries no geometry, and is set the way
 pages were set before.
@@ -24,6 +35,7 @@ pages were set before.
 from __future__ import annotations
 
 import io
+import os
 from typing import Iterable, Sequence
 
 import numpy as np
@@ -68,6 +80,93 @@ def _resized(image: Image.Image) -> Image.Image:
     )
 
 
+#: Which ink mask the measurement reads. ``sauvola`` judges each pixel
+#: against its own neighbourhood's mean and deviation, so a smooth stain —
+#: which has little deviation — is paper and only the sharp strokes of
+#: type are ink; ``percentile`` is the page-wide mask of ``mdcs.fidelity``
+#: (ink is the page's own darkest decile, paper each tile's bright one),
+#: which reads a dark stain as a wall of ink and bridges the lines under
+#: it. Sauvola is the default because it measured the owner's stained
+#: paste-up page to the reader's counts where the percentile mask found a
+#: third of the lines, and measured the clean page the same (9, 21, 8).
+#: ``MDCS_LINE_MASK`` overrides it.
+LINE_MASK_ENV = "MDCS_LINE_MASK"
+DEFAULT_LINE_MASK = "sauvola"
+LINE_MASKS = ("sauvola", "percentile")
+
+#: Sauvola's window is this many x-heights wide: wide enough to hold a
+#: letter and the paper around it, narrow enough to follow a stain's
+#: shading from one line to the next.
+SAUVOLA_WINDOW_X_HEIGHTS = 2.5
+#: Sauvola's ``k``: how far below the local mean, in units of the local
+#: deviation, a pixel must fall to be ink. 0.2–0.3 is the usual range
+#: for printed text; 0.25 keeps faint strokes without taking the grain
+#: of the paper.
+SAUVOLA_K = 0.25
+#: The dynamic range of the deviation for 8-bit grey, Sauvola's ``R``.
+SAUVOLA_R = 128.0
+#: When no line can be found to estimate the x-height from, it is taken
+#: as this share of the image's height, which is a small book face on a
+#: photograph of a whole page.
+FALLBACK_X_HEIGHT_SHARE = 0.01
+
+
+def sauvola_mask(gray: np.ndarray, window: int, k: float = SAUVOLA_K) -> np.ndarray:
+    """True where ``gray`` (8-bit, one channel) carries ink by Sauvola's
+    rule: darker than ``mean * (1 + k * (deviation / R - 1))`` over a
+    ``window``-pixel square around it.
+
+    The local mean and deviation come from two ``cv2.boxFilter`` passes
+    (the mean, and the mean of squares), which cost a few hundredths of a
+    second on a 2,400-pixel page; the rule itself is Sauvola and
+    Pietikäinen's (2000), as the document-analysis libraries implement it.
+    """
+    import cv2
+
+    if gray.ndim != 2:
+        raise ValueError("sauvola_mask takes a single-channel image.")
+    window = max(3, int(window) | 1)
+    values = np.asarray(gray, dtype=np.float32)
+    mean = cv2.boxFilter(values, cv2.CV_32F, (window, window), normalize=True)
+    mean_sq = cv2.boxFilter(values * values, cv2.CV_32F, (window, window), normalize=True)
+    deviation = np.sqrt(np.maximum(mean_sq - mean * mean, 0.0))
+    threshold = mean * (1.0 + k * (deviation / SAUVOLA_R - 1.0))
+    return values < threshold
+
+
+def _x_height_estimate(page: Image.Image, mask: np.ndarray | None = None) -> float:
+    """The page's x-height in pixels, from a first pass with the
+    percentile mask: the median core height of the runs its strips find.
+    Falls back to ``FALLBACK_X_HEIGHT_SHARE`` of the height when the page
+    shows no lines."""
+    mask = _ink_mask(page) if mask is None else mask
+    cores: list[int] = []
+    if mask.any():
+        for found in _strip_lines(mask):
+            cores.extend(core_bottom - core_top for _, _, core_top, core_bottom in found)
+    cores = [core for core in cores if core > 0]
+    if len(cores) < 3:
+        return max(2.0, FALLBACK_X_HEIGHT_SHARE * mask.shape[0])
+    return max(2.0, float(np.median(cores)))
+
+
+def line_mask_name(name: str | None = None) -> str:
+    """The ink mask the measurement uses: ``name``, else ``MDCS_LINE_MASK``,
+    else the default."""
+    chosen = (name or os.environ.get(LINE_MASK_ENV) or DEFAULT_LINE_MASK).strip().lower()
+    return chosen if chosen in LINE_MASKS else DEFAULT_LINE_MASK
+
+
+def page_mask(page: Image.Image, mask: str | None = None) -> np.ndarray:
+    """The ink mask of ``page`` (an RGB image at measuring size) by the
+    chosen rule, as a boolean array."""
+    if line_mask_name(mask) == "percentile":
+        return _ink_mask(page)
+    gray = np.asarray(page.convert("L"), dtype=np.uint8)
+    window = int(round(SAUVOLA_WINDOW_X_HEIGHTS * _x_height_estimate(page)))
+    return sauvola_mask(gray, window)
+
+
 def _line_runs(row_ink: np.ndarray) -> list[tuple[int, int]]:
     """Start and end rows of each printed line in a block, top to bottom."""
     if row_ink.size == 0 or row_ink.max() <= 0:
@@ -99,20 +198,22 @@ def _core(band: np.ndarray) -> tuple[int, int]:
 
 
 def _line_box(
-    mask: np.ndarray,
+    band: np.ndarray,
     *,
     top: int,
-    bottom: int,
     left: int,
-    right: int,
     baseline: float,
     x_height: float,
     page_width: int,
     page_height: int,
+    field: np.ndarray | None = None,
 ) -> LineBox | None:
-    band = mask[top:bottom, left:right]
+    """The box of one line from ``band``, the rows of the block's region
+    it occupies, whose first row is ``top`` and first column ``left`` on
+    the page the lines are measured on."""
     if band.size == 0:
         return None
+    bottom = top + band.shape[0]
     col_ink = band.mean(axis=0)
     inked = np.flatnonzero(col_ink > 0)
     if inked.size == 0:
@@ -121,11 +222,20 @@ def _line_box(
     # line does not widen it.
     x0 = left + float(np.percentile(inked, 1))
     x1 = left + float(np.percentile(inked, 99)) + 1.0
+    top_row, bottom_row = float(top), float(bottom)
+    if field is not None:
+        # Measured on the levelled page; reported on the photograph, the
+        # frame the reader's boxes refer to.
+        from mdcs.dewarp import box_to_original
+
+        top_row, bottom_row, baseline = box_to_original(
+            field, top, bottom, baseline, int(x0), int(np.ceil(x1))
+        )
     return LineBox(
         x=round(x0 / page_width, 5),
-        y=round(top / page_height, 5),
+        y=round(top_row / page_height, 5),
         width=round((x1 - x0) / page_width, 5),
-        height=round((bottom - top) / page_height, 5),
+        height=round((bottom_row - top_row) / page_height, 5),
         baseline=round(baseline / page_height, 5),
         x_height=round(max(1.0, x_height) / page_height, 5),
     )
@@ -142,11 +252,16 @@ STRIP_WIDTH = 150
 MAX_STRIPS = 12
 
 
+def _strip_edges(width: int) -> np.ndarray:
+    """The column edges of the strips a region ``width`` pixels wide is
+    read in: ``count + 1`` values from 0 to ``width``."""
+    count = max(1, min(MAX_STRIPS, width // STRIP_WIDTH)) if width >= STRIP_MIN_WIDTH else 1
+    return np.linspace(0, width, count + 1).astype(int)
+
+
 def _strip_lines(region: np.ndarray) -> list[list[tuple[int, int, int, int]]]:
     """Each strip's lines as (start, stop, core_top, core_bottom) rows."""
-    width = region.shape[1]
-    count = max(1, min(MAX_STRIPS, width // STRIP_WIDTH)) if width >= STRIP_MIN_WIDTH else 1
-    edges = np.linspace(0, width, count + 1).astype(int)
+    edges = _strip_edges(region.shape[1])
     strips: list[list[tuple[int, int, int, int]]] = []
     for s0, s1 in zip(edges[:-1], edges[1:]):
         part = region[:, s0:s1]
@@ -171,19 +286,23 @@ MAX_X_HEIGHT_SHARE = 0.6
 SLIVER_SHARE = 0.35
 
 
-def _joined_lines(
-    strips: list[list[tuple[int, int, int, int]]],
-) -> list[tuple[int, int, float, float]]:
-    """The block's lines from its strips: (start, stop, baseline, x_height).
+#: A run of one strip: (strip, start, stop, core_top, core_bottom).
+StripRun = tuple[int, int, int, int, int]
+
+
+def _chains(strips: list[list[tuple[int, int, int, int]]]) -> list[list[StripRun]]:
+    """The lines of a block as chains of its strips' runs, top to bottom.
 
     A line is a chain of runs through neighbouring strips whose rows
     overlap: the chain follows a line that slopes or curves across the
     block, and a short last line that reaches only the first strips is a
     chain of its own rather than a count the other strips disagree with.
-    A line's rows are the union of its runs', its baseline and x-height
-    the medians over them, so a sloping line keeps a middle baseline.
+    Each chain's runs are sorted by strip. These are the chains before
+    ``_joined_lines`` joins broken ones back together, so a chain here is
+    never more than one line — which is what the dewarp fits its
+    baselines to (``mdcs.dewarp``).
     """
-    candidates: list[tuple[int, int, int, int, int]] = [
+    candidates: list[StripRun] = [
         (strip, *run) for strip, found in enumerate(strips) for run in found
     ]
     if not candidates:
@@ -238,9 +357,30 @@ def _joined_lines(
         if len({run[0] for run in members}) >= support
     ]
     chains.sort(key=lambda members: min(run[1] for run in members))
+    return chains
+
+
+def _joined_lines(
+    strips: list[list[tuple[int, int, int, int]]],
+) -> list[tuple[int, int, float, float]]:
+    """The block's lines from its strips: (start, stop, baseline, x_height).
+
+    The chains of ``_chains``, with a line's rows the union of its runs',
+    its baseline and x-height the medians over them, so a sloping line
+    keeps a middle baseline.
+    """
+    chains = _chains(strips)
+    if not chains:
+        return []
+
+    def overlapping(a: tuple, b: tuple) -> bool:
+        shared = min(a[2], b[2]) - max(a[1], b[1])
+        shortest = min(a[2] - a[1], b[2] - b[1])
+        return shortest > 0 and shared >= OVERLAP_SHARE * shortest
+
     # Two chains that overlap in rows are one line whose chain broke where
     # a strip's run was set aside; they are joined back.
-    joined: list[list[tuple[int, int, int, int, int]]] = []
+    joined: list[list[StripRun]] = []
     for members in chains:
         if joined:
             previous = joined[-1]
@@ -262,8 +402,34 @@ def _joined_lines(
     return lines
 
 
+def _block_region(
+    mask: np.ndarray,
+    *,
+    top: int,
+    bottom: int,
+    left: int,
+    right: int,
+    field: np.ndarray | None,
+) -> tuple[np.ndarray, int]:
+    """The rows and columns of a block's box as a region of ``mask``, and
+    the region's first row. With a ``field`` the box was drawn on the
+    photograph and the mask is the levelled page: the region is the rows
+    that lie inside the box over all its columns there
+    (``mdcs.dewarp.box_to_dewarped``)."""
+    if field is None:
+        return mask[top:bottom, left:right], top
+    from mdcs.dewarp import box_to_dewarped
+
+    top_d, bottom_d = box_to_dewarped(field, top, bottom, left, right)
+    return mask[top_d:bottom_d, left:right], top_d
+
+
 def _block_lines(
-    mask: np.ndarray, block: LayoutBlock, page_width: int, page_height: int
+    mask: np.ndarray,
+    block: LayoutBlock,
+    page_width: int,
+    page_height: int,
+    field: np.ndarray | None = None,
 ) -> list[LineBox]:
     box = block.bounding_box
     if box is None or box.width <= 0 or box.height <= 0:
@@ -276,19 +442,22 @@ def _block_lines(
     bottom = min(page_height, int((box.y + box.height) * page_height) + pad_y)
     if right - left < 2 or bottom - top < 2:
         return []
-    region = mask[top:bottom, left:right]
+    region, top = _block_region(
+        mask, top=top, bottom=bottom, left=left, right=right, field=field
+    )
+    if region.shape[0] < 2 or region.shape[1] < 2:
+        return []
     lines: list[LineBox] = []
     for start, stop, baseline, x_height in _joined_lines(_strip_lines(region)):
         line = _line_box(
-            mask,
+            region[start:stop],
             top=top + start,
-            bottom=top + stop,
             left=left,
-            right=right,
             baseline=top + baseline,
             x_height=x_height,
             page_width=page_width,
             page_height=page_height,
+            field=field,
         )
         if line is not None:
             lines.append(line)
@@ -301,9 +470,21 @@ def _median(values: Iterable[float]) -> float | None:
 
 
 def measure_page(
-    image: Image.Image, blocks: Sequence[LayoutBlock]
+    image: Image.Image,
+    blocks: Sequence[LayoutBlock],
+    *,
+    dewarp: bool = True,
+    ink_mask: str | None = None,
 ) -> PageGeometry | None:
     """The printed lines inside each block's box, measured on ``image``.
+
+    With ``dewarp`` the page's lines are levelled first
+    (``mdcs.dewarp.straighten_curvature``) and measured level, so lines
+    that slope across a block do not fuse; the boxes come back in the
+    frame of ``image`` itself, mapped through the levelling field, so
+    they and the reader's boxes refer to the same photograph. ``ink_mask``
+    names the mask (``LINE_MASKS``); unset, ``MDCS_LINE_MASK`` or the
+    default decides.
 
     Returns None when the image has no measurable ink or no block carries a
     box. Blocks of other kinds, and blocks in which no line is found, are
@@ -314,14 +495,22 @@ def measure_page(
     width, height = page.size
     if width < 2 or height < 2:
         return None
-    mask = _ink_mask(page)
+    mask = page_mask(page, ink_mask)
     if not mask.any():
         return None
+    field: np.ndarray | None = None
+    if dewarp:
+        from mdcs.dewarp import straighten_curvature
+
+        levelled, info = straighten_curvature(page, mask=mask)
+        if info["applied"]:
+            field = info["field"]
+            mask = page_mask(levelled, ink_mask)
     lines: dict[str, list[LineBox]] = {}
     for block in blocks:
         if block.kind not in MEASURED_KINDS:
             continue
-        found = _block_lines(mask, block, width, height)
+        found = _block_lines(mask, block, width, height, field)
         if found:
             lines[block.id] = found
     if not lines:
@@ -374,8 +563,14 @@ def measure_document_bytes(data: bytes, document: LayoutDocument) -> LayoutDocum
 
 
 __all__ = [
+    "DEFAULT_LINE_MASK",
+    "LINE_MASKS",
+    "LINE_MASK_ENV",
     "MEASURED_KINDS",
+    "line_mask_name",
     "measure_document",
     "measure_document_bytes",
     "measure_page",
+    "page_mask",
+    "sauvola_mask",
 ]
