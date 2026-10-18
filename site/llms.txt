@@ -15,12 +15,12 @@ flattened to English.
 
 ## Pages
 
-- [Home](https://mdcs.onrender.com/): Two independent tools for old pages: preserve and compare a manuscript where every word matters, or turn a photographed book into an ordered Word or PDF e-book.
-- [Manuscript Workspace](https://mdcs.onrender.com/manuscript-workspace/): Read handwritten pages beside their photographs, keep uncertain repairs separate from accepted text, and compare your transcription against a published edition.
-- [E-Book Studio](https://mdcs.onrender.com/ebook-studio/): Photograph the pages of a hard-copy book, let MDCS restore their printed order, and assemble an ordered Word or PDF e-book with a fresh table of contents.
-- [How it works](https://mdcs.onrender.com/how-it-works/): Both MDCS products begin with page photographs and then separate, because a manuscript whose exact wording matters needs different decisions from a printed book.
-- [Questions](https://mdcs.onrender.com/faq/): What you can upload, what leaves your computer and when, which alphabets survive the round trip, what you get back, and who can open your pages.
-- [Privacy](https://mdcs.onrender.com/privacy/): Which pages are transmitted and at which moment, which services hold them, what MDCS keeps, and what it does not collect. Written to be checked against the source.
+- [Home](https://mdcs.onrender.com/): Photograph the pages of a manuscript or a printed book, let MDCS read them, check the reading yourself, and take away a Word or PDF file.
+- [Manuscript Workspace](https://mdcs.onrender.com/manuscript-workspace/): Read handwritten pages beside their photographs, keep every uncertain reading marked until you decide, and compare your text with a printed edition.
+- [E-Book Studio](https://mdcs.onrender.com/ebook-studio/): Photograph a printed book from front to back, let MDCS put the pages in their printed order, and download a Word or PDF e-book with a table of contents.
+- [How it works](https://mdcs.onrender.com/how-it-works/): Both MDCS tools start with photographs of pages and end with a Word or PDF file; what happens in between, and where a manuscript needs more care than a book.
+- [Questions](https://mdcs.onrender.com/faq/): What you can upload, what leaves your computer and when, which alphabets come through, what you get back, and who can open your pages.
+- [What MDCS does with your pages](https://mdcs.onrender.com/privacy/): Which pages are sent and at which moment, which services hold them, what MDCS keeps, and what it does not collect. Written to be checked against the software.
 
 ## Notes
 
