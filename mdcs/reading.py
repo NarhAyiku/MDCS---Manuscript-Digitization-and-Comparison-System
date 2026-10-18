@@ -16,7 +16,12 @@ It preserves the established safety rules:
   recorded, so it can be re-read once the service is available;
 - one failed page does not stop the remaining pages, except when the AI
   service reports a failure that is certain to break every page (exhausted
-  credits, rejected API key) — then the rest of the batch is left unread.
+  credits, rejected API key) — then the rest of the batch is left unread;
+- a reading the acceptance gate rejects (``mdcs.reading_gate``) counts as
+  a failed reading and goes through the same retries, and with
+  ``MDCS_SECOND_READER=1`` every page is read a second time by the other
+  OpenAI model so that a page the two readings disagree on is marked for
+  a person — the second reading is compared and discarded, never saved.
 
 Callers provide optional callbacks for progress display; this module never
 imports Streamlit.
@@ -31,12 +36,19 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Literal, Sequence
 
 from mdcs.core import ProjectStore, preprocess_image
-from mdcs.layout import ACCURATE_AI_PROVIDERS
+from mdcs.layout import ACCURATE_AI_PROVIDERS, LayoutDocument, layout_to_plain_text
+from mdcs.reading_gate import (
+    annotate_second_reading,
+    second_reader_enabled,
+    second_reader_threshold,
+    second_reading_disagreement,
+)
 from mdcs.vlm import (
     VLMConfigurationError,
     VLMError,
     VLMImageError,
     process_manuscript_vlm,
+    select_vlm_model,
 )
 
 # A transient AI failure (network drop, rate limit, malformed response) is
@@ -254,6 +266,16 @@ def read_pages(
                     "language_hint": settings.get("language") or "auto",
                 }
             )
+            if second_reader_enabled():
+                document, second_metadata, second_notice = _read_again(
+                    store.raw_path(page), page, settings, online_result, document
+                )
+                metadata["second_reader"] = second_metadata
+                if second_notice:
+                    with lock:
+                        result.notices.append(
+                            f"{page['original_name']}: {second_notice}"
+                        )
             if getattr(online_result, "verification_error", None):
                 with lock:
                     result.notices.append(
@@ -289,6 +311,85 @@ def read_pages(
             for future in futures:
                 future.result()
     return result
+
+
+def other_openai_model(primary_model: str | None) -> str:
+    """The OpenAI model the second reader uses: the one the first did not.
+
+    The pair is the quality preset and the everyday preset as the existing
+    model selection resolves them, overrides included
+    (``MDCS_HIGH_ACCURACY_VLM_MODEL`` and ``MDCS_VLM_MODEL``): a page read
+    by one is read again by the other, so the two readings come from
+    different models and their disagreement means something.
+    """
+    quality = select_vlm_model(high_accuracy=True)
+    everyday = select_vlm_model(high_accuracy=False)
+    return everyday if primary_model == quality else quality
+
+
+def _read_again(
+    image_path: Any,
+    page: dict[str, Any],
+    settings: dict[str, Any],
+    first: Any,
+    document: LayoutDocument,
+) -> tuple[LayoutDocument, dict[str, Any], str | None]:
+    """Read the page a second time with the other OpenAI model and compare.
+
+    Returns the document (marked for review when the readings disagree
+    beyond the threshold), the metadata to store beside it — the rate, the
+    threshold, the second model — and a notice for the batch when the
+    second reading could not be made. The second reading's text is
+    compared and then dropped; it is never saved as the page's text.
+    """
+    model = other_openai_model(
+        getattr(first, "model_requested", None) or document.model
+    )
+    threshold = second_reader_threshold()
+    try:
+        again = process_manuscript_vlm(
+            image_path,
+            page_id=page["id"],
+            provider="openai",
+            model=model,
+            high_accuracy=True,
+            rotation=settings["rotation"],
+            max_long_edge=_AI_MAX_LONG_EDGE,
+            timeout_seconds=_AI_TIMEOUT_SECONDS,
+            verify_crops=False,
+            language_hint=settings.get("language"),
+        )
+    except VLMError as exc:
+        detail = (str(exc) or exc.__class__.__name__)[:400]
+        return (
+            document,
+            {
+                "model": model,
+                "disagreement": None,
+                "threshold": threshold,
+                "flagged": False,
+                "error": detail,
+            },
+            "the second reading could not be made "
+            f"({detail}); the page was kept from the first reading alone.",
+        )
+    rate = second_reading_disagreement(
+        layout_to_plain_text(document), layout_to_plain_text(again.document)
+    )
+    document, flagged = annotate_second_reading(
+        document, rate=rate, threshold=threshold
+    )
+    return (
+        document,
+        {
+            "model": getattr(again, "model_returned", None) or model,
+            "disagreement": rate,
+            "threshold": threshold,
+            "flagged": flagged,
+            "error": None,
+        },
+        None,
+    )
 
 
 DEFAULT_READING_SETTINGS: dict[str, Any] = {
