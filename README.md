@@ -127,7 +127,8 @@ supplies them.
 | `GEMINI_API_KEY` | The same, through Gemini (`GOOGLE_API_KEY` also works). |
 
 A key is used with the service that issued it, whatever variable it was put in: a Google key (`AIza…`) under `OPENAI_API_KEY` reads pages through Gemini rather than being refused by OpenAI.
-| `MDCS_VLM_PROVIDER` | Which service reads a page: `openai` (default), `claude`, or `gemini`. Unset picks the first one with a key. |
+| `MDCS_VLM_PROVIDER` | Which service reads a page: `openai` (default), `claude`, `gemini`, or `inhouse` (dots.mocr on a Modal GPU, `mdcs/cloud/reader_app.py`). Unset picks the first keyed service with a key, or the in-house reader when there is no key but `MDCS_INHOUSE_READER_APP` is set. |
+| `MDCS_INHOUSE_READER_APP` | The Modal app the in-house reader is deployed as (default `mdcs-reader`, which is what `modal deploy mdcs/cloud/reader_app.py` creates). Setting it makes the reader a fallback for the keyed services, and the reader itself when no key is configured. |
 | `MDCS_VLM_FALLBACK_PROVIDERS` | Which services a failed page is retried on, in order (`gemini`, or `claude,gemini` once Claude is funded). Unset means every other configured service; `none` switches failover off. |
 | `MDCS_VLM_MODEL`, `MDCS_CLAUDE_VLM_MODEL`, `MDCS_GEMINI_VLM_MODEL`, `MDCS_HIGH_ACCURACY_VLM_MODEL` | Model overrides; unset uses the built-in defaults. |
 | `MDCS_READING_GATE` | The check every AI reading passes before it is saved. A reading the service cut short, one that repeats itself, or one that is empty while the photograph shows lines of text is rejected and the page read again — once more on the same service at high reasoning effort, then on the other services. A reading that is short for the ink on the page, or whose paragraphs' printed lines do not add up to their text, is kept and marked for review. On by default; `off` switches it off. |
