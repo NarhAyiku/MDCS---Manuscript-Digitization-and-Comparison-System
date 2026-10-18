@@ -72,6 +72,8 @@ _MACHINE_NAMES = {
     "google",
     "anthropic",
     "claude",
+    "inhouse",
+    "dots.mocr",
     "tesseract",
     "local_tesseract",
     "ocr",
