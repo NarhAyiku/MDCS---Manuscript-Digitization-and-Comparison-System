@@ -667,6 +667,40 @@ def _return_purpose() -> str | None:
     return _query_value(_RETURN_KEY)
 
 
+#: What the gate says when a provider sends the browser back with an error
+#: instead of a code, by Supabase's ``error_code``. The provider's own
+#: ``error_description`` is never rendered: it arrives in the address bar,
+#: where anyone can write it, and the page must not repeat it.
+PROVIDER_REFUSALS = {
+    "signup_disabled": (
+        "That {provider} account has no MDCS account. Sign in with the "
+        "{provider} account that has one, or ask the owner to add this "
+        "address under Authentication > Users in Supabase and try again."
+    ),
+}
+PROVIDER_REFUSAL_DEFAULT = (
+    "Signing in with {provider} did not complete. Try again, or sign in "
+    "with your email and password."
+)
+
+
+def pending_provider_error() -> str | None:
+    """Supabase's error code when a provider round trip came back refused.
+
+    A refused sign-in arrives as ``?error=…&error_code=…&error_description=…``
+    on the return address instead of ``?code=…``. ``error_code`` is the
+    stable name (``signup_disabled`` when the account does not exist and
+    sign-ups are off); ``error`` alone means a refusal with no finer name.
+    """
+
+    return _query_value("error_code") or _query_value("error")
+
+
+def provider_refusal_notice(error_code: str, provider: str = "Google") -> str:
+    template = PROVIDER_REFUSALS.get(error_code, PROVIDER_REFUSAL_DEFAULT)
+    return template.format(provider=provider)
+
+
 def pending_recovery_token() -> str | None:
     """The one-time token a password-recovery email link carries.
 
@@ -694,6 +728,7 @@ def _clear_return_params() -> None:
         "token_hash",
         "type",
         "error",
+        "error_code",
         "error_description",
     ):
         try:
@@ -758,8 +793,19 @@ def handle_auth_return() -> bool:
     purpose = _return_purpose()
     code = pending_provider_code()
     recovery_token = pending_recovery_token()
-    if not purpose and not code and not recovery_token:
+    refusal = pending_provider_error()
+    if not purpose and not code and not recovery_token and not refusal:
         return False
+
+    if refusal and not code and not recovery_token:
+        # The provider approved them and Supabase then refused — most often
+        # because the address has no account and sign-ups are off. Said
+        # plainly, or the person sees the sign-in form again and concludes
+        # nothing happened (first live Google sign-in, 2026-10-19).
+        provider = _provider_label(oauth_providers()[0]) if oauth_providers() else "the provider"
+        _clear_return_params()
+        st.session_state[_NOTICE] = ("error", provider_refusal_notice(refusal, provider))
+        return True
 
     if recovery_token:
         error = _complete_recovery(recovery_token)
@@ -1154,6 +1200,8 @@ __all__ = [
     "oauth_providers",
     "offered_providers",
     "pending_provider_code",
+    "pending_provider_error",
+    "provider_refusal_notice",
     "render_account_controls",
     "require_sign_in",
     "sign_out",
