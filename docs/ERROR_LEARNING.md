@@ -4340,6 +4340,10 @@ close-up-check failure.
   condition for restoring it. The gate could also ask Supabase's settings
   endpoint once per process and hide a provider that is not enabled, which
   would make this class of mismatch invisible to visitors; not done here.
+  **Done 2026-10-19** (BUILD_STATUS step 53): `auth.offered_providers`
+  asks `/auth/v1/settings` every five minutes and draws only providers
+  Supabase reports enabled, holding everything back while the project
+  cannot be asked; the `render.yaml` line is restored behind it.
 
 ## EL-147 — A binary copied from another image carried a capability the runtime refuses (2026-10-08)
 

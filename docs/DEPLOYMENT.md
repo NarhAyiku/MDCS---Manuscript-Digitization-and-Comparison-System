@@ -124,10 +124,21 @@ than being blamed for a wrong password.
 
 Set `MDCS_OAUTH_PROVIDERS=google` to offer a "Continue with Google" button,
 and `MDCS_PUBLIC_URL` to the address browsers reach the service on. Enable the
-same provider under **Authentication > Providers** in Supabase first, and add
-`MDCS_PUBLIC_URL` to that project's redirect allow list: a provider named in
-MDCS but not enabled at Supabase sends people to an error page, which is why
-no provider is offered by default.
+same provider under **Authentication > Sign In / Providers** in Supabase (a
+Google Cloud OAuth client of type Web application, with the redirect URI
+`https://<project-ref>.supabase.co/auth/v1/callback`, supplies the client id
+and secret), and add `MDCS_PUBLIC_URL` to that project's redirect allow list.
+The gate asks the project's public settings endpoint (`/auth/v1/settings`)
+every five minutes and draws only the providers Supabase reports enabled, so
+a provider named here before the dashboard step is held back rather than sent
+to Supabase's "provider is not enabled" page (EL-146); the button appears on
+its own within five minutes of the provider being switched on.
+
+A provider sign-in creates a Supabase account for anyone the provider
+vouches for unless **Allow new users to sign up** is off in the same
+Supabase screen. It is off for the live project (2026-10-19): an existing
+account signs in with Google through its matching email, and an unknown
+Google account is refused with "Signups not allowed for this instance".
 
 The return trip uses PKCE. Supabase's Python client is created once per
 process and shared by every visitor, so the code verifier it keeps internally

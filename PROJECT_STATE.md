@@ -48,8 +48,9 @@ in sequence; cover reproduced from the photograph.
 ## Deployment status
 
 - `main` at `b5ccc0f` is **live** on Render (deploy finished 2026-09-30 10:12 UTC, confirmed via `render deploys list` 2026-10-01).
-- `MDCS_PUBLIC_URL` and `MDCS_OAUTH_PROVIDERS` are in `render.yaml` but **not
-  set on the live service**; Google provider **not enabled** in Supabase.
+- `MDCS_PUBLIC_URL` is live. Google was **enabled in Supabase on 2026-10-19**
+  (new sign-ups off); `MDCS_OAUTH_PROVIDERS=google` returns to `render.yaml`
+  on `feature/google-sign-in` behind an enabled-provider check (step 53).
 - Modal app `mdcs` deployed separately (`modal deploy`), last from committed
   tree on 2026-09-03 per records — NEEDS VERIFICATION for current state.
 - Static site `mdcs-site` defined only in the **uncommitted** `render.yaml`;
