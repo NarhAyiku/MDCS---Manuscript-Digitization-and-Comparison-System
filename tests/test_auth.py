@@ -292,6 +292,95 @@ class ProviderSettingTests(unittest.TestCase):
         self.assertEqual(auth._provider_label("azure"), "Microsoft")
 
 
+class OfferedProviderTests(unittest.TestCase):
+    """A configured provider is drawn only once Supabase has it enabled.
+
+    On 2026-10-08 the live sign-in page offered "Continue with Google" while
+    the Supabase project still had Google switched off, and the button led
+    to Supabase's error page (EL-146). The gate now asks the project.
+    """
+
+    def setUp(self) -> None:
+        auth._provider_check.clear()
+        self.env = patch.dict(
+            os.environ,
+            {
+                "SUPABASE_URL": "https://ref.supabase.co",
+                "SUPABASE_ANON_KEY": "anon",
+                "MDCS_OAUTH_PROVIDERS": "google, github",
+            },
+            clear=True,
+        )
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.addCleanup(auth._provider_check.clear)
+
+    def test_an_enabled_provider_is_offered(self) -> None:
+        settings = {"external": {"google": True, "github": False, "email": True}}
+        with patch.object(auth, "_ask_supabase_settings", return_value=settings) as ask:
+            self.assertEqual(auth.offered_providers(), ["google"])
+        ask.assert_called_once_with("https://ref.supabase.co", "anon")
+
+    def test_a_provider_supabase_has_not_enabled_is_held_back(self) -> None:
+        settings = {"external": {"google": False, "email": True}}
+        with patch.object(auth, "_ask_supabase_settings", return_value=settings):
+            self.assertEqual(auth.offered_providers(), [])
+
+    def test_nothing_is_offered_while_supabase_cannot_be_asked(self) -> None:
+        """An unknown answer must not become a button to an error page."""
+
+        with patch.object(auth, "_ask_supabase_settings", side_effect=RuntimeError):
+            self.assertEqual(auth.offered_providers(), [])
+
+    def test_a_failed_ask_is_not_remembered(self) -> None:
+        settings = {"external": {"google": True}}
+        with patch.object(
+            auth, "_ask_supabase_settings", side_effect=[RuntimeError, settings]
+        ) as ask:
+            self.assertEqual(auth.offered_providers(), [])
+            self.assertEqual(auth.offered_providers(), ["google"])
+        self.assertEqual(ask.call_count, 2)
+
+    def test_the_answer_is_kept_and_asked_again_after_the_ttl(self) -> None:
+        settings = {"external": {"google": True}}
+        with patch.object(auth, "_ask_supabase_settings", return_value=settings) as ask:
+            with patch.object(auth.time, "time", return_value=1_000.0):
+                auth.offered_providers()
+                auth.offered_providers()
+            self.assertEqual(ask.call_count, 1)
+            later = 1_000.0 + auth._PROVIDER_CHECK_TTL_SECONDS + 1
+            with patch.object(auth.time, "time", return_value=later):
+                auth.offered_providers()
+            self.assertEqual(ask.call_count, 2)
+
+    def test_no_configured_provider_means_no_ask_at_all(self) -> None:
+        with patch.dict(os.environ, {"MDCS_OAUTH_PROVIDERS": ""}):
+            with patch.object(auth, "_ask_supabase_settings") as ask:
+                self.assertEqual(auth.offered_providers(), [])
+        ask.assert_not_called()
+
+    def test_an_unconfigured_gate_offers_nothing(self) -> None:
+        with patch.dict(os.environ, {"SUPABASE_URL": ""}):
+            with patch.object(auth, "_ask_supabase_settings") as ask:
+                self.assertEqual(auth.offered_providers(), [])
+        ask.assert_not_called()
+
+    def test_the_settings_endpoint_is_the_public_one(self) -> None:
+        """The same unauthenticated endpoint the dashboard reads."""
+
+        response = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"external": {"google": True}},
+        )
+        with patch("httpx.get", return_value=response) as get:
+            auth._ask_supabase_settings("https://ref.supabase.co/", "anon")
+        get.assert_called_once_with(
+            "https://ref.supabase.co/auth/v1/settings",
+            headers={"apikey": "anon"},
+            timeout=auth._PROVIDER_CHECK_TIMEOUT_SECONDS,
+        )
+
+
 class ReturnUrlTests(unittest.TestCase):
     def test_no_public_url_leaves_the_choice_to_supabase(self) -> None:
         """Supabase falls back to its Site URL, which is right for one site."""

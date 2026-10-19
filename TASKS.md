@@ -17,7 +17,12 @@ DONE. Nothing here is approved for work until the owner says so.
 - **Testing:** read-only HTTP checks.
 
 ### T-002 — Finish Google sign-in / password-reset configuration
-- **Priority:** P0 · **Status:** BLOCKED (owner: Google Cloud + Supabase)
+- **Priority:** P0 · **Status:** IN PROGRESS 2026-10-19 — owner did the Google
+  Cloud client and the Supabase steps (Google enabled, new sign-ups off, Site
+  URL and redirect list set); `MDCS_OAUTH_PROVIDERS=google` restored in
+  `render.yaml` behind the enabled-provider check (BUILD_STATUS step 53).
+  Remaining: merge and deploy, then the first live Google sign-in; the reset
+  email template (step 21 d) is still unconfirmed.
 - **Description:** carry out BUILD_STATUS step 21 (a)–(d), then set
   `MDCS_PUBLIC_URL` and `MDCS_OAUTH_PROVIDERS` on the live service.
 - **Depends on:** T-001

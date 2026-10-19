@@ -29,9 +29,11 @@ Settings that decide how the gate behaves:
 
 ``MDCS_OAUTH_PROVIDERS=google``
     A comma-separated list of Supabase social providers to offer. Empty by
-    default: a provider that is named here but not enabled in the Supabase
-    dashboard sends people to an error page, so this stays an explicit
-    decision rather than something that appears on its own.
+    default. A provider named here is only drawn once the Supabase project
+    reports it enabled: the gate asks the project's public settings every
+    few minutes, so the button appears on its own after the provider is
+    switched on in the dashboard and never leads to Supabase's "provider is
+    not enabled" page (EL-146).
 
 ``MDCS_PUBLIC_URL``
     The address a browser reaches this deployment on, used as the return
@@ -110,6 +112,15 @@ _FLOW_TTL_SECONDS = 15 * 60
 #: otherwise grow the store without bound.
 _FLOW_LIMIT = 2000
 
+#: How long Supabase's answer about which providers are enabled is trusted
+#: before the project is asked again. Short enough that switching a provider
+#: on in the dashboard shows the button without a redeploy.
+_PROVIDER_CHECK_TTL_SECONDS = 5 * 60
+
+#: How long to wait for that answer. The gate is drawn on every visit, so a
+#: slow settings endpoint must not hold the sign-in form back for long.
+_PROVIDER_CHECK_TIMEOUT_SECONDS = 5.0
+
 #: Providers Supabase supports that MDCS is willing to name and label. A
 #: provider outside this list is still allowed through, under its own name.
 _PROVIDER_LABELS = {
@@ -173,6 +184,77 @@ def oauth_providers() -> list[str]:
         if name and name not in seen:
             seen.append(name)
     return seen
+
+
+@st.cache_resource(show_spinner=False)
+def _provider_check() -> tuple[threading.Lock, dict[str, Any]]:
+    """The last answer from Supabase about enabled providers, process-wide."""
+
+    return threading.Lock(), {}
+
+
+def _ask_supabase_settings(url: str, key: str) -> dict[str, Any]:
+    """The project's public auth settings, as Supabase publishes them.
+
+    ``/auth/v1/settings`` is the same unauthenticated endpoint the dashboard
+    reads; it says which providers are switched on and nothing secret.
+    """
+
+    import httpx
+
+    response = httpx.get(
+        f"{url.rstrip('/')}/auth/v1/settings",
+        headers={"apikey": key},
+        timeout=_PROVIDER_CHECK_TIMEOUT_SECONDS,
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+def _enabled_providers() -> frozenset[str] | None:
+    """Providers the Supabase project has switched on, or ``None`` if unknown.
+
+    Asked of the project at most once per ``_PROVIDER_CHECK_TTL_SECONDS``;
+    a failed ask is not remembered, so the next drawing tries again.
+    """
+
+    url, key = _setting("SUPABASE_URL"), _setting("SUPABASE_ANON_KEY")
+    if not url or not key:
+        return None
+    lock, cache = _provider_check()
+    now = time.time()
+    with lock:
+        held = cache.get("answer")
+        if held and now - held[0] < _PROVIDER_CHECK_TTL_SECONDS:
+            return held[1]
+    try:
+        external = _ask_supabase_settings(url, key).get("external") or {}
+        enabled = frozenset(
+            name for name, on in external.items() if on is True
+        )
+    except Exception:
+        return None
+    with lock:
+        cache["answer"] = (now, enabled)
+    return enabled
+
+
+def offered_providers() -> list[str]:
+    """The configured providers that Supabase actually has enabled.
+
+    A provider named in ``MDCS_OAUTH_PROVIDERS`` but not switched on in the
+    dashboard is held back rather than drawn (EL-146), and so is every
+    provider while the project cannot be asked: a button that leads to an
+    error page is worse than no button.
+    """
+
+    wanted = oauth_providers()
+    if not wanted:
+        return []
+    enabled = _enabled_providers()
+    if enabled is None:
+        return []
+    return [provider for provider in wanted if provider in enabled]
 
 
 def _provider_label(provider: str) -> str:
@@ -829,7 +911,7 @@ def _show_notice() -> None:
 
 
 def _render_providers() -> None:
-    providers = oauth_providers()
+    providers = offered_providers()
     if not providers:
         return
     for provider in providers:
@@ -1070,6 +1152,7 @@ __all__ = [
     "current_user",
     "handle_auth_return",
     "oauth_providers",
+    "offered_providers",
     "pending_provider_code",
     "render_account_controls",
     "require_sign_in",

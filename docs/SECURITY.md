@@ -24,7 +24,12 @@ that window as published.
   locked store with a TTL (15 min) and a size cap (2000).
 - Each visitor gets their own Supabase client (EL-067, resolved 2026-09-30).
 - The reset form gives the same reply whether or not the account exists.
-- Status: Google sign-in and reset are **unproven live** (EL-122).
+- Google was enabled in Supabase on 2026-10-19 with new sign-ups switched
+  off there, so a Google account without an existing MDCS account is
+  refused. The gate draws a provider button only when Supabase reports the
+  provider enabled (`offered_providers`, EL-146).
+- Status: the first live Google sign-in and the first live reset are still
+  the proof (EL-122).
 
 ## Authorization
 
