@@ -21,8 +21,11 @@ DONE. Nothing here is approved for work until the owner says so.
   Cloud client and the Supabase steps (Google enabled, new sign-ups off, Site
   URL and redirect list set); `MDCS_OAUTH_PROVIDERS=google` restored in
   `render.yaml` behind the enabled-provider check (BUILD_STATUS step 53).
-  Remaining: merge and deploy, then the first live Google sign-in; the reset
-  email template (step 21 d) is still unconfirmed.
+  PR #72 merged and live 14:17 GMT. First live round trip 14:20 GMT came back
+  `signup_disabled` (Google address has no MDCS account; by design) and the
+  gate said nothing — EL-169, fixed on `fix/provider-error-notice`.
+  Remaining: a Google sign-in with an address that has an MDCS account; the
+  reset email template (step 21 d) is still unconfirmed.
 - **Description:** carry out BUILD_STATUS step 21 (a)–(d), then set
   `MDCS_PUBLIC_URL` and `MDCS_OAUTH_PROVIDERS` on the live service.
 - **Depends on:** T-001

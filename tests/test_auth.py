@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import os
 import time
 import unittest
@@ -622,6 +623,88 @@ class NoSharedSessionTests(unittest.TestCase):
         gotrue.set_session.assert_called_once_with("mine-a", "mine-r")
         gotrue.sign_out.assert_called_once_with({"scope": "local"})
         self.assertIsNone(auth.current_user())
+
+
+class ProviderRefusalTests(unittest.TestCase):
+    """A provider return that carries an error, not a code, is said plainly.
+
+    The first live Google sign-in (2026-10-19) came back as
+    ``?error=access_denied&error_code=signup_disabled&error_description=…``
+    because the Google address had no MDCS account and sign-ups were off.
+    The gate deleted the parameters and drew the form again, and the owner
+    reported "nothing came".
+    """
+
+    def setUp(self) -> None:
+        st.session_state.clear()
+        self.addCleanup(st.session_state.clear)
+        self.env = patch.dict(os.environ, {"MDCS_OAUTH_PROVIDERS": "google"})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def _return_with(self, params: dict[str, str]) -> bool:
+        with patch.object(auth, "_query_value", side_effect=params.get):
+            with patch.object(auth, "_clear_return_params") as clear:
+                handled = auth.handle_auth_return()
+        self.clear = clear
+        return handled
+
+    def test_a_refused_account_is_told_why(self) -> None:
+        handled = self._return_with(
+            {
+                "error": "access_denied",
+                "error_code": "signup_disabled",
+                "error_description": "Signups not allowed for this instance",
+                auth._RETURN_KEY: "provider",
+            }
+        )
+
+        self.assertTrue(handled)
+        kind, message = st.session_state[auth._NOTICE]
+        self.assertEqual(kind, "error")
+        self.assertIn("Google account has no MDCS account", message)
+        self.clear.assert_called_once()
+
+    def test_the_providers_own_description_is_never_rendered(self) -> None:
+        """It arrives in the address bar, where anyone can write it."""
+
+        self._return_with(
+            {
+                "error": "server_error",
+                "error_code": "unexpected_failure",
+                "error_description": "[click here](https://evil.example)",
+            }
+        )
+
+        _, message = st.session_state[auth._NOTICE]
+        self.assertNotIn("evil.example", message)
+        self.assertNotIn("unexpected_failure", message)
+        self.assertIn("did not complete", message)
+
+    def test_an_error_without_a_code_still_shows_a_notice(self) -> None:
+        self._return_with({"error": "access_denied"})
+        self.assertIn(auth._NOTICE, st.session_state)
+
+    def test_a_code_wins_over_a_stale_error(self) -> None:
+        """A return carrying both is a sign-in; the exchange decides."""
+
+        params = {"error": "x", auth._RETURN_KEY: "provider"}
+        with patch.object(auth, "_query_value", side_effect=params.get):
+            with patch.object(auth, "pending_provider_code", return_value="code-1"):
+                with patch.object(auth, "_clear_return_params"):
+                    with patch.object(
+                        auth, "_complete_provider_sign_in", return_value=None
+                    ) as complete:
+                        auth.handle_auth_return()
+        complete.assert_called_once_with("code-1")
+        self.assertNotIn(auth._NOTICE, st.session_state)
+
+    def test_error_code_is_cleared_from_the_address_bar(self) -> None:
+        source = inspect.getsource(auth._clear_return_params)
+        self.assertIn('"error_code"', source)
+
+    def test_a_plain_visit_is_still_not_a_return(self) -> None:
+        self.assertFalse(self._return_with({}))
 
 
 class ProviderRoundTripTests(unittest.TestCase):

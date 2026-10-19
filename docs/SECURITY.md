@@ -28,8 +28,10 @@ that window as published.
   off there, so a Google account without an existing MDCS account is
   refused. The gate draws a provider button only when Supabase reports the
   provider enabled (`offered_providers`, EL-146).
-- Status: the first live Google sign-in and the first live reset are still
-  the proof (EL-122).
+- Status: the Google round trip is proven live (2026-10-19: Google →
+  Supabase → MDCS, refused with `signup_disabled` for an address without
+  an account, and the gate now says so, EL-169). A completed Google sign-in
+  and the first live reset are still to be seen (EL-122).
 
 ## Authorization
 

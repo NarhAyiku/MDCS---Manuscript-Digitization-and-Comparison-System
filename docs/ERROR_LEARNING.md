@@ -5114,3 +5114,33 @@ close-up-check failure.
 - **Prevention / next check:** `scripts/mdcs_measure_check.py` with
   `--printed-from` on the stained page; a drift test once the column-wise
   reader lands.
+
+## EL-169 — A refused provider sign-in came back as nothing at all (2026-10-19)
+
+- **Date:** 2026-10-19
+- **Status:** Resolved in code on `fix/provider-error-notice`
+- **Area:** Sign-in gate, provider round trip
+- **Observation:** The first live Google sign-in (BUILD_STATUS step 53)
+  went to Google, was approved, and came back to
+  `/?error=access_denied&error_code=signup_disabled&error_description=…`
+  because the chosen Google address had no MDCS account and new sign-ups
+  are off in Supabase. `handle_auth_return` saw no `code`, deleted `error`
+  and `error_description` from the address bar, left `error_code` there,
+  and drew the plain sign-in form. The owner's report: "nothing came".
+- **Learning:** A round trip has two endings, a code and an error, and the
+  gate only had a path for one. Deleting an error parameter is not handling
+  it: the person who clicked the button needs a sentence, or the system
+  looks broken when it has just done exactly what it was told. Supabase's
+  stable name is `error_code`, not `error`; and `error_description` is
+  address-bar text anyone can write, so it is never rendered — the gate
+  keeps its own wording per code (`PROVIDER_REFUSALS`).
+- **Fix:** `pending_provider_error` reads `error_code` (or `error`);
+  `handle_auth_return` turns it into a notice ("That Google account has no
+  MDCS account. Sign in with the Google account that has one, or ask the
+  owner to add this address…") and clears all three parameters;
+  `ProviderRefusalTests` (six) including one that plants a markdown link
+  in `error_description` and checks it never reaches the page.
+- **Prevention / next check:** Every return-trip test suite names both
+  endings. For the owner: the live refusal is itself the proof that Google
+  → Supabase → MDCS works; the proof of a completed sign-in needs a Google
+  address that exists under Authentication → Users.
