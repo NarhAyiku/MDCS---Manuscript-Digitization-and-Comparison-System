@@ -16,6 +16,9 @@ that window as published.
 - Sign-ins end on their own: after `MDCS_IDLE_MINUTES` unused (30) and
   after `MDCS_SESSION_HOURS` in any case (24), both checked on the server
   on every page draw and every cookie restore (ADR-020).
+- The gate decides who enters; `mdcs/workspace.py` decides what they may
+  open (below). The sign-in page's wording — "a workspace only your account
+  can open" — is true of the code since 2026-10-09 (EL-066).
 - Sessions (`mdcs/auth_sessions.py`): the cookie `mdcs_session` holds 32
   random bytes. Only their SHA-256 is stored, in `mdcs_sessions`, and the
   Supabase tokens never reach the browser. Expiry slides over 30 days.
@@ -35,10 +38,25 @@ that window as published.
 
 ## Authorization
 
-- **Manuscript Workspace: none per account.** All signed-in users share one
-  on-disk `ProjectStore` (EL-066, **open**). The sign-in page claims
-  privacy (`mdcs/auth.py:925`). Keep sign-up off until this is resolved
-  (TASKS T-005).
+- **Manuscript Workspace and E-Book Studio: one on-disk workspace per
+  account** (EL-066, resolved 2026-10-09 on `feature/account-workspaces`;
+  ADR-021). `app.py` builds the `ProjectStore` on
+  `workspace_root(MDCS_PROJECT_DIR, current_user())`: the project folder
+  itself when no account service is configured or for the account named by
+  `MDCS_WORKSPACE_OWNER` (id or email, case ignored), otherwise
+  `accounts/<user id>`. The id must match `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`
+  or the account is refused — never placed in the shared root. Every page
+  takes its paths from the store, so there is one seam and it is tested
+  (`tests/test_workspace.py`, `AccountWorkspaceTests` in `tests/test_app.py`).
+  Still none: per-batch permissions, roles, or sharing between accounts.
+  **Operational step:** `MDCS_WORKSPACE_OWNER` must be set on Render before
+  a second account is let in; unset, the owner too lands in an empty
+  `accounts/<id>` folder (the old pages stay on the disk, untouched).
+- **Who may enter** once signed in is `MDCS_ALLOWED_ACCOUNTS` (addresses
+  and `@domains`; empty admits everyone). With Supabase sign-ups open and
+  Google enabled, this list is the only thing between a public sign-in and
+  public page reading on the owner's keys; the gate signs an account outside
+  it out again (`account_admitted`, `NOT_ADMITTED_NOTICE`).
 - **Cloud books are owner-scoped in Python.** `list_books(owner_id=…)`
   filters, and deletion re-checks the owner
   (`mdcs/pages/cloud_pipeline.py:162`). Opening a book
@@ -113,8 +131,11 @@ that window as published.
 
 ## Known Risks (ranked)
 
-1. Shared Manuscript Workspace data across accounts, with privacy copy that
-   says otherwise (EL-066).
+1. ~~Shared Manuscript Workspace data across accounts, with privacy copy that
+   says otherwise (EL-066).~~ **Resolved 2026-10-09** — one workspace per
+   account (ADR-021). What remains: `MDCS_WORKSPACE_OWNER` has to be set on
+   the live service, and the separation has not yet been exercised by two
+   real accounts on Render.
 2. Stack traces shown in production.
 3. No secret-scanning guard on commits (the repository was public until
    2026-10-09; anything committed before then is already published).

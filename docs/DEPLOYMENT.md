@@ -111,8 +111,17 @@ What Supabase does supply is the accounts MDCS has never had.
    publishable key.
 3. Set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `MDCS_REQUIRE_AUTH=1` on the
    Render service. `render.yaml` already prompts for all three.
-4. Invite people under **Authentication > Users**. Account creation inside the
-   app stays closed unless you set `MDCS_ALLOW_SIGN_UP=1`.
+4. Set `MDCS_WORKSPACE_OWNER` to your own account — the user id shown under
+   **Authentication > Users**, or the email you sign in with. This is the
+   account that keeps the project folder the pages already live in; see
+   *Each account has its own workspace* below. `render.yaml` prompts for it.
+5. Decide how people get in. Either invite them under **Authentication >
+   Users** with **Allow new users to sign up** off, or switch it on and let
+   "Continue with Google" create their account (see *Letting people in*
+   below). The email-and-password form's own create-account tab stays
+   closed unless you set `MDCS_ALLOW_SIGN_UP=1`; Supabase's default sender
+   delivers confirmation emails only to project members, so Google is the
+   reliable way for a newcomer.
 
 Tick **Auto Confirm User** when creating the account. Without it Supabase
 withholds sign-in until a confirmation email is clicked, and the default
@@ -134,11 +143,28 @@ a provider named here before the dashboard step is held back rather than sent
 to Supabase's "provider is not enabled" page (EL-146); the button appears on
 its own within five minutes of the provider being switched on.
 
+### Letting people in
+
 A provider sign-in creates a Supabase account for anyone the provider
-vouches for unless **Allow new users to sign up** is off in the same
-Supabase screen. It is off for the live project (2026-10-19): an existing
-account signs in with Google through its matching email, and an unknown
-Google account is refused with "Signups not allowed for this instance".
+vouches for when **Allow new users to sign up** is on in the same Supabase
+screen; off, an unknown Google account is refused with "Signups not allowed
+for this instance" and the gate says so (EL-169). With it on, three things
+decide what a newcomer gets:
+
+- **Their own workspace.** Every account works in `accounts/<user id>`
+  (*Each account has its own workspace*, below), so a newcomer sees nothing
+  of anyone else's. Set `MDCS_WORKSPACE_OWNER` first, or the owner's own
+  pages are the ones that go missing.
+- **`MDCS_ALLOWED_ACCOUNTS`.** Empty, every signed-in account is admitted,
+  and every one of them can read pages on the keys this service carries.
+  Set it to addresses and `@domains` to admit only those; anyone else is
+  signed out again with one sentence saying so. The gate tells a newcomer
+  that the Google button creates their account only when sign-ups are open
+  *and* this list is empty, so nothing is promised that is then refused.
+- **Google's consent screen.** While it is in *Testing* in Google Cloud,
+  only the addresses listed there as test users may sign in; publish it
+  (**Audience > Publish app**, no review needed for the email and profile
+  scopes) to admit any Google account.
 
 The return trip uses PKCE. Supabase's Python client is created once per
 process and shared by every visitor, so the code verifier it keeps internally
@@ -170,11 +196,38 @@ Sessions live in `st.session_state`, which Streamlit holds server-side against
 the visitor's WebSocket connection, so the access token is never exposed to
 the browser and cannot be forged by one.
 
+### Each account has its own workspace
+
+Signing in says who has arrived; the workspace says what they may open. Once
+the gate is passed, `app.py` asks `mdcs/workspace.py` which folder this
+account works in and builds the store on that folder. Every page, batch,
+transcription and e-book a person makes lives there, and nothing in the
+application reaches the project folder by any other path.
+
+- **No account service configured** (a local run): the project folder
+  `MDCS_PROJECT_DIR` itself, exactly as before.
+- **The account named by `MDCS_WORKSPACE_OWNER`** — by Supabase user id or by
+  email, any capitalisation: the project folder itself. That is how the pages
+  that were on the disk before accounts were separated (`/data/manuscript_project`
+  on Render) stay with their owner without a single file being moved; there is
+  no migration step.
+- **Every other account:** `MDCS_PROJECT_DIR/accounts/<user id>`, created
+  empty the first time that account signs in.
+
+Leave `MDCS_WORKSPACE_OWNER` unset and nobody keeps the old folder — the
+owner included signs in to a fresh, empty workspace, and the pages are still
+on the disk where they were. Set the variable and sign in again to see them.
+An account whose id does not look like an id (Supabase ids are UUIDs) is
+refused with one plain sentence rather than placed in anyone's folder.
+
 ### What this does and does not cover
 
-It gates the workspace as a whole. There are no per-manuscript permissions and
-no roles: everyone who signs in sees every batch in the project store. If you
-need separate archives per person, run separate services.
+It separates accounts from one another. There are still no per-manuscript
+permissions, no roles and no sharing between accounts: one person cannot hand
+a batch to another through the application. The `scripts/*.py` tools take a
+project folder on the command line and are for the owner, run on the machine;
+pointed at the project folder they see the owner's workspace, pointed at
+`accounts/<id>` they see that account's.
 
 ## Storing manuscripts in Supabase Storage
 

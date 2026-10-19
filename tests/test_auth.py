@@ -707,6 +707,117 @@ class ProviderRefusalTests(unittest.TestCase):
         self.assertFalse(self._return_with({}))
 
 
+class AdmittedAccountTests(unittest.TestCase):
+    """MDCS_ALLOWED_ACCOUNTS decides who may enter once signed in.
+
+    With public sign-in (Supabase sign-ups open, "Continue with Google"),
+    anyone with a Google account can create an MDCS account; this list is
+    what keeps that from being anyone reading pages on the owner's keys.
+    """
+
+    def setUp(self) -> None:
+        st.session_state.clear()
+        self.addCleanup(st.session_state.clear)
+
+    def test_an_empty_list_admits_everyone(self) -> None:
+        with patch.dict(os.environ, {"MDCS_ALLOWED_ACCOUNTS": ""}, clear=True):
+            self.assertTrue(auth.account_admitted({"email": "anyone@example.org"}))
+            self.assertTrue(auth.account_admitted({"email": ""}))
+            self.assertTrue(auth.account_admitted(None))
+
+    def test_an_address_or_its_domain_is_admitted(self) -> None:
+        env = {"MDCS_ALLOWED_ACCOUNTS": "Scribe@Example.org, @University.edu"}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertEqual(auth.allowed_accounts(), ["scribe@example.org", "@university.edu"])
+            self.assertTrue(auth.account_admitted({"email": "scribe@example.org"}))
+            self.assertTrue(auth.account_admitted({"email": "SCRIBE@example.org"}))
+            self.assertTrue(auth.account_admitted({"email": "reader@university.edu"}))
+            self.assertFalse(auth.account_admitted({"email": "reader@example.org"}))
+            self.assertFalse(auth.account_admitted({"email": "scribe@example.org.evil"}))
+            self.assertFalse(auth.account_admitted({"email": ""}))
+            self.assertFalse(auth.account_admitted(None))
+
+    def test_a_signed_in_account_outside_the_list_is_signed_out_with_a_reason(self) -> None:
+        env = {
+            "SUPABASE_URL": "https://ref.supabase.co",
+            "SUPABASE_ANON_KEY": "anon",
+            "MDCS_ALLOWED_ACCOUNTS": "@university.edu",
+        }
+        st.session_state[auth._ACCESS_TOKEN] = "t"
+        st.session_state[auth._USER] = {"id": "u1", "email": "stranger@example.org"}
+        with patch.dict(os.environ, env, clear=True):
+            with patch.object(auth, "_session_live", side_effect=[True, False]):
+                with patch.object(auth, "_timed_out", return_value=None):
+                    with patch.object(auth, "sign_out") as sign_out:
+                        with patch.object(auth.auth_sessions, "sync_browser"):
+                            with patch.object(auth, "_render_sign_in") as form:
+                                self.assertFalse(auth.require_sign_in())
+        sign_out.assert_called_once()
+        form.assert_called_once()
+        self.assertEqual(st.session_state[auth._NOTICE], ("error", auth.NOT_ADMITTED_NOTICE))
+
+    def test_an_admitted_account_goes_through(self) -> None:
+        env = {
+            "SUPABASE_URL": "https://ref.supabase.co",
+            "SUPABASE_ANON_KEY": "anon",
+            "MDCS_ALLOWED_ACCOUNTS": "@university.edu",
+        }
+        st.session_state[auth._ACCESS_TOKEN] = "t"
+        st.session_state[auth._USER] = {"id": "u1", "email": "reader@university.edu"}
+        with patch.dict(os.environ, env, clear=True):
+            with patch.object(auth, "_session_live", return_value=True):
+                with patch.object(auth, "_timed_out", return_value=None):
+                    with patch.object(auth, "sign_out") as sign_out:
+                        with patch.object(auth.auth_sessions, "sync_browser"):
+                            with patch.object(auth.auth_sessions, "watch_idle"):
+                                self.assertTrue(auth.require_sign_in())
+        sign_out.assert_not_called()
+
+
+class NewcomerCaptionTests(unittest.TestCase):
+    """The gate says a provider button creates an account only when it does."""
+
+    def setUp(self) -> None:
+        auth._provider_check.clear()
+        self.addCleanup(auth._provider_check.clear)
+        self.env = patch.dict(
+            os.environ,
+            {"SUPABASE_URL": "https://ref.supabase.co", "SUPABASE_ANON_KEY": "anon"},
+            clear=True,
+        )
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def test_sign_ups_open_follows_supabase(self) -> None:
+        with patch.object(auth, "_ask_supabase_settings", return_value={"disable_signup": False}):
+            self.assertTrue(auth.sign_ups_open())
+        auth._provider_check.clear()
+        with patch.object(auth, "_ask_supabase_settings", return_value={"disable_signup": True}):
+            self.assertFalse(auth.sign_ups_open())
+        auth._provider_check.clear()
+        with patch.object(auth, "_ask_supabase_settings", side_effect=RuntimeError):
+            self.assertFalse(auth.sign_ups_open())
+
+    def test_the_caption_appears_when_sign_ups_are_open_and_nobody_is_turned_away(self) -> None:
+        with patch.object(auth, "_ask_supabase_settings", return_value={"disable_signup": False}):
+            self.assertEqual(
+                auth.newcomer_caption(["google"]),
+                "New to MDCS? Continue with Google creates your account.",
+            )
+
+    def test_no_caption_when_sign_ups_are_closed(self) -> None:
+        with patch.object(auth, "_ask_supabase_settings", return_value={"disable_signup": True}):
+            self.assertIsNone(auth.newcomer_caption(["google"]))
+
+    def test_no_caption_when_an_allow_list_would_turn_the_account_away(self) -> None:
+        with patch.dict(os.environ, {"MDCS_ALLOWED_ACCOUNTS": "@university.edu"}):
+            with patch.object(auth, "_ask_supabase_settings", return_value={"disable_signup": False}):
+                self.assertIsNone(auth.newcomer_caption(["google"]))
+
+    def test_no_caption_without_a_provider(self) -> None:
+        self.assertIsNone(auth.newcomer_caption([]))
+
+
 class ProviderRoundTripTests(unittest.TestCase):
     """The return from Google arrives on a new, empty session."""
 

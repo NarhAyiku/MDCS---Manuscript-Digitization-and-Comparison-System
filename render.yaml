@@ -75,14 +75,35 @@ services:
       - key: MDCS_REQUIRE_AUTH
         value: "1"
 
+      # Each account works in a folder of its own under MDCS_PROJECT_DIR
+      # (accounts/<account id>). The one account named here — by its
+      # Supabase user id, or by its email — keeps the project folder
+      # itself, so the pages that were on the disk before accounts were
+      # separated stay with their owner without being moved. Prompted for,
+      # because it names a person. Unset, nobody keeps the old folder and
+      # every account, the owner's included, starts empty (EL-066).
+      - key: MDCS_WORKSPACE_OWNER
+        sync: false
+
       # "Continue with Google". Google was enabled under Authentication ->
-      # Sign In / Providers in Supabase on 2026-10-19, with new sign-ups
-      # switched off there so that only existing accounts can come in this
-      # way. The gate also asks Supabase which providers are enabled before
-      # drawing a button, so a provider named here ahead of the dashboard
-      # step is held back rather than offered (EL-146).
+      # Sign In / Providers in Supabase on 2026-10-19. The gate asks Supabase
+      # which providers are enabled before drawing a button, so a provider
+      # named here ahead of the dashboard step is held back rather than
+      # offered (EL-146). Whether a *new* Google account may create an MDCS
+      # account is Supabase's "Allow new users to sign up" switch on the same
+      # screen; each account works in its own folder (above), so that switch
+      # can be on.
       - key: MDCS_OAUTH_PROVIDERS
         value: google
+
+      # Who may enter once signed in, when sign-ups are open: email addresses
+      # and @domains, comma-separated (scribe@example.org, @university.edu).
+      # Empty, every account Supabase signs in is admitted — and every one
+      # of them can read pages on the keys above. An account outside the
+      # list is signed out again with one sentence saying so. Prompted for,
+      # because it names people.
+      - key: MDCS_ALLOWED_ACCOUNTS
+        sync: false
       # The public URL is where Google and reset emails send the browser
       # back to; a Google sign-in cannot complete without it, because the
       # verifier waits under an id carried in that address. The application
