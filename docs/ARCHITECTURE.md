@@ -126,7 +126,11 @@ Modal is deployed by hand with `modal deploy`.
 ## Known Constraints
 
 - Single Render instance (disk-pinned), so a redeploy drops sessions.
-- The Manuscript Workspace store is shared by all signed-in users (EL-066).
+- Each signed-in account has its own store root under
+  `MDCS_PROJECT_DIR/accounts/<id>`; the account named by
+  `MDCS_WORKSPACE_OWNER` keeps the project directory itself
+  (`mdcs/workspace.py`, EL-066 resolved, ADR-021). No sharing between
+  accounts.
 - Modal concurrency is capped at 40. Provider rate limits at that
   concurrency are untested.
 - Docker is not available on the owner's machine, so image builds are proven

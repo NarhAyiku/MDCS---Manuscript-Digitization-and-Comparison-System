@@ -235,8 +235,9 @@ approval. Open questions are at the end.
 - **D-OPEN-2 Uncommitted backlog.** About 50 paths of completed but
   uncommitted work (facsimile export, natural order, upload checks, static
   site). Decide whether to commit it as separate commits, and when to deploy.
-- **D-OPEN-3 Per-account isolation** for the Manuscript Workspace (EL-066).
-  Fix it, or change the sign-in copy and keep sign-up off.
+- ~~D-OPEN-3 Per-account isolation~~ for the Manuscript Workspace (EL-066) —
+  **decided 2026-10-09:** fix it. One directory per account; the owner
+  keeps the existing one by setting (ADR-021).
 - ~~D-OPEN-4 CI~~ — **decided 2026-10-01:** yes. A GitHub Actions workflow
   running pytest and pyflakes on pull requests. Proposal pending (TASKS T-015).
 
@@ -335,3 +336,33 @@ approval. Open questions are at the end.
   refinement if that bites. The hourly token refresh does not move the
   absolute clock. `created_at` is the absolute clock and is never
   updated. Other open tabs end with the session, as they should.
+
+## ADR-021 — Each account works in its own directory; the owner keeps the existing one by a setting (owner, 2026-10-09)
+- **Decision:** once the sign-in gate is passed, the `ProjectStore` is
+  built on `workspace_root(MDCS_PROJECT_DIR, current_user())`
+  (`mdcs/workspace.py`). No signed-in user (no account service, a local
+  run): the project directory, unchanged. The account named by
+  `MDCS_WORKSPACE_OWNER` — Supabase id or email, case ignored: the project
+  directory. Anyone else: `MDCS_PROJECT_DIR/accounts/<id>`, created on
+  first use. The id must match `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$` or the
+  account is refused with one calm sentence; a missing id, a malformed id
+  and an unset owner setting all grant nothing. No files are moved.
+- **Reason:** the sign-in page promised privacy the code did not give
+  (EL-066, SECURITY Known Risk 1, the first item on the fix-before-sale
+  list). Every module already took its paths from the store, so the
+  boundary belongs where the store is built — one seam, testable in
+  isolation — rather than as an owner column on every batch and a filter
+  in every query. The owner's 1,820 pages are on a mounted disk at
+  `/data/manuscript_project`; naming the owner keeps them in place, and
+  undoing it is unsetting a variable, where a migration could be left half
+  done.
+- **Consequences:** `MDCS_WORKSPACE_OWNER` must be set on Render before a
+  second account is invited; without it the owner too lands in an empty
+  `accounts/<id>`. There is no sharing between accounts, no roles, no
+  per-batch permission — a batch belongs to the account whose directory it
+  is in, full stop. Disk use grows per account on one 10 GB disk.
+  `scripts/*.py` keep taking a directory on the command line: pointed at
+  the project directory they see the owner's workspace. Rejected: owner ids
+  on batches with filtered queries (every list and every path would need
+  the filter, and one forgotten place is the leak); moving the owner's
+  files into `accounts/<owner id>` (a migration on a live disk for no gain).

@@ -27,14 +27,15 @@ file. "Status" lines cite `docs/BUILD_STATUS.md` and `docs/ERROR_LEARNING.md`
 - **Purpose:** gate the app behind Supabase Auth; keep a visitor signed in
   across reloads.
 - **Code:** `mdcs/auth.py` (password sign-in, sign-up when
-  `MDCS_ALLOW_SIGN_UP`, Google OAuth via PKCE with server-side verifier store,
+  `MDCS_ALLOW_SIGN_UP`, admission by `MDCS_ALLOWED_ACCOUNTS`, Google OAuth via PKCE with server-side verifier store,
   password recovery via `token_hash`), `mdcs/auth_sessions.py`
   (`mdcs_session` cookie → SHA-256 → `mdcs_sessions` row, 30-day sliding).
 - **Data:** Supabase Auth users; `mdcs_sessions` table.
 - **External:** Supabase Auth (also sends all email).
 - **Status:** cookie sessions committed `1b8579f`; Google + reset committed
   `b5ccc0f` but **unproven live** (EL-122) and blocked on owner config.
-- **Known issues:** gate ≠ per-account isolation (EL-066, open).
+- **Known issues:** none open on the gate itself; per-account isolation is
+  `mdcs/workspace.py` (EL-066 resolved 2026-10-09, ADR-021).
 - **Tests:** `test_auth.py`, `test_auth_sessions.py`.
 
 ## 3. Intake (import of photographs, scans, PDFs)
@@ -82,7 +83,7 @@ file. "Status" lines cite `docs/BUILD_STATUS.md` and `docs/ERROR_LEARNING.md`
   `mdcs/reference_reading.py`, `mdcs/book_reading.py`, `mdcs/batch_admin.py`,
   `mdcs/facsimile.py`, `mdcs/evaluation.py`.
 - **Data:** on-disk `ProjectStore` (`batches/<id>/…`, `text/`, `layout/`).
-- **Known issues:** shared store across all accounts (EL-066); whole-document
+- **Known issues:** ~~shared store across all accounts (EL-066)~~ one store root per account since 2026-10-09 (`mdcs/workspace.py`, ADR-021); whole-document
   token alignment (EL-011); backup/restore not in UI (EL-012).
 - **Tests:** `test_review_*`, `test_page_alignment.py`, `test_missing_text.py`,
   `test_gap_map.py`, `test_scattered.py`, `test_sequencing.py`,

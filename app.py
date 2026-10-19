@@ -27,7 +27,12 @@ import streamlit as st
 
 from mdcs import shell_ebook, shell_manuscript, trouble
 from mdcs.appearance import start_session as start_appearance
-from mdcs.auth import auth_configured, handle_auth_return, require_sign_in
+from mdcs.auth import (
+    auth_configured,
+    current_user,
+    handle_auth_return,
+    require_sign_in,
+)
 from mdcs.config import load_project_environment
 from mdcs.connection_notice import render_connection_notice
 from mdcs.core import PRODUCT_EBOOK, PRODUCT_MANUSCRIPT, PRODUCTS
@@ -38,6 +43,7 @@ from mdcs.session import (
     write_product_to_url,
 )
 from mdcs.styles import apply_theme
+from mdcs.workspace import workspace_root
 
 APP_ROOT = Path(__file__).resolve().parent
 load_project_environment(APP_ROOT / ".env")
@@ -122,8 +128,15 @@ if not require_sign_in():
 
 write_product_to_url(product)
 
+# Each account works in a directory of its own. The gate has been passed, so
+# current_user() is this visitor: None on a local run with no account
+# service (the project directory, as ever), the owner named by
+# MDCS_WORKSPACE_OWNER (the project directory, so the pages that were there
+# before accounts were separated stay with the person they belong to), or
+# anyone else (accounts/<id> under it). An account whose id cannot be used
+# is refused here, calmly, rather than placed in a shared root (EL-066).
 try:
-    store = ProjectStore(PROJECT_DIR)
+    store = ProjectStore(workspace_root(PROJECT_DIR, current_user()))
 except ProjectDataError as exc:
     st.error(str(exc))
     st.stop()

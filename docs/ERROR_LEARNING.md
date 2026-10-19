@@ -1691,7 +1691,9 @@ close-up-check failure.
 ## EL-066 — A sign-in gate does not make shared files private to an account
 
 - **Date:** 2026-08-30
-- **Status:** Open
+- **Status:** Resolved with follow-up 2026-10-09 — see the follow-up below;
+  what remains is one setting on the live service and a two-account check
+  on Render.
 - **Area:** Authentication wording, authorization, and storage ownership
 - **Observation:** The redesigned gate says, “Your pages, your transcriptions
   and your e-books are private to your account.” The filesystem-backed
@@ -1712,6 +1714,33 @@ close-up-check failure.
   shared-workspace wording before a deployment, then introduce immutable
   owner IDs, account-scoped storage access, migration rules for existing
   batches, and two-user denial tests before enabling multiple accounts.
+- **Follow-up 2026-10-09 (Claude):** Resolved on `feature/account-workspaces`
+  (ADR-021, BUILD_STATUS step 54, T-036; carried to main 2026-10-19 on
+  `feature/account-sign-in`). The boundary is a directory per
+  account: `mdcs/workspace.py` maps (project directory, signed-in user) to
+  the directory that account's `ProjectStore` is built on, and `app.py` is
+  the one place that calls it. No user — a local run with no account
+  service — keeps the project directory; the account named by
+  `MDCS_WORKSPACE_OWNER` (Supabase id or email, case ignored) keeps the
+  project directory too, which is how the owner's 1,820 pages on the Render
+  disk stay theirs with no file moved and no migration; every other account
+  works in `accounts/<id>`. The id must match
+  `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`; a missing or malformed id raises
+  `WorkspaceError` (a `ProjectDataError`, so the existing calm branch in
+  `app.py` shows one sentence and stops) and is never placed in the shared
+  root. An unset owner setting also hands the root to nobody. Every page
+  already took its paths from the store (`store.root` for the background
+  readers, the preprocess log, the writable check), so nothing else changed.
+  The gate lede now reads "live in a workspace only your account can open".
+  Tests: `tests/test_workspace.py` (the three cases, twelve refused ids,
+  and the two-user denial this entry asked for — a batch and a page account
+  A adds are absent from account B's store and from the owner's) and
+  `AccountWorkspaceTests` in `tests/test_app.py` (the running application
+  lands a visitor in `accounts/<id>`, the owner in the root, refuses a bad id
+  without a traceback or the id itself on screen). Still to do, by the
+  owner: set `MDCS_WORKSPACE_OWNER` on Render before inviting anyone else,
+  then sign in as two accounts and look. Still absent, by design: sharing a
+  batch between accounts, roles, per-batch permissions.
 
 ## EL-067 — Moving the PKCE verifier did not make a shared auth client stateless
 
@@ -5144,3 +5173,40 @@ close-up-check failure.
   endings. For the owner: the live refusal is itself the proof that Google
   → Supabase → MDCS works; the proof of a completed sign-in needs a Google
   address that exists under Authentication → Users.
+
+## EL-170 — An access boundary could be one seam because every path already flowed from the store (2026-10-09)
+
+- **Date:** 2026-10-09
+- **Status:** Lesson recorded 2026-10-09 on `feature/account-workspaces`; carried to main on `feature/account-sign-in` 2026-10-19
+- **Area:** Authorization, storage layout, test design
+- **Observation:** Separating accounts (EL-066) had been described since
+  August as "owner IDs on batches, account-scoped queries, migration rules
+  for existing batches". When it was finally done it was one function and
+  one changed line: `grep` for `PROJECT_DIR`, `MDCS_PROJECT_DIR` and
+  `manuscript_project` across `mdcs/` found nothing — fourteen modules
+  touch the filesystem and all of them take `store.root` or a store method.
+  So the boundary could be placed where the store is built, and nothing
+  downstream had to learn that accounts exist. The existing files were
+  given to their owner by a setting rather than moved.
+- **Evidence:** `mdcs/workspace.py` is 150 lines, most of them docstring;
+  `app.py` changed one expression. The two-user denial test is eleven
+  assertions against two `ProjectStore` instances.
+  Two things the tests taught in passing: a fresh `ProjectStore` already
+  carries one default batch, so "B sees nothing of A's" must be asserted
+  by name and by page, not as an empty list; and an owner setting that
+  matched an empty string would have matched an account with an empty
+  email, so an empty setting has to match nobody before any comparison.
+- **Learning:** (1) Keep every path in an application flowing from one
+  object that is built in one place; then a boundary — per account, per
+  tenant, per product — is a change to how that object is built, not a
+  sweep through the code. (2) When existing data must stay with one
+  person, prefer "this account keeps the old root" to a migration: nothing
+  is copied, nothing can be half-moved, and the rollback is unsetting a
+  variable. (3) A fail-closed default for a setting that grants access
+  means *unset grants nothing*, even to the owner; the cost is one line of
+  documentation and one setting to add, which is cheaper than a stranger
+  in the shared folder.
+- **Prevention / next check:** New code that needs a path asks the store
+  (`store.root`, a store method) and never the environment; a reviewer
+  should treat a bare `MDCS_PROJECT_DIR` read in `mdcs/` as a defect.
+  `tests/test_workspace.py` is the pattern for the next boundary test.

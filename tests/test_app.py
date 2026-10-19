@@ -1450,5 +1450,94 @@ class StreamlitSmokeTests(unittest.TestCase):
                     )
                 )
 
+
+class AccountWorkspaceTests(unittest.TestCase):
+    """A signed-in account works in a directory of its own (EL-066).
+
+    The gate and the user are faked at the module ``app.py`` imports them
+    from, the way the cloud page tests fake ``current_user``; the store
+    root is then read off the disk, where ``ProjectStore`` creates its
+    directories on first use.
+    """
+
+    VISITOR = {"id": "0a9b8c7d-6e5f-4a3b-2c1d-0e9f8a7b6c5d", "email": "v@example.org"}
+    OWNER = {"id": "6f1d2c3b-4a5e-4f60-9b71-8c2d3e4f5a6b", "email": "owner@example.org"}
+
+    def setUp(self) -> None:
+        self.dotenv_patcher = patch.dict(
+            os.environ,
+            {"MDCS_LOAD_DOTENV": "0", "MDCS_WORKSPACE_OWNER": self.OWNER["id"]},
+        )
+        self.dotenv_patcher.start()
+
+    def tearDown(self) -> None:
+        self.dotenv_patcher.stop()
+
+    def run_signed_in_as(self, user, project_directory: str) -> AppTest:
+        from mdcs import auth
+
+        with (
+            patch.dict(os.environ, {"MDCS_PROJECT_DIR": project_directory}),
+            patch.object(auth, "require_sign_in", lambda: True),
+            patch.object(auth, "current_user", lambda: dict(user) if user else None),
+        ):
+            return AppTest.from_file(APP_SCRIPT, default_timeout=30).run()
+
+    def test_a_signed_in_visitor_works_under_their_own_account_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as project_directory:
+            root = Path(project_directory)
+            # Something the owner left in the shared root before accounts
+            # were separated: the visitor must not see it.
+            ProjectStore(root).create_batch("The owner's letters")
+
+            app = self.run_signed_in_as(self.VISITOR, project_directory)
+            self.assertEqual(list(app.exception), [])
+            self.assertEqual(app.title[0].value, OVERVIEW_TITLE)
+
+            account_root = root / "accounts" / self.VISITOR["id"]
+            self.assertTrue((account_root / "images" / "raw").is_dir())
+            self.assertNotIn(
+                "The owner's letters",
+                {batch["name"] for batch in ProjectStore(account_root).batches()},
+            )
+            shown = " ".join(
+                element.value for element in app.markdown
+            ) + " ".join(element.value for element in app.caption)
+            self.assertNotIn("The owner's letters", shown)
+
+    def test_the_owner_keeps_the_project_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as project_directory:
+            root = Path(project_directory)
+            ProjectStore(root).create_batch("The owner's letters")
+
+            app = self.run_signed_in_as(self.OWNER, project_directory)
+            self.assertEqual(list(app.exception), [])
+            self.assertFalse((root / "accounts").exists())
+            self.assertIn(
+                "The owner's letters",
+                {batch["name"] for batch in ProjectStore(root).batches()},
+            )
+
+    def test_an_account_without_a_usable_id_is_refused_calmly(self) -> None:
+        with tempfile.TemporaryDirectory() as project_directory:
+            root = Path(project_directory)
+            app = self.run_signed_in_as({"id": "../escape", "email": "x@example.org"}, project_directory)
+            self.assertEqual(list(app.exception), [])
+            shown = " ".join(element.value for element in app.error)
+            self.assertIn("could not open a workspace", shown)
+            self.assertNotIn("../escape", shown)
+            # Nothing was created anywhere — not in the root, not outside it.
+            self.assertFalse((root / "accounts").exists())
+            self.assertFalse((root / "images").exists())
+            self.assertEqual(list(app.title), [])
+
+    def test_with_no_account_service_the_project_directory_is_used(self) -> None:
+        with tempfile.TemporaryDirectory() as project_directory:
+            root = Path(project_directory)
+            app = self.run_signed_in_as(None, project_directory)
+            self.assertEqual(list(app.exception), [])
+            self.assertTrue((root / "images" / "raw").is_dir())
+            self.assertFalse((root / "accounts").exists())
+
 if __name__ == "__main__":
     unittest.main()

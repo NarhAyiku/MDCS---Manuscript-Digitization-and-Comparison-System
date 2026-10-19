@@ -35,6 +35,14 @@ Settings that decide how the gate behaves:
     switched on in the dashboard and never leads to Supabase's "provider is
     not enabled" page (EL-146).
 
+``MDCS_ALLOWED_ACCOUNTS``
+    Who may enter once signed in: a comma-separated list of email addresses
+    and ``@domains`` (``scribe@example.org, @university.edu``), matched
+    ignoring case. Empty by default, which admits every account Supabase
+    signs in. Set it to keep a public sign-in from becoming public page
+    reading on the owner's keys: an account not on the list is signed out
+    again with one sentence saying so.
+
 ``MDCS_PUBLIC_URL``
     The address a browser reaches this deployment on, used as the return
     address for provider sign-in and password-recovery links. Supabase falls
@@ -211,8 +219,8 @@ def _ask_supabase_settings(url: str, key: str) -> dict[str, Any]:
     return response.json()
 
 
-def _enabled_providers() -> frozenset[str] | None:
-    """Providers the Supabase project has switched on, or ``None`` if unknown.
+def _supabase_settings() -> dict[str, Any] | None:
+    """The project's public auth settings, or ``None`` if they cannot be had.
 
     Asked of the project at most once per ``_PROVIDER_CHECK_TTL_SECONDS``;
     a failed ask is not remembered, so the next drawing tries again.
@@ -228,15 +236,72 @@ def _enabled_providers() -> frozenset[str] | None:
         if held and now - held[0] < _PROVIDER_CHECK_TTL_SECONDS:
             return held[1]
     try:
-        external = _ask_supabase_settings(url, key).get("external") or {}
-        enabled = frozenset(
-            name for name, on in external.items() if on is True
-        )
+        settings = dict(_ask_supabase_settings(url, key))
     except Exception:
         return None
     with lock:
-        cache["answer"] = (now, enabled)
-    return enabled
+        cache["answer"] = (now, settings)
+    return settings
+
+
+def _enabled_providers() -> frozenset[str] | None:
+    """Providers the Supabase project has switched on, or ``None`` if unknown."""
+
+    settings = _supabase_settings()
+    if settings is None:
+        return None
+    external = settings.get("external") or {}
+    return frozenset(name for name, on in external.items() if on is True)
+
+
+def sign_ups_open() -> bool:
+    """True when Supabase will create an account for a newcomer.
+
+    Supabase's "Allow new users to sign up" governs every way in, a
+    provider included; when it is off a Google account without an MDCS
+    account is refused (``signup_disabled``). Unknown counts as closed, so
+    the gate never promises an account it cannot be sure of.
+    """
+
+    settings = _supabase_settings()
+    return bool(settings) and settings.get("disable_signup") is False
+
+
+def allowed_accounts() -> list[str]:
+    """``MDCS_ALLOWED_ACCOUNTS`` as lower-case addresses and ``@domains``."""
+
+    raw = _setting("MDCS_ALLOWED_ACCOUNTS")
+    seen: list[str] = []
+    for part in raw.replace(";", ",").split(","):
+        entry = part.strip().lower()
+        if entry and entry not in seen:
+            seen.append(entry)
+    return seen
+
+
+def account_admitted(user: dict[str, Any] | None) -> bool:
+    """Whether this signed-in account may enter, by ``MDCS_ALLOWED_ACCOUNTS``.
+
+    An empty list admits everyone. Otherwise the account's email must match
+    an entry exactly, or its domain must match an ``@domain`` entry. An
+    account with no email is admitted only by an empty list.
+    """
+
+    allowed = allowed_accounts()
+    if not allowed:
+        return True
+    email = str((user or {}).get("email") or "").strip().lower()
+    if not email or "@" not in email:
+        return False
+    domain = "@" + email.rsplit("@", 1)[1]
+    return email in allowed or domain in allowed
+
+
+#: What the gate says to an account that signed in and is not on the list.
+NOT_ADMITTED_NOTICE = (
+    "You are signed in, but this address is not on the list of accounts "
+    "MDCS admits. Ask the person who runs MDCS to add it, then sign in again."
+)
 
 
 def offered_providers() -> list[str]:
@@ -920,6 +985,12 @@ def _apply_auth_styles() -> None:
           width: 1.15rem; height: 1.15rem;
           background-size: 100% 100%; background-repeat: no-repeat;
         }}
+        .mdcs-auth__newcomer {{
+          text-align: center;
+          color: var(--mdcs-muted);
+          font-size: .86rem;
+          margin: .55rem 0 0;
+        }}
         .mdcs-auth__or {{
           display: flex; align-items: center; gap: .8rem;
           color: var(--mdcs-muted);
@@ -975,7 +1046,27 @@ def _render_providers() -> None:
             f"{mark}Continue with {label}</a>",
             unsafe_allow_html=True,
         )
+    caption = newcomer_caption(providers)
+    if caption:
+        st.markdown(
+            f'<p class="mdcs-auth__newcomer">{caption}</p>',
+            unsafe_allow_html=True,
+        )
     st.markdown('<div class="mdcs-auth__or">or</div>', unsafe_allow_html=True)
+
+
+def newcomer_caption(providers: list[str]) -> str | None:
+    """One line telling a newcomer that the provider button makes an account.
+
+    Only when it is true: Supabase will create the account (sign-ups open)
+    and MDCS will admit it (no allow-list). With a list set, the account
+    would be made and then turned away, so nothing is promised.
+    """
+
+    if not providers or not sign_ups_open() or allowed_accounts():
+        return None
+    label = _provider_label(providers[0])
+    return f"New to MDCS? Continue with {label} creates your account."
 
 
 def _render_recovery_panel() -> None:
@@ -1096,8 +1187,9 @@ def _render_sign_in() -> None:
               {logo_mark}
               <div class="mdcs-auth__name">MDCS</div>
               <div class="mdcs-auth__tag">Manuscript Digitization</div>
-              <p class="mdcs-auth__lede">Sign in to open your pages,
-              transcriptions and e-books.</p>
+              <p class="mdcs-auth__lede">Your pages, your transcriptions and
+              your e-books live in a workspace only your account can open.
+              Sign in to open it.</p>
             </div>
             """,
             unsafe_allow_html=True,
@@ -1175,6 +1267,13 @@ def require_sign_in() -> bool:
             sign_out()
             st.session_state[auth_sessions.ENDED_NOTICE] = reason
 
+    # Signed in is not the same as admitted. With an allow-list set, an
+    # account outside it is signed out again here, before any store is
+    # built, and told why in one sentence.
+    if _session_live() and not account_admitted(current_user()):
+        sign_out()
+        st.session_state[_NOTICE] = ("error", NOT_ADMITTED_NOTICE)
+
     # A visitor part-way through choosing a new password stays on the gate
     # even though the recovery link already signed them in.
     if _session_live() and st.session_state.get(_PANEL) != "recovery":
@@ -1194,6 +1293,8 @@ def require_sign_in() -> bool:
 __all__ = [
     "auth_configured",
     "auth_required",
+    "account_admitted",
+    "allowed_accounts",
     "clear_session",
     "current_user",
     "handle_auth_return",
@@ -1206,4 +1307,5 @@ __all__ = [
     "require_sign_in",
     "sign_out",
     "sign_up_allowed",
+    "sign_ups_open",
 ]

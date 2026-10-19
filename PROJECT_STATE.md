@@ -48,9 +48,11 @@ in sequence; cover reproduced from the photograph.
 ## Deployment status
 
 - `main` at `b5ccc0f` is **live** on Render (deploy finished 2026-09-30 10:12 UTC, confirmed via `render deploys list` 2026-10-01).
-- `MDCS_PUBLIC_URL` is live. Google was **enabled in Supabase on 2026-10-19**
-  (new sign-ups off); `MDCS_OAUTH_PROVIDERS=google` returns to `render.yaml`
-  on `feature/google-sign-in` behind an enabled-provider check (step 53).
+- `MDCS_PUBLIC_URL` and `MDCS_OAUTH_PROVIDERS=google` are live (step 53,
+  2026-10-19). Google is enabled in Supabase; sign-ups there were off at the
+  time. Per-account workspaces and the `MDCS_ALLOWED_ACCOUNTS` list are on
+  `feature/account-sign-in` (step 54); once merged the owner sets
+  `MDCS_WORKSPACE_OWNER`, turns sign-ups on, publishes the consent screen.
 - Modal app `mdcs` deployed separately (`modal deploy`), last from committed
   tree on 2026-09-03 per records — NEEDS VERIFICATION for current state.
 - Static site `mdcs-site` defined only in the **uncommitted** `render.yaml`;
@@ -72,9 +74,11 @@ in sequence; cover reproduced from the photograph.
 
 ## Known bugs / open risks (top items)
 
-1. **No per-account isolation in the Manuscript Workspace** (EL-066, open):
-   every signed-in user shares one on-disk `ProjectStore`; the sign-in page
-   says pages are "private to your account" (`mdcs/auth.py:925`).
+1. ~~No per-account isolation in the Manuscript Workspace~~ (EL-066) —
+   **resolved in code 2026-10-09** on `feature/account-workspaces`: one
+   directory per account, the owner keeps the existing one by
+   `MDCS_WORKSPACE_OWNER` (ADR-021). Left to do: set that variable on Render
+   before inviting a second account.
 2. **Production shows Python stack traces** to users
    (`.streamlit/config.toml` `showErrorDetails = "stacktrace"`; not overridden
    in the Dockerfile `CMD`).
