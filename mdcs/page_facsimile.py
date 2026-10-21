@@ -431,6 +431,10 @@ INDEX_LEVEL_EM = 1.5
 #: Room kept between an entry and its page numbers for at least a short
 #: leader, in ems.
 INDEX_LEADER_MIN_EM = 1.5
+#: How narrow an index entry may be set, as a share of its natural width,
+#: to keep to the one line the original printed it on; narrower than this
+#: it wraps instead.
+INDEX_CONDENSE_FLOOR = 0.8
 #: A paragraph longer than this is prose even on an index page.
 _INDEX_HEADING_MAX_CHARACTERS = 120
 #: Leading spaces this close together are one level: a reader's count of
@@ -664,17 +668,57 @@ def index_line_reserve(pages: str | None, size: float, measure: Measurer) -> flo
     return measure(pages, size, False, False) + INDEX_LEADER_MIN_EM * size
 
 
-def index_line_count(
+def index_line_column(
     line: IndexLine, size: float, width: float, measure: Measurer
-) -> int:
-    """The lines one index entry takes: it wraps, hanging under its own
-    indent, in the column left of its numbers."""
+) -> float:
+    """The column an index entry is set in: the measure less its indent
+    and the room its numbers and leader keep."""
     available = width - line.level * INDEX_LEVEL_EM * size - index_line_reserve(
         line.pages, size, measure
     )
+    return max(available, 0.25 * width)
+
+
+def index_line_condense(
+    line: IndexLine, size: float, width: float, measure: Measurer
+) -> float | None:
+    """How far an entry is condensed to stay on its one printed line.
+
+    Every index line the reader gives is one printed line of the original
+    — a wrapped entry arrives as two lines, the second carrying the
+    numbers. Where the face sets the entry wider than its column, so that
+    it would wrap, the entry is condensed instead, down to
+    ``INDEX_CONDENSE_FLOOR``; the owner's sourcebook put "… Ex parte Togbe
+    Adzima IX" on one line and the finished page put "IX" on a line of
+    its own (2026-10-21). Returns 1.0 when the entry fits as set, the
+    factor when condensing keeps it on one line, and None when it would
+    have to be condensed further than is legible and wraps after all.
+    """
+    if not line.text:
+        return 1.0
+    column = index_line_column(line, size, width, measure)
+    natural = measure(" ".join(line.text.split()), size, line.bold, False)
+    if natural <= column:
+        return 1.0
+    factor = column / natural
+    if factor >= INDEX_CONDENSE_FLOOR:
+        return round(factor, 4)
+    return None
+
+
+def index_line_count(
+    line: IndexLine, size: float, width: float, measure: Measurer
+) -> int:
+    """The lines one index entry takes: one, condensed to fit if need be
+    (:func:`index_line_condense`); only an entry too wide for that wraps,
+    hanging under its own indent, in the column left of its numbers."""
     if not line.text:
         return 1
-    return count_lines(line.text, size, max(available, 0.25 * width), measure, bold=line.bold)
+    if index_line_condense(line, size, width, measure) is not None:
+        return 1
+    return count_lines(
+        line.text, size, index_line_column(line, size, width, measure), measure, bold=line.bold
+    )
 
 
 def count_lines(
@@ -1122,6 +1166,12 @@ def _inferred_alignment(
 ) -> str:
     """Where the block sits on the page, from its own box when it has one."""
     explicit = (item.alignment or "").lower()
+    if explicit not in ("left", "center", "right", "justify"):
+        # A reading saved before ``alignment`` existed carries a heading's
+        # alignment in ``style`` alone ("right", "center"): the cloud
+        # sourcebook's "Page" column head, set right in the photograph,
+        # came out centred and bold (owner, 2026-10-21).
+        explicit = (item.style or "").lower()
     if explicit in ("left", "center", "right", "justify"):
         if explicit == "justify" and kind != KIND_PARAGRAPH:
             return "left"

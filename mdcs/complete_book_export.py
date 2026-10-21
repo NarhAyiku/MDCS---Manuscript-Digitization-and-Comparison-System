@@ -59,6 +59,11 @@ from __future__ import annotations
 import html
 import io
 import re
+
+#: Moved whenever the finished book would come out differently from the
+#: same readings — so a copy prepared in the cloud before the change is
+#: stale (``mdcs.cloud.db.content_stamp_from``) and is built again.
+FINISHED_BOOK_VERSION = "2026-10-21"
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -89,6 +94,7 @@ from mdcs.page_facsimile import (
     PageLayout,
     PlacedBlock,
     flowed_text,
+    index_line_condense,
     index_line_reserve,
     plan_book,
 )
@@ -552,6 +558,21 @@ def _reportlab_measurer(required: set[str]) -> tuple[Measurer, str]:
 
 
 # --------------------------------------------------------------------------
+def flowing_gap(gap: float, block_height: float, frame: float) -> float:
+    """The space a running-on page may leave before a block.
+
+    A page the planner could not keep to one page is set as a story that
+    runs on, with the plan's gaps as spacers. A gap is measured from the
+    photograph, and on such a page a block's planned top can lie beyond
+    the frame — E-Book 4's page 121 asked for a 1,083 pt spacer in a 535 pt
+    frame, which platypus can never place, and the whole book failed
+    (EL-171). The gap is bounded so that it and the block fit the frame
+    together; a block taller than the frame on its own is split by its
+    paragraph, and gets no gap at all.
+    """
+    return max(0.0, min(gap, frame - block_height))
+
+
 # Page furniture: what the header and footer of every output page carry
 
 
@@ -1150,14 +1171,22 @@ def complete_book_docx_bytes(
             fmt.tab_stops.add_tab_stop(
                 Pt(metrics.measure), WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS
             )
+            # An entry the face sets wider than its column is condensed to
+            # its one printed line, as the PDF sets it (index_line_condense):
+            # Word's character scale, so the owner can still edit the words.
+            condense = index_line_condense(line, block.size, metrics.measure, measurer)
             for run in line.runs:
-                styled_run(
+                written = styled_run(
                     paragraph,
                     run.text,
                     size=block.size,
                     bold=run.bold or line.bold,
                     italic=run.italic,
                 )
+                if condense is not None and condense < 1.0:
+                    scale = OxmlElement("w:w")
+                    scale.set(qn("w:val"), str(int(round(condense * 100))))
+                    written._element.get_or_add_rPr().append(scale)
             if line.pages:
                 styled_run(paragraph, "\t" + line.pages, size=block.size)
             paragraphs.append(paragraph)
@@ -1738,7 +1767,16 @@ def complete_book_pdf_bytes(
                 paragraph = None
                 count = 1
                 last_width = 0.0
-                if line.text:
+                # The entry is drawn on one line, condensed where the face
+                # sets it wider than its column (index_line_condense); only
+                # an entry too wide for that is wrapped by a Paragraph.
+                condense = index_line_condense(line, block.size, block.width, measurer)
+                if line.text and condense is not None:
+                    last_width = (
+                        measurer(" ".join(line.text.split()), block.size, line.bold, False)
+                        * condense
+                    )
+                elif line.text:
                     style_counter["n"] += 1
                     paragraph = Paragraph(
                         runs_markup(line.runs, bold=line.bold),
@@ -1758,7 +1796,7 @@ def complete_book_pdf_bytes(
                     count = max(1, int(round(height / block.leading)))
                     widths = paragraph.getActualLineWidths0()
                     last_width = widths[-1] if widths else 0.0
-                self.parts.append((line, indent, paragraph, count, last_width))
+                self.parts.append((line, indent, paragraph, count, last_width, condense))
                 total += count * block.leading
             self.height = total
             return (block.width, total)
@@ -1770,13 +1808,23 @@ def complete_book_pdf_bytes(
             dot = pdfmetrics.stringWidth(".", body_font, size)
             pitch = dot + 0.15 * size
             top = self.height
-            for line, indent, paragraph, count, last_width in self.parts:
+            for line, indent, paragraph, count, last_width, condense in self.parts:
                 height = count * block.leading
-                if paragraph is not None:
-                    paragraph.drawOn(canvas, indent, top - height)
                 # reportlab's first baseline sits one font size below the
                 # paragraph's top, each further one a leading lower.
                 baseline = top - size - (count - 1) * block.leading
+                if paragraph is not None:
+                    paragraph.drawOn(canvas, indent, top - height)
+                elif line.text and condense is not None:
+                    canvas.saveState()
+                    canvas.setFillColor(ink)
+                    text = canvas.beginText(indent, baseline)
+                    text.setHorizScale(condense * 100.0)
+                    for run in line.runs:
+                        text.setFont(_run_font(run.bold or line.bold, run.italic), size)
+                        text.textOut(" ".join(run.text.split()) if run.text.strip() else run.text)
+                    canvas.drawText(text)
+                    canvas.restoreState()
                 if line.pages:
                     canvas.saveState()
                     canvas.setFillColor(ink)
@@ -2048,7 +2096,7 @@ def complete_book_pdf_bytes(
         flowables: list = []
         cursor = metrics.body_top
         for block in layout.blocks:
-            gap = block.top - cursor
+            gap = flowing_gap(block.top - cursor, block.height, metrics.text_height)
             if gap > 0.5:
                 flowables.append(Spacer(1, gap))
             flowables.append(block_flowable(block))

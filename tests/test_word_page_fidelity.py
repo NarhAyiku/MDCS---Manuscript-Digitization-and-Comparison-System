@@ -105,6 +105,8 @@ class WordPageFidelityTests(unittest.TestCase):
                 {"provider": "openai"},
             )
         self.draft = build_book_draft(self.store)
+        # These pages carry a generated contents, which is off by default.
+        self.draft.regenerate_toc = True
         measurer, _ = _reportlab_measurer(_draft_characters(self.draft))
         self.metrics, _ = plan_book(self.draft, measurer)
         with zipfile.ZipFile(io.BytesIO(complete_book_docx_bytes(self.draft))) as archive:

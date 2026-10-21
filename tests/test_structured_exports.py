@@ -281,3 +281,22 @@ class StructuredWordExportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FlowingGapTests(unittest.TestCase):
+    """A running-on page never asks for a spacer the frame cannot hold (EL-171)."""
+
+    def test_a_gap_that_fits_is_kept(self) -> None:
+        from mdcs.complete_book_export import flowing_gap
+
+        self.assertEqual(flowing_gap(40.0, 100.0, 535.0), 40.0)
+
+    def test_a_gap_beyond_the_frame_is_bounded_so_the_block_still_fits(self) -> None:
+        from mdcs.complete_book_export import flowing_gap
+
+        self.assertEqual(flowing_gap(1083.6, 100.0, 535.0), 435.0)
+
+    def test_a_block_taller_than_the_frame_gets_no_gap(self) -> None:
+        from mdcs.complete_book_export import flowing_gap
+
+        self.assertEqual(flowing_gap(40.0, 600.0, 535.0), 0.0)
