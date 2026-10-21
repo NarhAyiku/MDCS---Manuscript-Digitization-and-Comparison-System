@@ -447,7 +447,14 @@ def content_stamp_from(parts: Iterable[Any]) -> str:
     """
     import hashlib
 
+    from mdcs.complete_book_export import FINISHED_BOOK_VERSION
+
+    # The files also depend on how the book is set: a change to the
+    # exporter (the page furniture, the index lines, 2026-10-21) must
+    # give every book a new stamp, or the page would go on serving the
+    # copy built before it until the book itself changed.
     text = "|".join("" if part is None else str(part) for part in parts)
+    text += f"|{FINISHED_BOOK_VERSION}"
     return hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
 
 

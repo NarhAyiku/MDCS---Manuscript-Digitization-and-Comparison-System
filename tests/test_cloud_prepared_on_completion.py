@@ -575,3 +575,17 @@ class PageTests(GateCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class ExporterVersionStampTests(unittest.TestCase):
+    """A copy prepared before the exporter changed is stale (2026-10-21)."""
+
+    def test_the_stamp_moves_with_the_exporter_version(self) -> None:
+        from mdcs import complete_book_export
+
+        parts = ("2026-10-09T10:00:00+00:00", 1104, 1100, 4, None, None, None)
+        before = cloud_db.content_stamp_from(parts)
+        with patch.object(complete_book_export, "FINISHED_BOOK_VERSION", "test-next"):
+            after = cloud_db.content_stamp_from(parts)
+        self.assertNotEqual(before, after)
+        self.assertEqual(before, cloud_db.content_stamp_from(parts))

@@ -929,3 +929,57 @@ class LineForLineTests(unittest.TestCase):
         # python-docx reads a line break as a newline inside the paragraph.
         target = next(p for p in document.paragraphs if LINE_TEXTS[0] in p.text)
         self.assertEqual(target.text.count("\n"), len(LINE_TEXTS) - 1)
+
+
+class OlderReadingAlignmentTests(unittest.TestCase):
+    """A reading saved before ``alignment`` existed keeps a heading's
+    alignment in ``style`` (the cloud sourcebook's "Page", 2026-10-21)."""
+
+    def test_style_stands_in_for_a_missing_alignment(self) -> None:
+        item = PageItem(SECTION, "Page", role="section", style="right")
+        self.assertEqual(
+            page_facsimile._inferred_alignment(item, page_facsimile.KIND_HEADING, 0.1, 0.8),
+            "right",
+        )
+
+    def test_an_alignment_of_its_own_wins(self) -> None:
+        item = PageItem(SECTION, "Page", role="section", style="right", alignment="center")
+        self.assertEqual(
+            page_facsimile._inferred_alignment(item, page_facsimile.KIND_HEADING, 0.1, 0.8),
+            "center",
+        )
+
+    def test_a_style_that_is_not_an_alignment_is_ignored(self) -> None:
+        item = PageItem(PARAGRAPH, "Words.", style="first-line-indent:yes")
+        self.assertEqual(
+            page_facsimile._inferred_alignment(item, page_facsimile.KIND_PARAGRAPH, 0.1, 0.8),
+            "justify",
+        )
+
+
+class CondensedIndexLineTests(unittest.TestCase):
+    """An index entry is one printed line: condensed to fit, not wrapped
+    (the sourcebook's "… Ex parte Togbe Adzima IX", 2026-10-21)."""
+
+    def _line(self, text: str) -> page_facsimile.IndexLine:
+        return page_facsimile.IndexLine(level=0, text=text, pages="893")
+
+    def test_an_entry_that_fits_is_not_condensed(self) -> None:
+        line = self._line("Ayeh v the State")
+        self.assertEqual(page_facsimile.index_line_condense(line, 10.0, 300.0, half_em), 1.0)
+        self.assertEqual(page_facsimile.index_line_count(line, 10.0, 300.0, half_em), 1)
+
+    def test_an_entry_a_little_too_wide_is_condensed_onto_its_line(self) -> None:
+        # 60 characters at half an em of 10 pt = 300 pt; the column is the
+        # 300 pt measure less the numbers and leader (15 + 15 = 30).
+        line = self._line("x" * 60)
+        factor = page_facsimile.index_line_condense(line, 10.0, 300.0, half_em)
+        self.assertIsNotNone(factor)
+        self.assertLess(factor, 1.0)
+        self.assertGreaterEqual(factor, page_facsimile.INDEX_CONDENSE_FLOOR)
+        self.assertEqual(page_facsimile.index_line_count(line, 10.0, 300.0, half_em), 1)
+
+    def test_an_entry_far_too_wide_wraps_after_all(self) -> None:
+        line = self._line(" ".join(["word"] * 30))  # 149 characters: 745 pt
+        self.assertIsNone(page_facsimile.index_line_condense(line, 10.0, 300.0, half_em))
+        self.assertGreater(page_facsimile.index_line_count(line, 10.0, 300.0, half_em), 1)

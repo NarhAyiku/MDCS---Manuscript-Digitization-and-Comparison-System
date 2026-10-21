@@ -34,6 +34,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from collections import Counter
 from typing import TYPE_CHECKING, Any, Sequence
 
 from mdcs.book_identity import BookIdentity, book_identity
@@ -46,7 +47,9 @@ from mdcs.continuity import (
     last_flow_paragraph,
     page_flow,
     page_footnote_blocks,
+    _FOLIO_WRAPPING,
     printed_folio,
+    roman_to_int,
     versus_line,
 )
 from mdcs.layout import ACCURATE_AI_PROVIDERS, LayoutDocument, printed_lines_agree
@@ -569,7 +572,12 @@ class BookDraft:
     toc: list[TocEntry] = field(default_factory=list)
     notices: list[str] = field(default_factory=list)
 
-    regenerate_toc: bool = True
+    regenerate_toc: bool = False
+    #: Open a book that has no photographed title page or cover with a
+    #: generated title leaf (a title page and its copyright verso). Off by
+    #: default: the finished book has one page per photograph and no page
+    #: the photographs did not give it (owner, 2026-10-21).
+    generate_title_leaf: bool = False
     #: The heading the generated contents page prints, and — when set —
     #: the sheet it is placed immediately before. A book of law reports
     #: whose chronological index of cases was not photographed gets its
@@ -678,7 +686,11 @@ def default_book_settings() -> dict[str, Any]:
         "numbers": {},  # page_id -> display number the reviewer typed
         "excluded": [],  # page_ids left out of the soft copy
         "kinds": {},  # page_id -> manual page kind (cover, blank, ...)
-        "regenerate_toc": True,  # rebuild the contents, or keep it as shot
+        # Keep the contents as shot: the finished book has one page per
+        # photograph, no more (owner, 2026-10-21). True rebuilds it, which
+        # can take more pages than the photographed list did.
+        "regenerate_toc": False,
+        "generate_title_leaf": False,  # a generated title page and verso
         "arranged_fingerprint": "",  # page set the auto-arrange last ran on
         "deposit": {},  # how the batch is described to a repository (mdcs.deposit)
     }
@@ -836,12 +848,92 @@ def _item_from_block(
     )
 
 
+#: Where a page number may sit, as the reading schema names the places.
+_FOLIO_POSITIONS = (
+    "top_left",
+    "top_center",
+    "top_right",
+    "bottom_left",
+    "bottom_center",
+    "bottom_right",
+)
+
+
+def _folio_value(text: str) -> int | None:
+    """The number a folio reads as, arabic or roman, or None."""
+    token = _FOLIO_WRAPPING.sub("", text.strip())
+    if not token:
+        return None
+    if token.isdigit():
+        return int(token)
+    return roman_to_int(token)
+
+
+def _is_folio_head(block: Any) -> bool:
+    """Whether a running-head block is only the page's number.
+
+    The reader files the printed folio twice on many sheets: in
+    ``page_number``, where it belongs, and again as a ``running_header``
+    block carrying its box (489 of the owner's 1,103-sheet sourcebook,
+    2026-10-21). Printed as a head it stood centred at the top of the page
+    while the folio was printed again at the foot. Such a block is not a
+    head; it is the one witness to where the folio sits.
+    """
+    return (
+        block.kind == "page_header"
+        and (block.role or "") == "running_header"
+        and _folio_value(block.text) is not None
+    )
+
+
+def _position_from_box(box: Any, blocks: Sequence[Any]) -> str:
+    """Which corner or centre of the page a boxed folio occupies.
+
+    Left, centre and right are judged against the page's own text block
+    (the other boxed blocks' extent), because a photograph's framing moves
+    the text about the frame; top and bottom against the frame's middle.
+    """
+    left, right = 0.0, 1.0
+    others = [
+        other.bounding_box
+        for other in blocks
+        if other.bounding_box is not None and other.bounding_box is not box
+    ]
+    if others:
+        left = min(float(other.x) for other in others)
+        right = max(float(other.x) + float(other.width) for other in others)
+    strip = "top" if float(box.y) + float(box.height) / 2 < 0.5 else "bottom"
+    centre = float(box.x) + float(box.width) / 2
+    span = right - left
+    share = (centre - left) / span if span > 0 else 0.5
+    if share < 0.33:
+        side = "left"
+    elif share > 0.67:
+        side = "right"
+    else:
+        side = "center"
+    return f"{strip}_{side}"
+
+
 def _page_furniture(document: Any) -> tuple[PageItem | None, str]:
-    """The running header the sheet prints, and where its folio sits."""
+    """The running header the sheet prints, and where its folio sits.
+
+    The folio's place is what the reader reported, when it reported one;
+    failing that, where the reader boxed the number as a head
+    (:func:`_is_folio_head`); failing both, unknown — and
+    :func:`_settle_folio_positions` then gives the sheet the place the
+    rest of the book shows.
+    """
     header: PageItem | None = None
     position = "unknown"
-    for block in sorted(document.blocks, key=lambda item: (item.order, item.id)):
+    boxed: str | None = None
+    blocks = sorted(document.blocks, key=lambda item: (item.order, item.id))
+    for block in blocks:
         if block.reconstructed and not block.accepted:
+            continue
+        if _is_folio_head(block):
+            if boxed is None and block.bounding_box is not None:
+                boxed = _position_from_box(block.bounding_box, blocks)
             continue
         if (
             header is None
@@ -854,11 +946,17 @@ def _page_furniture(document: Any) -> tuple[PageItem | None, str]:
             "position:"
         ):
             position = block.style.split(":", 1)[1] or "unknown"
+    if position not in _FOLIO_POSITIONS and boxed is not None:
+        position = boxed
     return header, position
 
 
 def _running_heads(document: Any) -> list[PageItem]:
-    """Every running head the sheet prints, in reading order (EL-132)."""
+    """Every running head the sheet prints, in reading order (EL-132).
+
+    A head that is only the page's number is the folio, not a head
+    (:func:`_is_folio_head`), and is left out.
+    """
     return [
         _item_from_block(SECTION, block.text.strip(), block)
         for block in sorted(document.blocks, key=lambda item: (item.order, item.id))
@@ -866,7 +964,63 @@ def _running_heads(document: Any) -> list[PageItem]:
         and block.kind == "page_header"
         and (block.role or "") == "running_header"
         and block.text.strip()
+        and not _is_folio_head(block)
     ]
+
+
+def _settle_folio_positions(entries: Sequence["BookPageEntry"]) -> None:
+    """Give every numbered sheet whose folio position is unknown the
+    position the book's other sheets show.
+
+    A book prints its page numbers in one place. Where the sheets that do
+    say where (from the reader, or from a boxed number) put them in the
+    corners, the side follows the page: odd numbers on the right-hand
+    page, even on the left — checked against those sheets, and dropped
+    for the majority side where the book does not keep to it. Where they
+    put them in the centre, every sheet's is centred. Nothing is done for
+    a book no sheet of which says where its numbers are: the export then
+    prints them at the foot, centred, as before.
+    """
+    known = [
+        entry
+        for entry in entries
+        if not entry.excluded
+        and entry.has_reading
+        and entry.folio_position in _FOLIO_POSITIONS
+    ]
+    if not known:
+        return
+    strips = Counter(entry.folio_position.split("_", 1)[0] for entry in known)
+    strip = strips.most_common(1)[0][0]
+    sides = Counter(entry.folio_position.split("_", 1)[1] for entry in known)
+    if sides["left"] + sides["right"] < sides["center"]:
+        side_for = lambda entry: "center"  # noqa: E731
+    else:
+        agree = disagree = 0
+        for entry in known:
+            side = entry.folio_position.split("_", 1)[1]
+            value = _folio_value(entry.display_number)
+            if side == "center" or value is None:
+                continue
+            if ("right" if value % 2 else "left") == side:
+                agree += 1
+            else:
+                disagree += 1
+        majority = "right" if sides["right"] >= sides["left"] else "left"
+        if agree >= disagree and agree:
+
+            def side_for(entry: "BookPageEntry") -> str:
+                value = _folio_value(entry.display_number)
+                if value is None:
+                    return majority
+                return "right" if value % 2 else "left"
+
+        else:
+            side_for = lambda entry: majority  # noqa: E731
+    for entry in entries:
+        if entry.folio_position in _FOLIO_POSITIONS or not entry.display_number:
+            continue
+        entry.folio_position = f"{strip}_{side_for(entry)}"
 
 
 def _looks_like_heading(line: str) -> bool:
@@ -3129,6 +3283,9 @@ def build_book_draft(
     # photographed book it survives a folio that the camera cut off.
     _apply_continuity(entries, notices)
     _apply_numbering(entries, overrides, notices)
+    # A sheet whose folio position the reader did not give takes the
+    # place the book's other sheets show, now that every sheet is numbered.
+    _settle_folio_positions(entries)
 
     detected_title, detected_author = _detect_book_title(entries)
     # The title page read as a whole — edition, volume, part, editors,
@@ -3152,7 +3309,8 @@ def build_book_draft(
         entries=entries,
         toc=toc,
         notices=notices,
-        regenerate_toc=bool(settings.get("regenerate_toc", True)),
+        regenerate_toc=bool(settings.get("regenerate_toc", False)),
+        generate_title_leaf=bool(settings.get("generate_title_leaf", False)),
         identity=identity,
         title_typed=bool(typed_title),
     )
@@ -3336,7 +3494,7 @@ def build_render_plan(draft: BookDraft) -> list[RenderPage]:
     if front is not None:
         plan.append(RenderPage(RENDER_COVER, front))
     has_title = any(entry.is_title_page for entry in middle)
-    if not has_title and not front:
+    if not has_title and not front and draft.generate_title_leaf:
         # No photographed title page and no cover: open the soft copy
         # with a clean typographic title page so the book has a face,
         # followed by an edition notice on its verso — the way printed

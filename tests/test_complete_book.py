@@ -246,6 +246,9 @@ class BookDraftStructureTests(_BookProjectMixin):
         self,
     ) -> None:
         self._build_sample_book()
+        settings = load_book_settings(self.store, self.batch["id"])
+        settings["regenerate_toc"] = True
+        save_book_settings(self.store, self.batch["id"], settings)
         draft = build_book_draft(self.store)
 
         self.assertEqual(draft.title, "AKAN MMEBUSƐM")
@@ -605,6 +608,9 @@ class ReadableBookTests(_BookProjectMixin):
 
     def test_the_contents_page_has_dot_leaders_and_links(self) -> None:
         self._chaptered_book()
+        settings = load_book_settings(self.store, self.batch["id"])
+        settings["regenerate_toc"] = True
+        save_book_settings(self.store, self.batch["id"], settings)
         draft = build_book_draft(self.store)
         import pymupdf
 
@@ -625,6 +631,9 @@ class ReadableBookTests(_BookProjectMixin):
 
     def test_the_word_contents_links_a_merged_entry(self) -> None:
         self._chaptered_book()
+        settings = load_book_settings(self.store, self.batch["id"])
+        settings["regenerate_toc"] = True
+        save_book_settings(self.store, self.batch["id"], settings)
         draft = build_book_draft(self.store)
         with zipfile.ZipFile(io.BytesIO(complete_book_docx_bytes(draft))) as archive:
             body = archive.read("word/document.xml").decode("utf-8")
@@ -1692,6 +1701,9 @@ class SourcebookIntegrityTests(_BookProjectMixin):
         self,
     ) -> None:
         pages = self._build_sourcebook()
+        settings = load_book_settings(self.store, self.batch["id"])
+        settings["regenerate_toc"] = True
+        save_book_settings(self.store, self.batch["id"], settings)
         draft = build_book_draft(self.store)
         entries = draft.entries
 
@@ -1721,6 +1733,9 @@ class SourcebookIntegrityTests(_BookProjectMixin):
 
     def test_the_notice_names_each_replaced_contents_page(self) -> None:
         self._build_sourcebook()
+        settings = load_book_settings(self.store, self.batch["id"])
+        settings["regenerate_toc"] = True
+        save_book_settings(self.store, self.batch["id"], settings)
         draft = build_book_draft(self.store)
         notice = next(
             note for note in draft.notices if "table of contents" in note
@@ -2310,6 +2325,9 @@ class ContentsPlacementTests(OwnerReviewMixin):
                 _page_number("n", 2, 1),
             ],
         )
+        settings = load_book_settings(self.store, self.batch["id"])
+        settings["regenerate_toc"] = True
+        save_book_settings(self.store, self.batch["id"], settings)
         draft = build_book_draft(self.store)
         order = [
             page.kind if page.entry is None else page.entry.page_id
@@ -2585,6 +2603,9 @@ class ChronologicalIndexTests(OwnerReviewMixin):
 
     def test_the_case_list_stands_in_for_it_before_the_alphabetical_index(self) -> None:
         alphabetical = self._part_one()
+        settings = load_book_settings(self.store, self.batch["id"])
+        settings["regenerate_toc"] = True
+        save_book_settings(self.store, self.batch["id"], settings)
         draft = build_book_draft(self.store)
         self.assertEqual(draft.toc_title, "Chronological Index of Cases Reported")
         self.assertEqual(draft.toc_before_page_id, alphabetical["id"])
@@ -2835,3 +2856,178 @@ class IndexPageExportTests(_BookProjectMixin):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+def _boxed_header(
+    identifier: str, order: int, text: str, role: str, box: BoundingBox, *, style: str | None = None
+) -> LayoutBlock:
+    return LayoutBlock(
+        id=identifier, kind="page_header", order=order, text=text, role=role, style=style, bounding_box=box
+    )
+
+
+class FolioPositionTests(_BookProjectMixin):
+    """The page number read as a running head is the folio, and says where
+    the folio sits (owner's review of the sourcebook's page v, 2026-10-21)."""
+
+    _INDEX = "\n".join(
+        [
+            "State v Otchere and Others 739",
+            "Minister of Local Government v Nii Akrashi II and Others 817",
+            "Aidoo v Commissioner of Police (No.2) 841",
+        ]
+    )
+
+    def _sheet(self, name: str, blocks: list[LayoutBlock]) -> dict:
+        page = self._add_page(name, len(self.store.pages()) + 1)
+        self._save_reading(page, blocks)
+        return page
+
+    def test_a_number_read_as_a_head_places_the_folio_and_is_not_a_head(self) -> None:
+        # Page v as the reader returned it: "v" boxed top right as a
+        # running head, the title, "Page" set right, the list, and the
+        # page number again with no position.
+        self._sheet("0004-upload", [_boxed_paragraph("p", 0, _CASE_TEXT, _box(0.29, 0.15, 0.57, 0.6)), _roman_page_number("n", 1, "iv")])
+        page = self._sheet(
+            "0005-upload",
+            [
+                _boxed_header("h1", 0, "v", "running_header", _box(0.814, 0.118, 0.016, 0.012), style="right"),
+                _boxed_header("h2", 1, "Chronological Index of Cases Reported", "title", _box(0.297, 0.155, 0.437, 0.026), style="center"),
+                _boxed_header("h3", 2, "Page", "section", _box(0.797, 0.177, 0.043, 0.016), style="right"),
+                LayoutBlock(id="l", kind="special_passage", order=3, role="list", text=self._INDEX, bounding_box=_box(0.194, 0.214, 0.665, 0.73)),
+                _roman_page_number("n", 4, "v"),
+            ],
+        )
+        self._sheet("0006-upload", [_boxed_paragraph("p", 0, _CASE_TEXT, _box(0.29, 0.15, 0.57, 0.6)), _roman_page_number("n", 1, "vi")])
+        draft = build_book_draft(self.store)
+        entry = next(e for e in draft.entries if e.page_id == page["id"])
+        self.assertEqual(entry.display_number, "v")
+        self.assertIsNone(entry.running_header)
+        self.assertEqual(entry.running_heads, [])
+        self.assertEqual(entry.folio_position, "top_right")
+        furniture = _furniture_plan(draft, build_render_plan(draft))
+        self.assertEqual([f.folio for f in furniture if f.folio], ["iv", "v", "vi"])
+
+    def test_the_other_head_is_kept_when_the_number_comes_first(self) -> None:
+        page = self._sheet(
+            "0019-upload",
+            [
+                _boxed_header("h1", 0, "740", "running_header", _box(0.296, 0.122, 0.035, 0.015)),
+                _boxed_header("h2", 1, "A Sourcebook of the Constitutional Law of Ghana", "running_header", _box(0.357, 0.121, 0.376, 0.016)),
+                _boxed_paragraph("p", 2, _CASE_TEXT, _box(0.289, 0.153, 0.574, 0.6)),
+                _page_number("n", 3, 740),
+            ],
+        )
+        draft = build_book_draft(self.store)
+        entry = next(e for e in draft.entries if e.page_id == page["id"])
+        self.assertEqual(entry.running_header.text, "A Sourcebook of the Constitutional Law of Ghana")
+        self.assertEqual([head.text for head in entry.running_heads], ["A Sourcebook of the Constitutional Law of Ghana"])
+        self.assertEqual(entry.folio_position, "top_left")
+
+    def test_the_reader_s_own_position_wins_over_the_box(self) -> None:
+        page = self._sheet(
+            "0021-upload",
+            [
+                _boxed_header("h1", 0, "741", "running_header", _box(0.80, 0.12, 0.035, 0.015)),
+                _boxed_paragraph("p", 1, _CASE_TEXT, _box(0.289, 0.153, 0.574, 0.6)),
+                LayoutBlock(id="n", kind="page_number", order=2, text="741", role="printed_page_number", style="position:bottom_center"),
+            ],
+        )
+        draft = build_book_draft(self.store)
+        entry = next(e for e in draft.entries if e.page_id == page["id"])
+        self.assertEqual(entry.folio_position, "bottom_center")
+
+    def _numbered(self, name: str, number: int, *, boxed_side: str | None) -> dict:
+        blocks: list[LayoutBlock] = []
+        if boxed_side is not None:
+            x = 0.80 if boxed_side == "right" else 0.29
+            blocks.append(_boxed_header("h", 0, str(number), "running_header", _box(x, 0.12, 0.035, 0.015)))
+        blocks.append(_boxed_paragraph("p", 1, _CASE_TEXT, _box(0.289, 0.153, 0.574, 0.6)))
+        blocks.append(_page_number("n", 2, number))
+        return self._sheet(name, blocks)
+
+    def test_sheets_that_do_not_say_where_take_the_book_s_corners_by_page(self) -> None:
+        self._numbered("0001-upload", 11, boxed_side="right")
+        self._numbered("0002-upload", 12, boxed_side="left")
+        unknown_odd = self._numbered("0003-upload", 13, boxed_side=None)
+        unknown_even = self._numbered("0004-upload", 14, boxed_side=None)
+        draft = build_book_draft(self.store)
+        by_id = {e.page_id: e for e in draft.entries}
+        self.assertEqual(by_id[unknown_odd["id"]].folio_position, "top_right")
+        self.assertEqual(by_id[unknown_even["id"]].folio_position, "top_left")
+
+    def test_a_book_whose_numbers_are_centred_centres_them_all(self) -> None:
+        self._sheet(
+            "0001-upload",
+            [
+                _boxed_header("h", 0, "11", "running_header", _box(0.55, 0.93, 0.03, 0.015)),
+                _boxed_paragraph("p", 1, _CASE_TEXT, _box(0.289, 0.153, 0.574, 0.6)),
+                _page_number("n", 2, 11),
+            ],
+        )
+        unknown = self._numbered("0002-upload", 12, boxed_side=None)
+        draft = build_book_draft(self.store)
+        entry = next(e for e in draft.entries if e.page_id == unknown["id"])
+        self.assertEqual(entry.folio_position, "bottom_center")
+
+    def test_a_book_no_sheet_of_which_says_where_is_left_alone(self) -> None:
+        unknown = self._numbered("0001-upload", 11, boxed_side=None)
+        self._numbered("0002-upload", 12, boxed_side=None)
+        draft = build_book_draft(self.store)
+        entry = next(e for e in draft.entries if e.page_id == unknown["id"])
+        self.assertEqual(entry.folio_position, "unknown")
+
+
+class OnePagePerPhotographTests(_BookProjectMixin):
+    """The finished book has exactly one page per photograph (owner,
+    2026-10-21): no contents list is generated unless asked for."""
+
+    def test_no_contents_is_generated_by_default(self) -> None:
+        self._build_sample_book()
+        draft = build_book_draft(self.store)
+        self.assertFalse(draft.regenerate_toc)
+        plan = build_render_plan(draft)
+        kinds = [page.kind for page in plan]
+        self.assertNotIn(RENDER_GENERATED_TOC, kinds)
+        self.assertNotIn(RENDER_GENERATED_TITLE, kinds)
+        self.assertEqual(len(plan), len(draft.included_entries))
+        self.assertTrue(all(page.entry is not None for page in plan))
+
+    def test_an_index_entry_wider_than_its_column_stays_on_its_line(self) -> None:
+        import pymupdf
+
+        entry = "The State v. Awudome Traditional Council; Ex parte Togbe Adzima IX"
+        page = self._add_page("0005-upload", 1)
+        self._save_reading(
+            page,
+            [
+                _boxed_header("h2", 0, "Chronological Index of Cases Reported", "title", _box(0.297, 0.155, 0.437, 0.026), style="center"),
+                LayoutBlock(
+                    id="l",
+                    kind="special_passage",
+                    order=1,
+                    role="list",
+                    text="\n".join(
+                        [
+                            "State v Otchere and Others ......... 739",
+                            f"{entry} ......... 893",
+                            "Bosompem Kwaku v the State ......... 897",
+                        ]
+                    ),
+                    bounding_box=_box(0.194, 0.214, 0.665, 0.2),
+                ),
+                _roman_page_number("n", 2, "v"),
+            ],
+        )
+        draft = build_book_draft(self.store)
+        pdf = complete_book_pdf_bytes(draft)
+        document = pymupdf.open(stream=pdf, filetype="pdf")
+        self.assertEqual(document.page_count, 1)
+        lines = [
+            " ".join(span["text"] for span in line["spans"]).strip()
+            for block in document[0].get_text("dict")["blocks"]
+            for line in block.get("lines", [])
+        ]
+        joined = [line for line in lines if "Adzima IX" in line]
+        self.assertTrue(joined, lines)
+        self.assertTrue(any(line.startswith("The State v. Awudome") for line in joined), lines)
