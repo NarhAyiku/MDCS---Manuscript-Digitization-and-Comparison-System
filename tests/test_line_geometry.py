@@ -302,3 +302,96 @@ class SauvolaTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ColumnTests(unittest.TestCase):
+    """A box that clips the ends of its lines does not narrow the lines
+    measured inside it (2026-10-22)."""
+
+    def test_lines_are_measured_across_the_text_column(self) -> None:
+        image, baselines, box = drawn_page()
+        # A reader's box three per cent of the page short of the ink on the right.
+        clipped = BoundingBox(x=box.x, y=box.y, width=box.width - 0.03, height=box.height)
+        wide = LayoutBlock(id="wide", kind="body_paragraph", order=1, text="x", bounding_box=box)
+        narrow_only = line_geometry.measure_page(image, [paragraph(clipped)], dewarp=False)
+        with_column = line_geometry.measure_page(image, [paragraph(clipped), wide], dewarp=False)
+        self.assertIsNotNone(narrow_only)
+        self.assertIsNotNone(with_column)
+        narrow = narrow_only.lines["body-paragraph-0001"]
+        full = with_column.lines["body-paragraph-0001"]
+        self.assertEqual(len(full), len(LINES))
+        self.assertGreater(max(line.width for line in full), max(line.width for line in narrow))
+        self.assertAlmostEqual(max(line.x + line.width for line in full), box.x + box.width, delta=0.02)
+
+    def test_the_column_spans_the_measured_blocks(self) -> None:
+        a = LayoutBlock(id="a", kind="body_paragraph", order=0, text="x", bounding_box=BoundingBox(x=0.2, y=0.1, width=0.3, height=0.1))
+        b = LayoutBlock(id="b", kind="footnote", order=1, text="x", bounding_box=BoundingBox(x=0.4, y=0.5, width=0.4, height=0.1))
+        h = LayoutBlock(id="h", kind="page_header", order=2, text="x", bounding_box=BoundingBox(x=0.0, y=0.0, width=1.0, height=0.05))
+        self.assertEqual(line_geometry.text_column([a, b, h], 1000), (190, 810))
+        self.assertIsNone(line_geometry.text_column([h], 1000))
+
+
+class ClippedBoxTests(unittest.TestCase):
+    """A box that stops short of a paragraph's last line still gets that
+    line: the page's lines are found once and handed to the nearest box
+    (page 869, 2026-10-22)."""
+
+    def test_the_last_line_outside_the_box_is_still_the_block_s(self) -> None:
+        image, baselines, box = drawn_page()
+        # The box ends above the last printed line.
+        short = BoundingBox(x=box.x, y=box.y, width=box.width, height=box.height * (len(LINES) - 0.7) / len(LINES))
+        geometry = line_geometry.measure_page(image, [paragraph(short)], dewarp=False)
+        self.assertIsNotNone(geometry)
+        self.assertEqual(len(geometry.lines["body-paragraph-0001"]), len(LINES))
+
+    def test_two_paragraphs_keep_their_own_lines(self) -> None:
+        upper = LINES[:3]
+        lower = LINES[3:]
+        image, baselines, box_all = drawn_page(lines=upper + lower)
+        pitch = baselines[1] - baselines[0]
+        split = (baselines[2] + pitch * 0.55) / image.height
+        box_upper = BoundingBox(x=box_all.x, y=box_all.y, width=box_all.width, height=split - box_all.y)
+        box_lower = BoundingBox(x=box_all.x, y=split, width=box_all.width, height=box_all.y + box_all.height - split)
+        blocks = [paragraph(box_upper, "p1"), paragraph(box_lower, "p2")]
+        geometry = line_geometry.measure_page(image, blocks, dewarp=False)
+        self.assertEqual(len(geometry.lines["p1"]), 3)
+        self.assertEqual(len(geometry.lines["p2"]), 2)
+
+    def test_a_line_far_from_every_box_belongs_to_none(self) -> None:
+        found = [(0, 10, 5.0, 3.0), (100, 110, 105.0, 3.0), (300, 310, 305.0, 3.0)]
+        rows = {"a": (0, 120)}
+        self.assertEqual(line_geometry.assign_lines(found, rows), {"a": [0, 1]})
+
+
+class OrderedAssignmentTests(unittest.TestCase):
+    """Lines are dealt in order: a lower box drawn up over the paragraph
+    above does not take that paragraph's last line (page 743, 2026-10-22)."""
+
+    def test_an_overlapping_lower_box_waits_for_the_upper_block_s_count(self) -> None:
+        found = [(0, 10, 8.0, 3.0), (20, 30, 28.0, 3.0), (40, 50, 48.0, 3.0), (60, 70, 68.0, 3.0)]
+        rows = {"upper": (0, 52), "lower": (36, 80)}  # the lower box starts over the upper's last line
+        with_count = line_geometry.assign_lines(found, rows, {"upper": 3, "lower": 1})
+        self.assertEqual(with_count, {"upper": [0, 1, 2], "lower": [3]})
+
+    def test_without_a_count_the_nearer_middle_decides(self) -> None:
+        found = [(0, 10, 8.0, 3.0), (20, 30, 28.0, 3.0), (40, 50, 48.0, 3.0), (60, 70, 68.0, 3.0)]
+        rows = {"upper": (0, 52), "lower": (36, 80)}
+        self.assertEqual(line_geometry.assign_lines(found, rows), {"upper": [0, 1], "lower": [2, 3]})
+
+    def test_a_line_never_goes_back_to_an_earlier_block(self) -> None:
+        found = [(0, 10, 8.0, 3.0), (20, 30, 28.0, 3.0), (40, 50, 48.0, 3.0)]
+        rows = {"a": (0, 60), "b": (15, 35)}
+        assigned = line_geometry.assign_lines(found, rows, {"a": 1, "b": 1})
+        self.assertEqual(assigned["a"], [0])
+        self.assertIn(1, assigned["b"])
+        self.assertNotIn(2, assigned["a"])
+
+    def test_a_block_short_of_its_count_takes_the_line_at_its_foot(self) -> None:
+        # The upper box's dewarped foot falls just above its last line,
+        # which the lower box alone holds; the count says it is the upper's.
+        found = [(0, 10, 8.0, 3.0), (20, 30, 28.0, 3.0), (40, 50, 48.0, 3.0), (60, 70, 68.0, 3.0)]
+        rows = {"upper": (0, 45), "lower": (44, 80)}
+        self.assertEqual(
+            line_geometry.assign_lines(found, rows, {"upper": 3, "lower": 1}),
+            {"upper": [0, 1, 2], "lower": [3]},
+        )

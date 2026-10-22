@@ -54,15 +54,32 @@ MEASURED_KINDS = frozenset(
 #: edge: fractions do not change with resolution, and a 12-megapixel frame
 #: costs seconds the measurement does not need.
 MAX_LONG_EDGE = 2400
+#: Names the way lines are found, carried on every PageGeometry; a page
+#: measured another way is measured again when its book is prepared.
+GEOMETRY_METHOD = "column-2026-10-22"
 
 #: A block's box is widened by this fraction of the page on each side
 #: before its rows are read, because the reader's box is drawn to the ink
 #: it saw and may clip a descender or the last letter of a long line.
 BOX_PAD = 0.004
+#: The page's text column (``text_column``) is widened by this fraction
+#: of the page on each side, so a line's last letter is never cut.
+COLUMN_PAD = 0.01
+#: How far beyond its block's box, as a fraction of the page's width, a
+#: line's ink is looked for: a reader's box clips a line's last letters
+#: by a few per cent of the page, never by more.
+LINE_REACH = 0.04
+#: The blocks whose boxes span the text column: the body, not a running
+#: head or folio, which sit outside it and would widen it to the margins.
+COLUMN_KINDS = frozenset({"body_paragraph", "special_passage", "footnote"})
 
 #: A row belongs to a line when it carries this share of the ink the
 #: block's busiest rows carry.
 ROW_INK_SHARE = 0.10
+#: Two runs of ink are joined into one line only while the band they make
+#: is no taller than this share of a typical run: taller, and they are two
+#: tight-set lines, not one line broken at a thin row.
+MERGED_LINE_SHARE = 2.0
 #: Rows carrying this share of a line's busiest row form its core: the
 #: x-height, where every letter has ink. Ascenders and descenders, which
 #: only some letters have, fall below it.
@@ -179,7 +196,16 @@ def _line_runs(row_ink: np.ndarray) -> list[tuple[int, int]]:
     typical = float(np.median(heights))
     merged: list[tuple[int, int]] = []
     for start, stop in runs:
-        if merged and start - merged[-1][1] < typical / 3.0:
+        # A run a hair below the one before is the same line broken at a
+        # row with little ink (between an x-height and its descenders) —
+        # unless joining them would make a band taller than a line, in
+        # which case they are two lines set tight, whose descenders and
+        # ascenders nearly touch (sourcebook quotations, 2026-10-22).
+        if (
+            merged
+            and start - merged[-1][1] < typical / 3.0
+            and stop - merged[-1][0] <= MERGED_LINE_SHARE * typical
+        ):
             merged[-1] = (merged[-1][0], stop)
         else:
             merged.append((start, stop))
@@ -214,8 +240,19 @@ def _line_box(
     if band.size == 0:
         return None
     bottom = top + band.shape[0]
-    col_ink = band.mean(axis=0)
+    # The width is read off the line's core rows — its x-height, where
+    # every letter has ink — not the whole band: the band's first rows
+    # hold the descenders of the line above and its last the ascenders
+    # of the line below where lines are set tight, and those would pull
+    # the line's edges out to theirs (page 743, 2026-10-22).
+    core_top = int(max(0, round(baseline - top - x_height)))
+    core_bottom = int(min(band.shape[0], round(baseline - top)))
+    core = band[core_top:core_bottom] if core_bottom - core_top >= 2 else band
+    col_ink = core.mean(axis=0)
     inked = np.flatnonzero(col_ink > 0)
+    if inked.size == 0:
+        col_ink = band.mean(axis=0)
+        inked = np.flatnonzero(col_ink > 0)
     if inked.size == 0:
         return None
     # The 1st and 99th percentiles of inked columns, so a speck beside the
@@ -284,6 +321,9 @@ MAX_X_HEIGHT_SHARE = 0.6
 #: A line shorter than this share of the page's typical line height is a
 #: sliver, not a line.
 SLIVER_SHARE = 0.35
+#: A run seen in one strip alone is kept as a line when it is at least
+#: this share of a typical run's height (and overlaps no other line).
+LONE_LINE_SHARE = 0.6
 
 
 #: A run of one strip: (strip, start, stop, core_top, core_bottom).
@@ -348,13 +388,33 @@ def _chains(strips: list[list[tuple[int, int, int, int]]]) -> list[list[StripRun
     for index, run in enumerate(runs):
         groups.setdefault(root(index), []).append(run)
     # A chain seen in one strip alone, on a block wide enough for several,
-    # is a speck or a shadow's edge rather than a line; a real line, even
-    # a short last one, reaches across two strips.
+    # is a speck or a shadow's edge rather than a line — unless it is as
+    # tall as a line and shares no rows with any other chain: a one-word
+    # last line ("court.", "action.") fills one strip and no more
+    # (2026-10-22). A speck beside a line shares that line's rows.
     support = 2 if len(strips) >= 4 else 1
+    typical = float(np.median([run[2] - run[1] for run in runs])) if runs else 0.0
+    members_by_root = list(groups.values())
+
+    def rows_of(members: list) -> tuple[int, int]:
+        return min(run[1] for run in members), max(run[2] for run in members)
+
+    def alone_but_a_line(members: list) -> bool:
+        start, stop = rows_of(members)
+        if stop - start < LONE_LINE_SHARE * typical:
+            return False
+        for others in members_by_root:
+            if others is members:
+                continue
+            other_start, other_stop = rows_of(others)
+            if min(stop, other_stop) - max(start, other_start) > 0:
+                return False
+        return True
+
     chains = [
         sorted(members, key=lambda run: run[0])
-        for members in groups.values()
-        if len({run[0] for run in members}) >= support
+        for members in members_by_root
+        if len({run[0] for run in members}) >= support or alone_but_a_line(members)
     ]
     chains.sort(key=lambda members: min(run[1] for run in members))
     return chains
@@ -424,12 +484,39 @@ def _block_region(
     return mask[top_d:bottom_d, left:right], top_d
 
 
+def text_column(
+    blocks: Sequence[LayoutBlock], page_width: int
+) -> tuple[int, int] | None:
+    """The columns of the page's text block: from the leftmost measured
+    block's box to the rightmost's, widened by ``COLUMN_PAD``.
+
+    A reader's box is drawn to the ink it saw and clips the ends of the
+    longest lines — on the owner's sourcebook by 15–25% of a line on the
+    readings made before 2026-10-17, enough that the words of a paragraph
+    could not be fitted onto its measured lines. The lines of every block
+    are therefore read across the whole column, where a line's own ink
+    says how wide it is; the block's box still says which rows are its.
+    """
+    boxes = [
+        block.bounding_box
+        for block in blocks
+        if block.kind in COLUMN_KINDS and block.bounding_box is not None
+    ]
+    if not boxes:
+        return None
+    pad = int(COLUMN_PAD * page_width)
+    left = max(0, int(min(box.x for box in boxes) * page_width) - pad)
+    right = min(page_width, int(max(box.x + box.width for box in boxes) * page_width) + pad)
+    return (left, right) if right - left >= 2 else None
+
+
 def _block_lines(
     mask: np.ndarray,
     block: LayoutBlock,
     page_width: int,
     page_height: int,
     field: np.ndarray | None = None,
+    column: tuple[int, int] | None = None,
 ) -> list[LineBox]:
     box = block.bounding_box
     if box is None or box.width <= 0 or box.height <= 0:
@@ -447,12 +534,21 @@ def _block_lines(
     )
     if region.shape[0] < 2 or region.shape[1] < 2:
         return []
+    # The lines are found inside the box, whose width keeps the strips
+    # and their chains to this block's slope; each line's own width is
+    # then read across the text column, where the ink of a line the box
+    # clipped still is (``text_column``).
+    wide_left, wide_right = left, right
+    if column is not None:
+        wide_left = min(left, column[0])
+        wide_right = max(right, column[1])
+    wide = mask[top : top + region.shape[0], wide_left:wide_right]
     lines: list[LineBox] = []
     for start, stop, baseline, x_height in _joined_lines(_strip_lines(region)):
         line = _line_box(
-            region[start:stop],
+            wide[start:stop],
             top=top + start,
-            left=left,
+            left=wide_left,
             baseline=top + baseline,
             x_height=x_height,
             page_width=page_width,
@@ -469,6 +565,133 @@ def _median(values: Iterable[float]) -> float | None:
     return float(np.median(data)) if data else None
 
 
+#: A line whose baseline lies within this many line pitches outside a
+#: block's box still belongs to the block: a reader's box is drawn to the
+#: ink it saw and stops short of a paragraph's last line more often than
+#: not (page 869 of the owner's sourcebook: every box clipped its last
+#: line, 2026-10-22). Within a pitch the line can only be this block's.
+BOX_SLACK_PITCHES = 0.75
+
+
+def page_lines(
+    mask: np.ndarray,
+    column: tuple[int, int],
+) -> list[tuple[int, int, float, float]]:
+    """Every printed line of the text column, top to bottom, as
+    (start, stop, baseline, x_height) rows of ``mask``."""
+    left, right = column
+    region = mask[:, left:right]
+    if region.shape[0] < 2 or region.shape[1] < 2:
+        return []
+    return _joined_lines(_strip_lines(region))
+
+
+def _block_rows(
+    block: LayoutBlock,
+    page_width: int,
+    page_height: int,
+    field: np.ndarray | None,
+) -> tuple[int, int] | None:
+    """The rows of the block's box on the page the lines are found on."""
+    box = block.bounding_box
+    if box is None or box.width <= 0 or box.height <= 0:
+        return None
+    pad_y = int(BOX_PAD * page_height)
+    left = max(0, int(box.x * page_width))
+    right = min(page_width, int((box.x + box.width) * page_width))
+    top = max(0, int(box.y * page_height) - pad_y)
+    bottom = min(page_height, int((box.y + box.height) * page_height) + pad_y)
+    if right - left < 2 or bottom - top < 2:
+        return None
+    if field is not None:
+        from mdcs.dewarp import box_to_dewarped
+
+        top, bottom = box_to_dewarped(field, top, bottom, left, right)
+    return top, bottom
+
+
+def assign_lines(
+    found: Sequence[tuple[int, int, float, float]],
+    rows: dict[str, tuple[int, int]],
+    expected: dict[str, int] | None = None,
+) -> dict[str, list[int]]:
+    """Which of the page's lines (by index) belong to which block.
+
+    The lines are dealt top to bottom and the blocks stand in the order
+    of their boxes, so a line never goes to a block above one that has
+    already taken a line. A line belongs to the block whose rows hold
+    its baseline; a line that no box holds goes to the nearest box when
+    it lies within ``BOX_SLACK_PITCHES`` of it — the last line a reader's
+    box stopped short of — and to none otherwise. A line inside two
+    boxes, where a reader drew the lower box up over the paragraph
+    before it, stays with the upper block while that block is still
+    short of the lines the reader counted for it (``expected``), and
+    goes to the lower one once the upper is full; without a count, to
+    the one whose middle is nearer.
+    """
+    if not found or not rows:
+        return {}
+    expected = expected or {}
+    baselines = [line[2] for line in found]
+    gaps = [b - a for a, b in zip(baselines, baselines[1:]) if b > a]
+    pitch = float(np.median(gaps)) if gaps else float(np.median([line[1] - line[0] for line in found]) or 1.0)
+    slack = BOX_SLACK_PITCHES * pitch
+    order = sorted(rows, key=lambda block_id: (rows[block_id][0], rows[block_id][1]))
+    rank = {block_id: position for position, block_id in enumerate(order)}
+    assigned: dict[str, list[int]] = {block_id: [] for block_id in rows}
+    reached = 0  # no line goes to a block before this one in the order
+    for index in sorted(range(len(found)), key=lambda i: found[i][2]):
+        start, stop, baseline, _ = found[index]
+        # The block the dealing has reached, still short of the lines the
+        # reader counted for it, takes a line within reach of its box's
+        # foot before any box below is consulted: the box below was drawn
+        # up over this block's last line (page 743, 2026-10-22).
+        current = order[reached]
+        wanted = expected.get(current)
+        if (
+            wanted is not None
+            and len(assigned[current]) < wanted
+            and assigned[current]
+            and baseline <= rows[current][1] + slack
+        ):
+            assigned[current].append(index)
+            continue
+        inside = [
+            block_id
+            for block_id, (top, bottom) in rows.items()
+            if top <= baseline <= bottom and rank[block_id] >= reached
+        ]
+        if not inside:
+            near = [
+                (min(abs(baseline - top), abs(baseline - bottom)), block_id)
+                for block_id, (top, bottom) in rows.items()
+                if rank[block_id] >= reached
+            ]
+            if not near:
+                continue
+            distance, block_id = min(near)
+            if distance > slack:
+                continue
+            inside = [block_id]
+        if len(inside) > 1:
+            inside.sort(key=lambda block_id: rank[block_id])
+            upper = inside[0]
+            wanted = expected.get(upper)
+            if wanted is not None:
+                chosen = upper if len(assigned[upper]) < wanted else inside[1]
+            else:
+                chosen = min(
+                    inside,
+                    key=lambda block_id: abs(
+                        baseline - (rows[block_id][0] + rows[block_id][1]) / 2.0
+                    ),
+                )
+            inside = [chosen]
+        assigned[inside[0]].append(index)
+        reached = rank[inside[0]]
+    return {block_id: indexes for block_id, indexes in assigned.items() if indexes}
+
+
 def measure_page(
     image: Image.Image,
     blocks: Sequence[LayoutBlock],
@@ -478,13 +701,17 @@ def measure_page(
 ) -> PageGeometry | None:
     """The printed lines inside each block's box, measured on ``image``.
 
-    With ``dewarp`` the page's lines are levelled first
-    (``mdcs.dewarp.straighten_curvature``) and measured level, so lines
-    that slope across a block do not fuse; the boxes come back in the
-    frame of ``image`` itself, mapped through the levelling field, so
-    they and the reader's boxes refer to the same photograph. ``ink_mask``
-    names the mask (``LINE_MASKS``); unset, ``MDCS_LINE_MASK`` or the
-    default decides.
+    The lines are found once, over the page's whole text column
+    (``text_column``), so a line that a reader's box clipped — at its
+    end, or the whole last line of a paragraph — is found all the same;
+    each line then goes to the block whose box holds its baseline, with a
+    little slack (``assign_lines``). With ``dewarp`` the page's lines are
+    levelled first (``mdcs.dewarp.straighten_curvature``) and measured
+    level, so lines that slope across a block do not fuse; the boxes come
+    back in the frame of ``image`` itself, mapped through the levelling
+    field, so they and the reader's boxes refer to the same photograph.
+    ``ink_mask`` names the mask (``LINE_MASKS``); unset, ``MDCS_LINE_MASK``
+    or the default decides.
 
     Returns None when the image has no measurable ink or no block carries a
     box. Blocks of other kinds, and blocks in which no line is found, are
@@ -506,34 +733,78 @@ def measure_page(
         if info["applied"]:
             field = info["field"]
             mask = page_mask(levelled, ink_mask)
-    lines: dict[str, list[LineBox]] = {}
-    for block in blocks:
-        if block.kind not in MEASURED_KINDS:
-            continue
-        found = _block_lines(mask, block, width, height, field)
-        if found:
-            lines[block.id] = found
-    if not lines:
+    measured = [block for block in blocks if block.kind in MEASURED_KINDS]
+    rows: dict[str, tuple[int, int]] = {}
+    for block in measured:
+        span = _block_rows(block, width, height, field)
+        if span is not None:
+            rows[block.id] = span
+    if not rows:
         return None
-    # A "line" much shorter than the page's lines is a rule, a speck, or a
-    # line split at its x-height by a gap in faint ink; it is dropped so
-    # it neither miscounts a block nor pulls the page's x-height down.
-    typical = _median(line.height for found in lines.values() for line in found) or 0.0
-    lines = {
-        block_id: [line for line in found if line.height >= SLIVER_SHARE * typical]
-        for block_id, found in lines.items()
+    column = text_column(blocks, width)
+    if column is None:
+        boxes = [block.bounding_box for block in measured if block.bounding_box is not None]
+        pad = int(COLUMN_PAD * width)
+        column = (
+            max(0, int(min(box.x for box in boxes) * width) - pad),
+            min(width, int(max(box.x + box.width for box in boxes) * width) + pad),
+        )
+    found = page_lines(mask, column)
+    if not found:
+        return None
+    expected = {
+        block.id: len(block.lines)
+        for block in measured
+        if block.lines and block.id in rows
     }
-    lines = {block_id: found for block_id, found in lines.items() if found}
+    assigned = assign_lines(found, rows, expected)
+    lines: dict[str, list[LineBox]] = {}
+    reach = int(LINE_REACH * width)
+    for block in measured:
+        indexes = assigned.get(block.id)
+        if not indexes:
+            continue
+        # A line's width is read a little beyond its block's box — where
+        # the letters a reader's box clipped still are — but not across
+        # the whole column, where the end of a neighbouring line on a
+        # page the levelling did not flatten would pull its edge out.
+        box = block.bounding_box
+        left = max(column[0], int(box.x * width) - reach)
+        right = min(column[1], int((box.x + box.width) * width) + reach)
+        if right - left < 2:
+            continue
+        boxed: list[LineBox] = []
+        for index in indexes:
+            start, stop, baseline, x_height = found[index]
+            line = _line_box(
+                mask[start:stop, left:right],
+                top=start,
+                left=left,
+                baseline=baseline,
+                x_height=x_height,
+                page_width=width,
+                page_height=height,
+                field=field,
+            )
+            if line is not None:
+                boxed.append(line)
+        if boxed:
+            lines[block.id] = boxed
     if not lines:
         return None
-    # The page's x-height is taken from blocks of running text — two lines
-    # or more — when it has any, because a one-line block may be a heading
-    # in capitals or a label, whose "x-height" is not the body's.
-    running = [found for found in lines.values() if len(found) >= 2]
-    witnesses = [line for found in (running or list(lines.values())) for line in found]
+    typical = _median(line.height for found_lines in lines.values() for line in found_lines) or 0.0
+    lines = {
+        block_id: [line for line in found_lines if line.height >= SLIVER_SHARE * typical]
+        for block_id, found_lines in lines.items()
+    }
+    lines = {block_id: found_lines for block_id, found_lines in lines.items() if found_lines}
+    if not lines:
+        return None
+    running = [found_lines for found_lines in lines.values() if len(found_lines) >= 2]
+    witnesses = [line for found_lines in (running or list(lines.values())) for line in found_lines]
     pitches: list[float] = []
-    for found in running:
-        for before, after in zip(found, found[1:]):
+    for found_lines in running:
+        for before, after in zip(found_lines, found_lines[1:]):
             pitches.append(after.baseline - before.baseline)
     return PageGeometry(
         width=width,
@@ -541,6 +812,7 @@ def measure_page(
         lines=lines,
         x_height=_median(line.x_height for line in witnesses),
         pitch=_median(pitch for pitch in pitches if pitch > 0),
+        method=GEOMETRY_METHOD,
     )
 
 
@@ -564,6 +836,7 @@ def measure_document_bytes(data: bytes, document: LayoutDocument) -> LayoutDocum
 
 __all__ = [
     "DEFAULT_LINE_MASK",
+    "GEOMETRY_METHOD",
     "LINE_MASKS",
     "LINE_MASK_ENV",
     "MEASURED_KINDS",
@@ -573,4 +846,7 @@ __all__ = [
     "measure_page",
     "page_mask",
     "sauvola_mask",
+    "text_column",
+    "page_lines",
+    "assign_lines",
 ]

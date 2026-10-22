@@ -32,6 +32,14 @@ class BackfillTests(unittest.TestCase):
 
     def test_an_old_reading_with_boxes_needs_measuring(self) -> None:
         self.assertTrue(geometry_backfill.needs_geometry(self.document))
+        from mdcs.layout import PageGeometry
+
+        from mdcs.line_geometry import GEOMETRY_METHOD
+
+        older = self.document.model_copy(update={"geometry": PageGeometry(width=1500, height=2000)})
+        current = self.document.model_copy(update={"geometry": PageGeometry(width=1800, height=2400, method=GEOMETRY_METHOD)})
+        self.assertTrue(geometry_backfill.needs_geometry(older), "measured before the method was named")
+        self.assertFalse(geometry_backfill.needs_geometry(current))
         self.assertFalse(geometry_backfill.needs_geometry(_document(paragraph(None))))
         self.assertFalse(geometry_backfill.needs_geometry(None))
 

@@ -824,14 +824,37 @@ class LineForLineTests(unittest.TestCase):
         self.assertEqual(block.lines, len(LINE_TEXTS))
         self.assertTrue(layout.fits)
 
-    def test_the_type_is_sized_by_the_x_height_and_the_pitch(self) -> None:
+    def test_the_type_is_sized_by_the_measured_line_widths_and_the_pitch(self) -> None:
         metrics, _ = page_facsimile.plan_book(measured_page(), half_em)
         self.assertTrue(metrics.from_geometry)
         scale = page_facsimile.PAGE_WIDTH
         vscale = scale * page_facsimile.DEFAULT_ASPECT
-        expected = 0.0075 * vscale / page_facsimile.X_HEIGHT_EM
+        # Each measured line is as wide as its words at the book's size:
+        # in half_em a line of n characters is n/2 points wide per point.
+        draft = measured_page()
+        item = draft.entries[0].items[0]
+        sizes = sorted(
+            float(box.width) * scale / (0.5 * len(" ".join(text.split())))
+            for text, box in zip(item.lines, item.line_boxes)
+            if len(text.split()) >= page_facsimile.MIN_WIDTH_WORDS
+        )
+        expected = sizes[len(sizes) // 2]
         self.assertAlmostEqual(metrics.body_size, round(expected, 2), delta=0.05)
         self.assertAlmostEqual(metrics.pitch, round(0.0225 * vscale, 2), delta=0.05)
+
+    def test_the_x_height_sizes_a_book_whose_lines_are_too_short_to(self) -> None:
+        draft = measured_page()
+        item = draft.entries[0].items[0]
+        short = ["one two"] * len(item.lines)
+        draft.entries[0].items[0] = PageItem(
+            item.kind, " ".join(short), style=item.style, alignment=item.alignment,
+            box=item.box, emphasis=[], lines=short, line_boxes=item.line_boxes,
+        )
+        metrics, _ = page_facsimile.plan_book(draft, half_em)
+        self.assertTrue(metrics.from_geometry)
+        vscale = page_facsimile.PAGE_WIDTH * page_facsimile.DEFAULT_ASPECT
+        expected = 0.0075 * vscale / page_facsimile.X_HEIGHT_EM
+        self.assertAlmostEqual(metrics.body_size, round(expected, 2), delta=0.05)
 
     def test_full_lines_are_justified_and_the_last_is_not(self) -> None:
         _, layouts = page_facsimile.plan_book(measured_page(), half_em)
@@ -1045,7 +1068,8 @@ class FittedLinesTests(unittest.TestCase):
     def test_one_line_takes_everything(self) -> None:
         self.assertEqual(page_facsimile.fit_words_to_lines("a b c", [50.0], 10.0, half_em), ["a b c"])
 
-    def test_an_old_reading_is_not_fitted_until_switched_on(self) -> None:
+    def test_an_old_reading_flows_when_the_fit_is_switched_off(self) -> None:
+        self.enterContext(patch.object(page_facsimile, "FIT_OLD_READINGS", False))
         draft = measured_page()
         item = draft.entries[0].items[0]
         draft.entries[0].items[0] = PageItem(
@@ -1058,7 +1082,6 @@ class FittedLinesTests(unittest.TestCase):
         self.assertIsNone(block.printed)
 
     def test_an_old_reading_with_measured_lines_is_set_line_for_line(self) -> None:
-        self.enterContext(patch.object(page_facsimile, "FIT_OLD_READINGS", True))
         draft = measured_page()
         item = draft.entries[0].items[0]
         draft.entries[0].items[0] = PageItem(
@@ -1074,3 +1097,53 @@ class FittedLinesTests(unittest.TestCase):
         self.assertEqual(" ".join(line.text for line in block.printed), item.text)
         baselines = [line.baseline for line in block.printed]
         self.assertEqual(baselines, sorted(baselines))
+
+
+class BaselineGridTests(unittest.TestCase):
+    """Measured baselines are held to the block's own grid of pitches: a
+    short line read a tenth of a line low comes back up, and a blank line
+    the original leaves inside a block stays a whole rung (2026-10-22)."""
+
+    def _page(self, baselines):
+        from mdcs.layout import LineBox
+
+        texts = LINE_TEXTS[: len(baselines)]
+        boxes = [
+            LineBox(x=BLOCK_LEFT, y=b - 0.012, width=BLOCK_WIDTH, height=0.016, baseline=b, x_height=0.0075)
+            for b in baselines
+        ]
+        item = PageItem(
+            PARAGRAPH, " ".join(texts), style="first-line-indent:no", alignment="justify",
+            box=(BLOCK_LEFT, 0.20, BLOCK_WIDTH, baselines[-1] - 0.18), lines=texts, line_boxes=boxes,
+        )
+        entry = BookPageEntry(
+            page_id="p1", name="s.jpg", position=1, printed_number=11, display_number="11",
+            number_source=NUMBER_PRINTED, section=BODY, items=[item], has_reading=True,
+        )
+        _, layouts = page_facsimile.plan_book(BookDraft(title="G", author="", entries=[entry]), half_em)
+        (layout,) = layouts.values()
+        (block,) = layout.blocks
+        return [line.baseline for line in block.printed]
+
+    def test_a_baseline_read_low_is_brought_back_to_the_grid(self) -> None:
+        pitch = 0.0225
+        base = [0.212 + i * pitch for i in range(6)]
+        base[2] += 0.1 * pitch  # a short line read a tenth of a line low
+        out = self._page(base)
+        steps = [b - a for a, b in zip(out, out[1:])]
+        self.assertLess(max(steps) - min(steps), 0.1 * (steps[0]))
+
+    def test_a_line_read_half_a_line_low_is_not_sent_down_a_rung(self) -> None:
+        pitch = 0.0225
+        base = [0.212 + i * pitch for i in range(6)]
+        base[5] += 0.55 * pitch  # a one-word last line, read low
+        out = self._page(base)
+        steps = [b - a for a, b in zip(out, out[1:])]
+        self.assertAlmostEqual(steps[4] / steps[0], 1.0, delta=0.1)
+
+    def test_a_blank_line_inside_the_block_stays_a_whole_rung(self) -> None:
+        pitch = 0.0225
+        base = [0.212 + i * pitch for i in range(3)] + [0.212 + (i + 4) * pitch for i in range(3)]
+        out = self._page(base)
+        steps = [b - a for a, b in zip(out, out[1:])]
+        self.assertAlmostEqual(steps[2] / steps[0], 2.0, delta=0.1)

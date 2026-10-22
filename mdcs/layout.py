@@ -460,6 +460,10 @@ class PageGeometry(StrictModel):
     lines: dict[str, list[LineBox]] = Field(default_factory=dict)
     x_height: Unit | None = None
     pitch: Unit | None = None
+    #: How the lines were found (``mdcs.line_geometry.GEOMETRY_METHOD``);
+    #: None on a measurement made before the field existed, which the
+    #: preparation measures again.
+    method: str | None = None
 
 
 class LayoutDocument(StrictModel):

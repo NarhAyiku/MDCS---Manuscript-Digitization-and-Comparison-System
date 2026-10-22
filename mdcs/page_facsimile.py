@@ -125,6 +125,16 @@ WIDTH_FIT_MIN_CHARACTERS = 12
 #: A block that starts within this share of the measure from the left edge
 #: is flush left: camera drift moves boxes a few points, indents do not.
 FLUSH_TOLERANCE = 0.05
+#: A measured line starting within this share of its block's width from
+#: the block's left edge is set flush: the photograph's lines are read a
+#: pixel or two apart, a first-line indent is a tenth of the measure.
+LINE_FLUSH_TOLERANCE = 0.015
+#: How far, as a share of the block's pitch, a measured baseline may
+#: stand off the block's own grid of baselines before it is held to it.
+BASELINE_GRID_TOLERANCE = 0.04
+#: A measured baseline this close to a later rung of its block's grid is
+#: taken to stand on it: the original left a blank line.
+BLANK_LINE_TOLERANCE = 0.15
 #: How far the first block of a page may be squeezed towards the top and
 #: its gaps closed before the type itself is touched, and how far the type
 #: may then be reduced, when a page would otherwise run onto a second one.
@@ -925,7 +935,7 @@ def derive_metrics(
     # Those replace the fit, which could only ever say "a size at which
     # these words fill this box".
     from_geometry = False
-    measured = _measured_type(pages, measure_width, aspect)
+    measured = _measured_type(pages, measure_width, aspect, measure)
     if measured is not None:
         geometry_size, geometry_pitch = measured
         body_size = _clamp(geometry_size, SIZE_FLOOR, SIZE_CEILING)
@@ -974,17 +984,36 @@ def derive_metrics(
     )
 
 
+#: A measured line bears witness to the type size by its width only when
+#: it carries at least this many words: a line of one or two words is as
+#: wide as its word spacing happened to leave it.
+MIN_WIDTH_WORDS = 4
+
+
 def _measured_type(
-    pages: Sequence[BookPageEntry], measure_width: float, aspect: float
+    pages: Sequence[BookPageEntry],
+    measure_width: float,
+    aspect: float,
+    measure: Measurer | None = None,
 ) -> tuple[float, float | None] | None:
     """The body size and baseline pitch the measured lines show, in points.
 
     Each page is scaled by its own body width, as the boxes are, so pages
     photographed from different distances agree. None when fewer than
     ``MIN_GEOMETRY_LINES`` lines were measured in the whole book.
+
+    The size is the one at which the reader's words of a measured line
+    are as wide as the line was measured — the size the finished line
+    must be set at to sit on the photograph's line without condensing.
+    Sizing by the x-height alone overshot it by a sixth on the owner's
+    sourcebook (11.7 pt for a book typeset in 10 pt Times), so that
+    every line set line for line was condensed to fit, and the words of
+    an older reading could not be fitted to its lines at all (EL-175,
+    2026-10-22). The x-height sizes a book whose lines carry no words.
     """
     x_heights: list[float] = []
     pitches: list[float] = []
+    by_width: list[float] = []
     for entry in pages:
         paragraphs = _body_paragraphs(entry)
         if not paragraphs:
@@ -1004,9 +1033,21 @@ def _measured_type(
                 step = (float(after.baseline) - float(before.baseline)) * vscale
                 if step > 0:
                     pitches.append(step)
+            if measure is None or _kind_of(item) != KIND_PARAGRAPH:
+                continue
+            for text, box in zip(item.lines or [], boxes):
+                words = " ".join(text.split())
+                if len(words.split()) < MIN_WIDTH_WORDS:
+                    continue
+                at_one_point = measure(words, 1.0, False, False)
+                if at_one_point > 0:
+                    by_width.append(float(box.width) * scale / at_one_point)
     if len(x_heights) < MIN_GEOMETRY_LINES:
         return None
-    size = _median(x_heights) / X_HEIGHT_EM
+    if len(by_width) >= MIN_GEOMETRY_LINES:
+        size = _median(by_width)
+    else:
+        size = _median(x_heights) / X_HEIGHT_EM
     pitch = _median(pitches) if pitches else None
     return size, pitch
 
@@ -1360,10 +1401,11 @@ def _synthetic_line_boxes(
 #: line that merged two, would otherwise be condensed into a sliver.
 FIT_TOLERANCE = 0.2
 #: Whether a reading with no printed lines is fitted onto measured lines.
-#: Off until the result is consistent across a page: on the owner's
-#: sourcebook (2026-10-22) three blocks in four fitted, condensed to the
-#: measured widths, while the fourth flowed at full size beside them.
-FIT_OLD_READINGS = False
+#: On since the book is sized by its measured line widths and the lines
+#: are found over the whole column: on the owner's sourcebook 24 blocks
+#: of 27 fitted at the book's size with no condensing (2026-10-22). Off,
+#: such a reading flows at the book's measure as before.
+FIT_OLD_READINGS = True
 
 
 def fit_words_to_lines(
@@ -1531,6 +1573,12 @@ def _printed_block(
         full = float(box.width) >= FULL_LINE_SHARE * widest and not last
         x = (float(box.x) - block_left) * scale + (indent if index == 0 else 0.0)
         width_pt = float(box.width) * scale - (indent if index == 0 else 0.0)
+        if measured and 0.0 < x < LINE_FLUSH_TOLERANCE * (block_right - block_left) * scale:
+            # A measured line that starts a hair in from the block's edge
+            # is flush with it: the hair is the measurement's, not the
+            # printer's. A paragraph's own indent is several times wider.
+            width_pt += x
+            x = 0.0
         lines.append(
             PlacedLine(
                 runs=_line_runs(text, item.emphasis),
@@ -1540,6 +1588,41 @@ def _printed_block(
                 justify=full,
             )
         )
+    if measured and len(lines) > 2:
+        # The printed lines of a block stand at one pitch. A measured
+        # baseline read off a short line's few letters can sit a fraction
+        # of a line out (page 869's "of a second degree felony."), so each
+        # baseline is held to within ``BASELINE_GRID_TOLERANCE`` of the
+        # block's own grid: the median pitch, through the median offset.
+        steps = sorted(after.baseline - before.baseline for before, after in zip(lines, lines[1:]))
+        pitch = steps[len(steps) // 2]
+        if pitch > 0:
+            # Each baseline is held to the nearest rung of the grid, not
+            # to its own index, so a blank line the original leaves
+            # inside a block — a verse break, a list's gap — stays a
+            # whole rung and is not closed up.
+            # The grid's origin: every baseline folded onto the first
+            # line's rung (a blank line inside the block is a rung, not an
+            # offset), the median taken.
+            first = lines[0].baseline
+            folded = sorted(
+                line.baseline - round((line.baseline - first) / pitch) * pitch for line in lines
+            )
+            origin = folded[len(folded) // 2]
+            allowance = BASELINE_GRID_TOLERANCE * pitch
+            rung = -1
+            for line in lines:
+                # The line after the one before, unless the measurement
+                # puts it squarely on a later rung — a real blank line.
+                # A one-word line read half a line low must not be sent
+                # down a rung by that error.
+                expected = rung + 1
+                nearest = round((line.baseline - origin) / pitch)
+                squarely = abs(line.baseline - (origin + nearest * pitch)) <= BLANK_LINE_TOLERANCE * pitch
+                rung = nearest if (nearest > expected and squarely) else expected
+                on_grid = origin + rung * pitch
+                line.baseline = round(min(max(line.baseline, on_grid - allowance), on_grid + allowance), 2)
+            height = max(height, lines[-1].baseline + 0.3 * pitch)
     width = (block_right - block_left) * scale
     return lines, x_block, width, top, height
 

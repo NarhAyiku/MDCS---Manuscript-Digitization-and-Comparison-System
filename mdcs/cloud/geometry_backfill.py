@@ -62,9 +62,16 @@ def _as_document(value: Any) -> LayoutDocument | None:
 
 
 def needs_geometry(document: LayoutDocument | None) -> bool:
-    """Whether the reading has boxes to measure within and no lines yet."""
-    if document is None or document.geometry is not None:
+    """Whether the reading has boxes to measure within and no lines yet —
+    or lines found another way than the measuring now finds them
+    (``GEOMETRY_METHOD``), as the workers did before the lines were found
+    over the whole column (2026-10-22)."""
+    from mdcs.line_geometry import GEOMETRY_METHOD
+
+    if document is None:
         return False
+    if document.geometry is not None:
+        return document.geometry.method != GEOMETRY_METHOD
     return any(block.bounding_box is not None for block in document.blocks)
 
 
