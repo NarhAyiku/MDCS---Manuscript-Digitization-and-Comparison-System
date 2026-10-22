@@ -300,3 +300,15 @@ class FlowingGapTests(unittest.TestCase):
         from mdcs.complete_book_export import flowing_gap
 
         self.assertEqual(flowing_gap(40.0, 600.0, 535.0), 0.0)
+
+
+class MeasuringFaceTests(unittest.TestCase):
+    """The planner measures in the face the PDF draws in (EL-174)."""
+
+    def test_a_raised_footnote_mark_does_not_change_the_measuring_face(self) -> None:
+        from mdcs.complete_book_export import _reportlab_measurer
+
+        _, plain = _reportlab_measurer({"a", "b", "v"})
+        _, raised = _reportlab_measurer({"a", "b", "v", "\u2070"})
+        self.assertIn("LiberationSerif", plain)
+        self.assertEqual(plain, raised)

@@ -1354,6 +1354,113 @@ def _synthetic_line_boxes(
     return boxes, trusted
 
 
+#: How far a fitted line may differ from its measured width, as a share
+#: of that width, before the fit is refused and the block flows instead:
+#: a reader's words dealt onto the wrong number of lines, or a measured
+#: line that merged two, would otherwise be condensed into a sliver.
+FIT_TOLERANCE = 0.2
+#: Whether a reading with no printed lines is fitted onto measured lines.
+#: Off until the result is consistent across a page: on the owner's
+#: sourcebook (2026-10-22) three blocks in four fitted, condensed to the
+#: measured widths, while the fourth flowed at full size beside them.
+FIT_OLD_READINGS = False
+
+
+def fit_words_to_lines(
+    text: str,
+    widths: Sequence[float],
+    size: float,
+    measure: Measurer,
+    *,
+    bold: bool = False,
+    italic: bool = False,
+) -> list[str] | None:
+    """The words of ``text`` laid on the measured lines, one string per line.
+
+    For a reading that carries the words of a block but not its printed
+    lines, the photograph still shows where every line sits and how wide
+    it is. The words are broken into exactly as many lines as were
+    measured, choosing the breaks that bring every line closest to its
+    measured width — the whole block at once, not line by line, so a word
+    too many on one line is not paid for by every line below it. A fit in
+    which any line differs from its measured width by more than
+    ``FIT_TOLERANCE`` is refused, and the block flows as before; a wrong
+    break then moves a word, never a line.
+
+    Returns None when there is nothing to fit, or the fit is refused.
+    """
+    words = " ".join(text.split()).split(" ") if text and text.strip() else []
+    count = len(widths)
+    if not words or count == 0:
+        return None
+    if count == 1:
+        return [" ".join(words)]
+    if len(words) < count:
+        return None
+    space = measure(" ", size, bold, italic)
+    word_widths = [measure(word, size, bold, italic) for word in words]
+    # Prefix sums: the width of words[i:j] is run(i, j).
+    prefix = [0.0]
+    for width in word_widths:
+        prefix.append(prefix[-1] + width)
+
+    def run(i: int, j: int) -> float:
+        return prefix[j] - prefix[i] + space * (j - i - 1)
+
+    def cost(i: int, j: int, target: float) -> float:
+        deviation = (run(i, j) - target) / max(target, 1.0)
+        return deviation * deviation
+
+    total = len(words)
+    infinity = float("inf")
+    # best[k][j]: the least cost of setting words[:j] on the first k lines,
+    # and where line k began. Only splits that leave at least one word for
+    # every remaining line are considered.
+    best = [[infinity] * (total + 1) for _ in range(count + 1)]
+    back = [[0] * (total + 1) for _ in range(count + 1)]
+    best[0][0] = 0.0
+    for k in range(1, count + 1):
+        target = float(widths[k - 1])
+        remaining = count - k
+        for j in range(k, total - remaining + 1):
+            lowest = infinity
+            origin = 0
+            # Walk the possible starts of line k backwards from j; a line
+            # far wider than its target cannot improve, so stop there.
+            i = j - 1
+            while i >= k - 1:
+                here = best[k - 1][i]
+                if here < infinity:
+                    width = run(i, j)
+                    candidate = here + cost(i, j, target)
+                    if candidate < lowest:
+                        lowest = candidate
+                        origin = i
+                    if width > target * 2.0:
+                        break
+                i -= 1
+            best[k][j] = lowest
+            back[k][j] = origin
+    if best[count][total] == infinity:
+        return None
+    bounds = [total]
+    j = total
+    for k in range(count, 0, -1):
+        j = back[k][j]
+        bounds.append(j)
+    bounds.reverse()
+    lines: list[str] = []
+    for k in range(count):
+        i, j = bounds[k], bounds[k + 1]
+        if j <= i:
+            return None
+        target = float(widths[k])
+        if abs(run(i, j) - target) > FIT_TOLERANCE * max(target, 1.0):
+            return None
+        lines.append(" ".join(words[i:j]))
+    return lines
+
+
 def _printed_block(
     item: PageItem,
     *,
@@ -1365,6 +1472,7 @@ def _printed_block(
     pitch_units: float = 0.0,
     min_pitch_units: float = 0.0,
     size: float = DEFAULT_BODY_SIZE,
+    measure: Measurer | None = None,
 ) -> tuple[list[PlacedLine], float, float, float | None, float] | None:
     """The block's printed lines placed, with the block's x, width, top and
     height in points; None when the item carries no printed lines.
@@ -1372,12 +1480,26 @@ def _printed_block(
     The places come from the photograph's measured lines when they agree
     with the reader's lines in count, and from the block's box otherwise:
     the line endings are the reader's either way, so no line is ever
-    re-wrapped past where the original ends it.
+    re-wrapped past where the original ends it. A block whose reading has
+    no printed lines but whose photograph was measured gets its words
+    dealt onto the measured lines (``fit_words_to_lines``), so an older
+    reading is set line for line too — the line endings are then fitted,
+    not read, and a wrong one moves a word, never a line.
     """
     texts = item.lines or []
+    measured = bool(item.line_for_line)
+    if FIT_OLD_READINGS and not texts and item.line_boxes and measure is not None and item.text.strip():
+        fitted = fit_words_to_lines(
+            item.text,
+            [float(box.width) * scale for box in item.line_boxes],
+            size,
+            measure,
+        )
+        if fitted is not None:
+            texts = fitted
+            measured = True
     if not texts:
         return None
-    measured = bool(item.line_for_line)
     trusted = True
     if measured:
         boxes = item.line_boxes or []
@@ -1661,6 +1783,7 @@ def _layout_pass(
                 ),
                 min_pitch_units=(LEADING_RANGE[0] * size / vscale) if vscale else 0.0,
                 size=size,
+                measure=measure,
             )
             if index is None and kind != KIND_HEADING and first_top_units is not None
             else None
@@ -1685,15 +1808,21 @@ def _layout_pass(
             floor = cursor + (0.0 if item.first_line_indent else 0.15 * leading)
             top = floor + max(0.0, top - floor) * gap_factor
         top = max(top, cursor)
-        if printed and previous is not None and previous.printed:
-            # Two blocks set line for line meet baseline to baseline: a
-            # measured line box ends at its ink, so the block's bottom is
-            # its last baseline, not a line below it, and closing the gap
-            # between the blocks would set the next block's first line on
-            # top of this block's last (sourcebook page 743, 2026-10-22).
-            # The first baseline of this block stays a full line below the
-            # last baseline of the one before.
-            last_baseline = previous.top + previous.printed[-1].baseline
+        if printed and previous is not None:
+            # A block set line for line meets the block before it baseline
+            # to baseline: a measured line box ends at its ink, so a
+            # measured block's bottom is its last baseline, not a line
+            # below it, and closing the gap between the blocks would set
+            # this block's first line on top of the last line before it
+            # (sourcebook pages 743 and 1464, 2026-10-22). The first
+            # baseline of this block stays a full line below the last
+            # baseline of the one before — read off its lines when it was
+            # set line for line, and a descender above its bottom when it
+            # was flowed.
+            if previous.printed:
+                last_baseline = previous.top + previous.printed[-1].baseline
+            else:
+                last_baseline = previous.bottom - 0.3 * previous.leading
             top = max(top, last_baseline + leading - printed[0].baseline)
         block = PlacedBlock(
             item=item,

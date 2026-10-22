@@ -537,6 +537,15 @@ def _reportlab_measurer(required: set[str]) -> tuple[Measurer, str]:
         from reportlab.pdfbase.ttfonts import TTFont
     except ImportError:
         return _fallback_measurer(), ""
+    from mdcs.docx_apparatus import _RAISED
+
+    # The same rule as the face the PDF draws in: a raised footnote mark
+    # ("⁰") is set by other means and must not decide the face. One such
+    # character in a 1,104-page book sent the planner to DejaVu Serif,
+    # 28% wider than the Liberation Serif the pages were drawn in, so
+    # every line count was planned in one face and set in another
+    # (EL-174, 2026-10-22).
+    required = {character for character in required if character not in _RAISED}
     for candidate in _SERIF_FONT_CANDIDATES:
         if not Path(candidate["regular"]).exists():
             continue
@@ -1901,7 +1910,10 @@ def complete_book_pdf_bytes(
                 if line.justify and natural < line.width:
                     text.setWordSpace((line.width - natural) / spaces)
                 elif natural > line.width * 1.02 and line.width > 0:
-                    text.setHorizScale(100.0 * line.width / natural)
+                    # Never narrower than three quarters: a line that far
+                    # over its measured width is a wrong line, and a
+                    # sliver of type is worse than a line a little long.
+                    text.setHorizScale(max(75.0, 100.0 * line.width / natural))
                 for run in line.runs:
                     text.setFont(
                         _run_font(run.bold or block.bold, run.italic or block.italic),
