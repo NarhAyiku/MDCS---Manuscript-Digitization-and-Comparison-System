@@ -983,3 +983,31 @@ class CondensedIndexLineTests(unittest.TestCase):
         line = self._line(" ".join(["word"] * 30))  # 149 characters: 745 pt
         self.assertIsNone(page_facsimile.index_line_condense(line, 10.0, 300.0, half_em))
         self.assertGreater(page_facsimile.index_line_count(line, 10.0, 300.0, half_em), 1)
+
+
+class LineForLineSpacingTests(unittest.TestCase):
+    """Two blocks set line for line stay a full line apart even when the
+    page is squeezed (sourcebook page 743, 2026-10-22)."""
+
+    def _block(self, texts, top):
+        boxes = [_line_box(i, left=BLOCK_LEFT, width=BLOCK_WIDTH, top=top) for i in range(len(texts))]
+        return PageItem(
+            PARAGRAPH, " ".join(texts), style="first-line-indent:no", alignment="justify",
+            box=(BLOCK_LEFT, top, BLOCK_WIDTH, len(texts) * 0.0225), lines=texts, line_boxes=boxes,
+        )
+
+    def test_the_next_block_s_first_line_sits_a_line_below_the_last(self) -> None:
+        first = self._block(LINE_TEXTS[:3], 0.20)
+        # Far enough down that the page overflows and the gaps are closed.
+        second = self._block(LINE_TEXTS, 0.78)
+        entry = BookPageEntry(
+            page_id="p1", name="sheet-1.jpg", position=1, printed_number=11, display_number="11",
+            number_source=NUMBER_PRINTED, section=BODY, items=[first, second], has_reading=True,
+        )
+        metrics, layouts = page_facsimile.plan_book(BookDraft(title="Two", author="", entries=[entry]), half_em)
+        (layout,) = layouts.values()
+        one, two = layout.blocks
+        self.assertLess(layout.squeeze[0], 1.0)
+        last = one.top + one.printed[-1].baseline
+        first_of_next = two.top + two.printed[0].baseline
+        self.assertGreaterEqual(first_of_next - last, two.leading - 0.05)

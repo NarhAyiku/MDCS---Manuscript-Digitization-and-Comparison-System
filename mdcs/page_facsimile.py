@@ -1685,6 +1685,16 @@ def _layout_pass(
             floor = cursor + (0.0 if item.first_line_indent else 0.15 * leading)
             top = floor + max(0.0, top - floor) * gap_factor
         top = max(top, cursor)
+        if printed and previous is not None and previous.printed:
+            # Two blocks set line for line meet baseline to baseline: a
+            # measured line box ends at its ink, so the block's bottom is
+            # its last baseline, not a line below it, and closing the gap
+            # between the blocks would set the next block's first line on
+            # top of this block's last (sourcebook page 743, 2026-10-22).
+            # The first baseline of this block stays a full line below the
+            # last baseline of the one before.
+            last_baseline = previous.top + previous.printed[-1].baseline
+            top = max(top, last_baseline + leading - printed[0].baseline)
         block = PlacedBlock(
             item=item,
             kind=kind,

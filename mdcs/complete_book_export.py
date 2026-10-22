@@ -63,7 +63,7 @@ import re
 #: Moved whenever the finished book would come out differently from the
 #: same readings — so a copy prepared in the cloud before the change is
 #: stale (``mdcs.cloud.db.content_stamp_from``) and is built again.
-FINISHED_BOOK_VERSION = "2026-10-21"
+FINISHED_BOOK_VERSION = "2026-10-22"
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -491,6 +491,23 @@ def _draft_characters(draft: BookDraft) -> set[str]:
 def _photographed_layout(entry: BookPageEntry) -> bool:
     """Whether the page carries the boxes a facsimile is set from."""
     return any(item.box is not None for item in entry.items)
+
+
+def _planned_layout(entry: BookPageEntry, layout: PageLayout) -> bool:
+    """Whether the page is set from the planner's layout.
+
+    A photographed page always is. A page read with no boxes at all used
+    to be set by convention, which has no notion of a page's length: the
+    one such sheet of the owner's sourcebook (page 1603) ran onto a
+    second page while every other sheet kept to one (2026-10-22). The
+    planner squeezes such a page like any other, so its layout is used
+    whenever it fits; title pages and covers keep their centred setting.
+    """
+    if _photographed_layout(entry):
+        return True
+    if entry.is_title_page or entry.is_cover:
+        return False
+    return bool(layout.fits and layout.blocks)
 
 
 def _fallback_measurer() -> Measurer:
@@ -1268,7 +1285,7 @@ def complete_book_docx_bytes(
             run.font.italic = True
             run.font.color.rgb = muted
         layout = layouts.get(entry.page_id)
-        if layout is not None and _photographed_layout(entry):
+        if layout is not None and _planned_layout(entry, layout):
             body_paragraphs = render_facsimile(entry, layout)
         else:
             body_paragraphs = render_conventional(entry)
@@ -2307,7 +2324,7 @@ def complete_book_pdf_bytes(
             )
         flowables.extend(heading_anchors(entry))
         layout = layouts.get(entry.page_id)
-        if layout is not None and _photographed_layout(entry):
+        if layout is not None and _planned_layout(entry, layout):
             if layout.fits:
                 flowables.append(FacsimilePage(layout))
             else:

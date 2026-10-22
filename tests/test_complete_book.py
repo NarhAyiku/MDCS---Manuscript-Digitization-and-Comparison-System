@@ -3031,3 +3031,22 @@ class OnePagePerPhotographTests(_BookProjectMixin):
         joined = [line for line in lines if "Adzima IX" in line]
         self.assertTrue(joined, lines)
         self.assertTrue(any(line.startswith("The State v. Awudome") for line in joined), lines)
+
+
+class BoxlessPageTests(_BookProjectMixin):
+    """A page read with no boxes at all is squeezed onto one page like any
+    other (sourcebook page 1603, 2026-10-22)."""
+
+    def test_a_dense_boxless_page_keeps_to_one_page(self) -> None:
+        import pymupdf
+
+        sentence = "The court held that the detention was lawful under the decree then in force and dismissed the application with costs. "
+        blocks = [_paragraph(f"p{i}", i, sentence * 4) for i in range(6)]
+        blocks.append(_page_number("n", 6, 1603))
+        page = self._add_page("0884-upload", 1)
+        self._save_reading(page, blocks)
+        draft = build_book_draft(self.store)
+        entry = draft.included_entries[0]
+        self.assertTrue(all(item.box is None for item in entry.items))
+        pdf = complete_book_pdf_bytes(draft)
+        self.assertEqual(pymupdf.open(stream=pdf, filetype="pdf").page_count, 1)
