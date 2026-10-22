@@ -1268,6 +1268,16 @@ def prepare_and_store(book_id: str) -> dict:
     }
     try:
         db.ensure_prepared_columns()
+        # Pages read before line geometry existed are measured now, on
+        # their stored images, so the finished page can be set line for
+        # line without any reading being paid for again (2026-10-22). It
+        # happens before the stamp is taken, because it moves the pages.
+        try:
+            from mdcs.cloud.geometry_backfill import backfill_book_geometry
+
+            record["geometry"] = backfill_book_geometry(book_id).summary()
+        except Exception as exc:  # noqa: BLE001 - measuring is an extra, never a gate
+            record["geometry"] = f"not measured: {exc}"[:300]
         stamp = db.book_content_stamp(book_id)
         record["stamp"] = stamp
     except Exception as exc:

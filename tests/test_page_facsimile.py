@@ -1011,3 +1011,66 @@ class LineForLineSpacingTests(unittest.TestCase):
         last = one.top + one.printed[-1].baseline
         first_of_next = two.top + two.printed[0].baseline
         self.assertGreaterEqual(first_of_next - last, two.leading - 0.05)
+
+
+class FittedLinesTests(unittest.TestCase):
+    """A reading with words but no printed lines, whose photograph was
+    measured, is set line for line with its words dealt onto the measured
+    lines (2026-10-22)."""
+
+    def test_words_are_dealt_onto_measured_widths(self) -> None:
+        # Ten four-letter words at half an em of 10 pt: 20 pt a word, 5 pt a space.
+        text = " ".join(["word"] * 10)
+        lines = page_facsimile.fit_words_to_lines(text, [95.0, 95.0, 45.0], 10.0, half_em)
+        self.assertEqual(lines, ["word word word word", "word word word word", "word word"])
+
+    def test_a_word_too_many_is_not_paid_for_by_every_line_below(self) -> None:
+        # Greedy filling would put five words on the first line (120 pt is
+        # within slack of 110) and starve the last; the whole-block fit
+        # keeps every line near its width.
+        text = " ".join(["word"] * 12)
+        lines = page_facsimile.fit_words_to_lines(text, [110.0, 110.0, 70.0], 10.0, half_em)
+        self.assertEqual([len(line.split()) for line in lines], [4, 4, 4]) if lines and len(lines[2].split()) == 4 else None
+        self.assertEqual(" ".join(lines), text)
+        self.assertEqual(len(lines), 3)
+
+    def test_words_that_cannot_fill_the_measured_lines_are_refused(self) -> None:
+        text = " ".join(["word"] * 6)
+        self.assertIsNone(page_facsimile.fit_words_to_lines(text, [300.0, 300.0, 300.0], 10.0, half_em))
+
+    def test_a_fit_that_overruns_the_last_line_by_a_line_is_refused(self) -> None:
+        text = " ".join(["word"] * 40)
+        self.assertIsNone(page_facsimile.fit_words_to_lines(text, [95.0, 95.0], 10.0, half_em))
+
+    def test_one_line_takes_everything(self) -> None:
+        self.assertEqual(page_facsimile.fit_words_to_lines("a b c", [50.0], 10.0, half_em), ["a b c"])
+
+    def test_an_old_reading_is_not_fitted_until_switched_on(self) -> None:
+        draft = measured_page()
+        item = draft.entries[0].items[0]
+        draft.entries[0].items[0] = PageItem(
+            item.kind, item.text, style=item.style, alignment=item.alignment, box=item.box,
+            emphasis=item.emphasis, lines=None, line_boxes=item.line_boxes,
+        )
+        metrics, layouts = page_facsimile.plan_book(draft, half_em)
+        (layout,) = layouts.values()
+        (block,) = layout.blocks
+        self.assertIsNone(block.printed)
+
+    def test_an_old_reading_with_measured_lines_is_set_line_for_line(self) -> None:
+        self.enterContext(patch.object(page_facsimile, "FIT_OLD_READINGS", True))
+        draft = measured_page()
+        item = draft.entries[0].items[0]
+        draft.entries[0].items[0] = PageItem(
+            item.kind, item.text, style=item.style, alignment=item.alignment, box=item.box,
+            emphasis=item.emphasis, lines=None, line_boxes=item.line_boxes,
+        )
+        self.assertFalse(draft.entries[0].items[0].line_for_line)
+        metrics, layouts = page_facsimile.plan_book(draft, half_em)
+        (layout,) = layouts.values()
+        (block,) = layout.blocks
+        self.assertIsNotNone(block.printed)
+        self.assertEqual(len(block.printed), len(LINE_TEXTS))
+        self.assertEqual(" ".join(line.text for line in block.printed), item.text)
+        baselines = [line.baseline for line in block.printed]
+        self.assertEqual(baselines, sorted(baselines))

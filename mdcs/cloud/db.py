@@ -1162,6 +1162,23 @@ def pending_page_jobs(book_id: str) -> list[dict[str, Any]]:
     ) or []
 
 
+def update_page_document(book_id: str, page_number: int, document: Any) -> None:
+    """Replace one page's stored reading with ``document`` (a dict or a
+    JSON string), as when its line geometry is measured after the fact.
+    The page's ``updated_at`` moves, so the book's content stamp moves."""
+    payload = document if isinstance(document, str) else json.dumps(document, ensure_ascii=False)
+    _execute(
+        """
+        update mdcs_pages
+           set document = %s::jsonb,
+               updated_at = now()
+         where book_id = %s and page_number = %s
+        """,
+        (payload, book_id, page_number),
+        must_change=f"Page {page_number} of book {book_id}",
+    )
+
+
 def mark_page_running(book_id: str, page_number: int) -> None:
     """Claim one page, counting the attempt.
 
