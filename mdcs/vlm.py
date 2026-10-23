@@ -46,7 +46,18 @@ if TYPE_CHECKING:
 DEFAULT_VLM_MODEL = "gpt-5.6-terra"
 HIGH_ACCURACY_VLM_MODEL = "gpt-5.6-sol"
 DEFAULT_CLAUDE_VLM_MODEL = "claude-opus-5"
-DEFAULT_GEMINI_VLM_MODEL = "gemini-3.7-flash"
+#: The owner chose Gemini over OpenAI on 2026-10-23; 3.8 Flash is the
+#: flagship Flash the account can call (the models list of that day), at a
+#: seventh of terra's price per page (docs/BOOK_PRODUCTION_RESEARCH.md §3).
+DEFAULT_GEMINI_VLM_MODEL = "gemini-3.8-flash"
+#: Request-time choices for Gemini, each read from the environment so a
+#: worker can be re-tuned without a deploy (step 60): ``service_tier``
+#: (``standard`` or ``flex`` — Flex is half price and sheddable),
+#: ``media_resolution`` (``low``/``medium``/``high``) and ``thinking_level``
+#: (``minimal``/``low``/``medium``/``high``). Unset means the SDK's default.
+GEMINI_SERVICE_TIER_VARIABLE = "MDCS_GEMINI_SERVICE_TIER"
+GEMINI_MEDIA_RESOLUTION_VARIABLE = "MDCS_GEMINI_MEDIA_RESOLUTION"
+GEMINI_THINKING_LEVEL_VARIABLE = "MDCS_GEMINI_THINKING_LEVEL"
 # Claude reads images at up to 2576px on the long edge; sending more pixels
 # only inflates the request without adding legibility.
 CLAUDE_MAX_LONG_EDGE = 2576
@@ -863,6 +874,46 @@ def select_gemini_vlm_model(model: str | None = None) -> str:
         return explicit
     configured = _clean_secret(os.environ.get("MDCS_GEMINI_VLM_MODEL"))
     return configured or DEFAULT_GEMINI_VLM_MODEL
+
+
+def gemini_generation_options(
+    *,
+    service_tier: str | None = None,
+    media_resolution: str | None = None,
+    thinking_level: str | None = None,
+) -> dict[str, Any]:
+    """The request-time options a Gemini read carries, as keyword arguments
+    for ``GenerateContentConfig``.
+
+    An explicit argument wins; otherwise the environment variable; an empty
+    value leaves the option out so the SDK's default applies. The values
+    are the API's own words (``flex``, ``high``, ``minimal``), upper-cased
+    into the SDK's enums where it has them.
+    """
+
+    from google.genai import types as genai_types
+
+    options: dict[str, Any] = {}
+    tier = _clean_secret(service_tier) or _clean_secret(
+        os.environ.get(GEMINI_SERVICE_TIER_VARIABLE)
+    )
+    if tier:
+        options["service_tier"] = tier.lower()
+    resolution = _clean_secret(media_resolution) or _clean_secret(
+        os.environ.get(GEMINI_MEDIA_RESOLUTION_VARIABLE)
+    )
+    if resolution:
+        options["media_resolution"] = getattr(
+            genai_types.MediaResolution, f"MEDIA_RESOLUTION_{resolution.upper()}"
+        )
+    level = _clean_secret(thinking_level) or _clean_secret(
+        os.environ.get(GEMINI_THINKING_LEVEL_VARIABLE)
+    )
+    if level:
+        options["thinking_config"] = genai_types.ThinkingConfig(
+            thinking_level=getattr(genai_types.ThinkingLevel, level.upper())
+        )
+    return options
 
 
 def create_gemini_client(
@@ -2192,10 +2243,16 @@ def _gemini_usage_dict(response: Any) -> dict[str, Any]:
         ("input_tokens", "prompt_token_count"),
         ("output_tokens", "candidates_token_count"),
         ("total_tokens", "total_token_count"),
+        ("thinking_tokens", "thoughts_token_count"),
     ):
         value = read(name)
         if isinstance(value, (int, float)):
             values[target] = value
+    # Gemini bills its thinking as output; a cost built from output tokens
+    # alone would understate every 3.x read.
+    thinking = values.get("thinking_tokens")
+    if isinstance(thinking, (int, float)) and thinking and "output_tokens" in values:
+        values["output_tokens"] = values["output_tokens"] + thinking
     return values
 
 
@@ -2317,6 +2374,7 @@ def _process_manuscript_gemini(
                     # A diplomatic transcription must not be resampled into
                     # a more fluent reading of the same glyphs.
                     temperature=0.0,
+                    **gemini_generation_options(),
                 ),
             )
         except Exception as exc:

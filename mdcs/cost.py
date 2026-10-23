@@ -36,11 +36,18 @@ from typing import Any, Iterable, Mapping
 #: project. These are defaults, not authority: a vendor can change a price
 #: without changing this file, so the UI labels them with their date and
 #: ``MDCS_MODEL_RATES`` overrides them without a code change.
-RATES_RECORDED_ON = "2026-08-29"
+RATES_RECORDED_ON = "2026-10-23"
 DEFAULT_MODEL_RATES: dict[str, tuple[float, float]] = {
-    # model: (input $/M tokens, output $/M tokens)
+    # model: (input $/M tokens, output $/M tokens); the OpenAI rows were
+    # confirmed on platform.openai.com/docs/pricing and the Gemini rows on
+    # ai.google.dev/gemini-api/docs/pricing on 2026-10-23 (standard tier;
+    # Flex and Batch are half; 3.8 Flash doubles on 2027-01-01).
     "gpt-5.6-terra": (2.0, 12.0),
     "gpt-5.6-sol": (5.0, 30.0),
+    "gemini-3.8-flash": (0.75, 3.75),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-3.1-flash-lite": (0.25, 1.50),
+    "gemini-4-argon": (2.0, 10.0),
 }
 
 #: Fallback per-page token shape, used only when this project has no saved

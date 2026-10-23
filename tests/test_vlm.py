@@ -1200,3 +1200,82 @@ class KeyBelongsToItsServiceTests(unittest.TestCase):
         self.assertIn("GEMINI_API_KEY", message)
         self.assertNotIn(self.GOOGLE_SHAPED, message)
 
+
+
+class GeminiRequestOptionTests(unittest.TestCase):
+    """The owner chose Gemini on 2026-10-23 (step 60): the default model is
+    3.8 Flash, the request-time choices come from the environment, and the
+    thinking Gemini bills as output is counted as output."""
+
+    def test_the_default_model_is_the_flagship_flash(self) -> None:
+        self.assertEqual(DEFAULT_GEMINI_VLM_MODEL, "gemini-3.8-flash")
+
+    def test_unset_options_leave_the_sdk_defaults_alone(self) -> None:
+        from mdcs.vlm import gemini_generation_options
+
+        with patch.dict(
+            os.environ,
+            {
+                "MDCS_GEMINI_SERVICE_TIER": "",
+                "MDCS_GEMINI_MEDIA_RESOLUTION": "",
+                "MDCS_GEMINI_THINKING_LEVEL": "",
+            },
+        ):
+            self.assertEqual(gemini_generation_options(), {})
+
+    def test_options_come_from_the_environment_in_the_apis_words(self) -> None:
+        from google.genai import types as genai_types
+
+        from mdcs.vlm import gemini_generation_options
+
+        with patch.dict(
+            os.environ,
+            {
+                "MDCS_GEMINI_SERVICE_TIER": "flex",
+                "MDCS_GEMINI_MEDIA_RESOLUTION": "high",
+                "MDCS_GEMINI_THINKING_LEVEL": "minimal",
+            },
+        ):
+            options = gemini_generation_options()
+        self.assertEqual(options["service_tier"], "flex")
+        self.assertEqual(
+            options["media_resolution"], genai_types.MediaResolution.MEDIA_RESOLUTION_HIGH
+        )
+        self.assertEqual(
+            options["thinking_config"].thinking_level, genai_types.ThinkingLevel.MINIMAL
+        )
+        explicit = gemini_generation_options(service_tier="standard")
+        self.assertEqual(explicit.get("service_tier"), "standard")
+
+    def test_the_request_carries_the_options(self) -> None:
+        tests = GeminiProviderTests()
+        with tempfile.TemporaryDirectory() as directory:
+            source = tests._source(directory)
+            generate = Mock(return_value=tests._response(json.dumps({"text": "Ɔdɔ"})))
+            client = SimpleNamespace(models=SimpleNamespace(generate_content=generate))
+            with patch.dict(
+                os.environ,
+                {"MDCS_GEMINI_SERVICE_TIER": "flex", "MDCS_GEMINI_THINKING_LEVEL": "low"},
+            ), patch("mdcs.vlm._layout_api", side_effect=fake_layout_api):
+                process_manuscript_vlm(source, client=client, provider="gemini")
+        config = generate.call_args.kwargs["config"]
+        self.assertEqual(config.service_tier, "flex")
+        self.assertEqual(config.thinking_config.thinking_level.name, "LOW")
+        self.assertEqual(config.temperature, 0.0)
+
+    def test_thinking_tokens_count_as_output(self) -> None:
+        from mdcs.vlm import _gemini_usage_dict
+
+        usage = _gemini_usage_dict(
+            SimpleNamespace(
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=1_000,
+                    candidates_token_count=2_000,
+                    thoughts_token_count=500,
+                    total_token_count=3_500,
+                )
+            )
+        )
+        self.assertEqual(usage["output_tokens"], 2_500)
+        self.assertEqual(usage["thinking_tokens"], 500)
+        self.assertEqual(usage["input_tokens"], 1_000)
