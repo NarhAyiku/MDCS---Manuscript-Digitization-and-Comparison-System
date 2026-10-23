@@ -35,7 +35,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field, replace
-from typing import Callable, Sequence
+from typing import Any, Callable, Sequence
 
 from mdcs.complete_book import (
     CHAPTER,
@@ -1358,6 +1358,47 @@ class _SyntheticLine:
     x_height: float
 
 
+#: A measured line narrower than this share of its own words' natural width
+#: is a sliver, not a line (EL-178).
+SLIVER_SHARE = 0.6
+
+#: A line within this many ems of the block's edge reaches it (the owner's
+#: alignment rule, 2026-10-23): spread only the lines that reach both.
+EDGE_EM = 1.0
+
+
+def _measurement_is_slivers(
+    texts: Sequence[str], boxes: Sequence[Any], scale: float, size: float, measure: Measurer
+) -> bool:
+    """True when any measured line is far narrower than the words it holds."""
+    for text, box in zip(texts, boxes):
+        words = " ".join(str(text).split())
+        if not words:
+            continue
+        natural = measure(words, size, False, False)
+        if natural > 0 and float(box.width) * scale < SLIVER_SHARE * natural:
+            return True
+    return False
+
+
+def _lines_reach_both_edges(
+    boxes: Sequence[Any], block_left: float, block_right: float, scale: float, size: float
+) -> bool:
+    """True when every line but the last starts at the block's left edge and
+    ends at its right edge, within an em: the mark of justified type.
+    A one-line block cannot show it and is not spread."""
+    full = list(boxes[:-1])
+    if not full:
+        return False
+    slack = EDGE_EM * size
+    for box in full:
+        left = (float(box.x) - block_left) * scale
+        right = (block_right - (float(box.x) + float(box.width))) * scale
+        if left > slack or right > slack:
+            return False
+    return True
+
+
 def _synthetic_line_boxes(
     item: PageItem, pitch_units: float, min_pitch_units: float = 0.0
 ) -> tuple[list, bool]:
@@ -1549,6 +1590,15 @@ def _printed_block(
     trusted = True
     if measured:
         boxes = item.line_boxes or []
+        if measure is not None and _measurement_is_slivers(texts, boxes, scale, size, measure):
+            # A measured line narrower than its own words is not that
+            # line: bleed-through or the binding shadow broke the ink
+            # into slivers (sheet 3's "Published by", EL-178). Such a
+            # measurement places words on top of one another and condenses
+            # the rest to nothing; the block is set from its box instead,
+            # at the book's pitch, as before the photograph was measured.
+            boxes, trusted = _synthetic_line_boxes(item, pitch_units, min_pitch_units)
+            measured = False
     else:
         boxes, trusted = _synthetic_line_boxes(item, pitch_units, min_pitch_units)
     if not boxes:
@@ -1578,7 +1628,15 @@ def _printed_block(
     explicit = (item.alignment or "").lower()
     if explicit not in ("left", "center", "right", "justify"):
         explicit = (item.style or "").lower()
-    spreadable = explicit not in ("center", "right")
+    # The owner's rule (2026-10-23): a block is set as the photograph sets
+    # it. A block the reader set left is ragged and never spread; and a
+    # measured block is spread only when its lines reach both edges of the
+    # block — a ragged block's lines all start at the left and end where
+    # they end, and a width heuristic must not turn that into justified
+    # type (sheet 3's "Published by", EL-178).
+    spreadable = explicit not in ("center", "right", "left")
+    if spreadable and measured:
+        spreadable = _lines_reach_both_edges(boxes, block_left, block_right, scale, size)
     for index, (text, box) in enumerate(zip(texts, boxes)):
         last = index == len(boxes) - 1
         full = spreadable and float(box.width) >= FULL_LINE_SHARE * widest and not last

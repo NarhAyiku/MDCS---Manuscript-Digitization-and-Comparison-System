@@ -1309,3 +1309,98 @@ class WordLineFitTests(unittest.TestCase):
         condensed = widths[texts[2]]
         self.assertLess(condensed, 100)
         self.assertGreaterEqual(condensed, 75)
+
+
+def _left_block(lines: list[str], boxes) -> PageItem:
+    return PageItem(
+        PARAGRAPH,
+        " ".join(lines),
+        style="first-line-indent:no",
+        alignment="left",
+        box=(0.16, 0.18, 0.30, 0.14),
+        emphasis=[],
+        lines=lines,
+        line_boxes=boxes,
+    )
+
+
+class PhotographAlignmentTests(unittest.TestCase):
+    """The owner's rule (2026-10-23): a block is set as the photograph sets
+    it. A left-set block is ragged, never spread; a measured block is spread
+    only when its lines reach both edges; a measurement broken into slivers
+    by bleed-through is not believed (sheet 3's "Published by", EL-178)."""
+
+    PUBLISHED = [
+        "Published by",
+        "Black Mask Limited",
+        "P. O. Box CT 770,",
+        "Cantonments-Accra",
+        "E-mail: bmask4u@yahoo.com",
+    ]
+
+    def _sliver_boxes(self):
+        from mdcs.layout import LineBox
+
+        widths = [0.288, 0.0011, 0.099, 0.162, 0.161]
+        baselines = [0.195, 0.253, 0.274, 0.293, 0.312]
+        return [
+            LineBox(x=0.16, y=b - 0.012, width=w, height=0.016, baseline=b, x_height=0.0075)
+            for w, b in zip(widths, baselines)
+        ]
+
+    def _good_left_boxes(self):
+        from mdcs.layout import LineBox
+
+        widths = [0.11, 0.16, 0.15, 0.15, 0.22]
+        return [
+            LineBox(x=0.16, y=0.183 + i * 0.0225, width=w, height=0.016, baseline=0.195 + i * 0.0225, x_height=0.0075)
+            for i, w in enumerate(widths)
+        ]
+
+    def _place(self, item):
+        scale = page_facsimile.PAGE_WIDTH
+        placed = page_facsimile._printed_block(
+            item,
+            scale=scale,
+            vscale=scale * page_facsimile.DEFAULT_ASPECT,
+            page_left_units=0.12,
+            first_top_units=0.18,
+            top0=60.0,
+            pitch_units=0.0225,
+            min_pitch_units=0.02,
+            size=10.0,
+            measure=half_em,
+        )
+        self.assertIsNotNone(placed)
+        return placed
+
+    def test_a_measurement_of_slivers_is_not_believed(self) -> None:
+        lines, x, width, top, height = self._place(_left_block(self.PUBLISHED, self._sliver_boxes()))
+        self.assertEqual(len(lines), 5)
+        self.assertFalse(any(line.justify for line in lines))
+        for line, text in zip(lines, self.PUBLISHED):
+            natural = half_em(" ".join(text.split()), 10.0, False, False)
+            self.assertGreaterEqual(line.width, 0.9 * natural, text)
+        pitches = [b.baseline - a.baseline for a, b in zip(lines, lines[1:])]
+        self.assertTrue(all(abs(p - pitches[0]) < 0.01 for p in pitches), "one pitch, no jump")
+
+    def test_a_left_set_block_is_never_spread(self) -> None:
+        lines, *_ = self._place(_left_block(self.PUBLISHED, self._good_left_boxes()))
+        self.assertEqual(len(lines), 5)
+        self.assertFalse(any(line.justify for line in lines))
+
+    def test_a_ragged_block_without_a_label_is_not_spread_either(self) -> None:
+        item = _left_block(self.PUBLISHED, self._good_left_boxes())
+        item = PageItem(
+            item.kind, item.text, style=item.style, alignment=None, box=item.box,
+            emphasis=[], lines=item.lines, line_boxes=item.line_boxes,
+        )
+        lines, *_ = self._place(item)
+        self.assertFalse(any(line.justify for line in lines), "its lines do not reach both edges")
+
+    def test_justified_lines_that_reach_both_edges_are_still_spread(self) -> None:
+        _, layouts = page_facsimile.plan_book(measured_page(), half_em)
+        (block,) = next(iter(layouts.values())).blocks
+        flags = [line.justify for line in block.printed]
+        self.assertTrue(all(flags[:-1]))
+        self.assertFalse(flags[-1])
