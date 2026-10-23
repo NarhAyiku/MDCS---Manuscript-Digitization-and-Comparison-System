@@ -58,12 +58,18 @@ from __future__ import annotations
 
 import html
 import io
+import math
 import re
 
 #: Moved whenever the finished book would come out differently from the
 #: same readings — so a copy prepared in the cloud before the change is
 #: stale (``mdcs.cloud.db.content_stamp_from``) and is built again.
-FINISHED_BOOK_VERSION = "2026-10-22"
+FINISHED_BOOK_VERSION = "2026-10-23"
+
+#: A printed line is condensed in Word when its natural width exceeds this
+#: share of the paragraph's width: the last few points are Word's own
+#: rounding, and a line that just fits in the measurer wraps in Word.
+WORD_LINE_FIT = 0.98
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -714,6 +720,7 @@ def complete_book_docx_bytes(
         normalise_raised_characters,
         restart_footnotes_each_page,
         safe_anchor,
+        set_character_width,
         set_kerning,
         set_language,
         set_leading,
@@ -867,6 +874,7 @@ def complete_book_docx_bytes(
         bold: bool = False,
         italic: bool = False,
         color=None,
+        width_percent: int = 100,
     ):
         run = paragraph.add_run(text)
         run.font.name = serif_name
@@ -874,6 +882,8 @@ def complete_book_docx_bytes(
         run.font.bold = bool(bold)
         run.font.italic = bool(italic)
         run.font.color.rgb = color if color is not None else ink
+        if width_percent != 100:
+            set_character_width(run, width_percent)
         return run
 
     def write_strip(
@@ -1143,7 +1153,28 @@ def complete_book_docx_bytes(
             # Word cannot place a line at a baseline, but it can keep the
             # printed line endings: each line's runs, then a line break,
             # so the paragraph reads line for line as the photograph does.
+            # A printed line that would not fit Word's paragraph width is
+            # condensed to it first (character width scaling, as the PDF
+            # condenses with its horizontal scale): otherwise Word wraps
+            # the last word onto a line of its own before the break, and
+            # a justified paragraph then spreads the orphan across the
+            # measure ("three … of", EL-177).
             for position, line in enumerate(block.printed):
+                available = block.width - (block.first_indent if position == 0 else 0.0)
+                natural = sum(
+                    measurer(
+                        run.text,
+                        block.size,
+                        bool(run.bold or block.bold),
+                        bool(run.italic or block.italic),
+                    )
+                    for run in line.runs
+                )
+                width_percent = 100
+                if available > 0 and natural > WORD_LINE_FIT * available:
+                    width_percent = max(
+                        75, int(math.floor(100.0 * WORD_LINE_FIT * available / natural))
+                    )
                 for run in line.runs:
                     styled_run(
                         paragraph,
@@ -1151,6 +1182,7 @@ def complete_book_docx_bytes(
                         size=block.size,
                         bold=run.bold or block.bold,
                         italic=run.italic or block.italic,
+                        width_percent=width_percent,
                     )
                 if position < len(block.printed) - 1:
                     paragraph.add_run().add_break()
@@ -1907,6 +1939,14 @@ def complete_book_pdf_bytes(
                 )
                 spaces = max(1, line.text.count(" "))
                 text = canvas.beginText(line.x, self.height - line.baseline)
+                # Word space and horizontal scale are graphics state: set
+                # for one spread line they persist into the next text
+                # object until the block's restoreState, so an unspread
+                # line after a spread one came out with its gaps ("2 G & G
+                # 739 (2d)" under "This book may be cited as", EL-177).
+                # Every line states its own.
+                text.setWordSpace(0)
+                text.setHorizScale(100)
                 if line.justify and natural < line.width:
                     text.setWordSpace((line.width - natural) / spaces)
                 elif natural > line.width * 1.02 and line.width > 0:

@@ -765,7 +765,9 @@ LINE_TEXTS = [
 ]
 
 
-def measured_page(*, with_geometry: bool = True, lines: int = len(LINE_TEXTS)) -> BookDraft:
+def measured_page(
+    *, with_geometry: bool = True, lines: int = len(LINE_TEXTS), width: float = BLOCK_WIDTH
+) -> BookDraft:
     """A page whose one paragraph carries its printed lines and, when asked,
     the boxes those lines were measured in: full lines but the last, and
     the second line a little short, as set type is."""
@@ -776,7 +778,7 @@ def measured_page(*, with_geometry: bool = True, lines: int = len(LINE_TEXTS)) -
         _line_box(
             index,
             left=BLOCK_LEFT,
-            width=BLOCK_WIDTH * (0.55 if index == len(texts) - 1 else 0.98 if index == 1 else 1.0),
+            width=width * (0.55 if index == len(texts) - 1 else 0.98 if index == 1 else 1.0),
         )
         for index in range(len(texts))
     ]
@@ -785,7 +787,7 @@ def measured_page(*, with_geometry: bool = True, lines: int = len(LINE_TEXTS)) -
         " ".join(texts).replace("Bentsi- Enchill", "Bentsi-Enchill"),
         style="first-line-indent:no",
         alignment="justify",
-        box=(BLOCK_LEFT, 0.20, BLOCK_WIDTH, len(texts) * 0.0225),
+        box=(BLOCK_LEFT, 0.20, width, len(texts) * 0.0225),
         emphasis=[EmphasisSpan(text="Professor Bentsi-Enchill", style="italic")],
         lines=texts,
         line_boxes=boxes if with_geometry else None,
@@ -920,9 +922,13 @@ class LineForLineTests(unittest.TestCase):
         self.assertIsNotNone(block.printed, "but the lines are still placed")
 
     def test_the_pdf_sets_the_lines_where_the_plan_put_them(self) -> None:
+        """Set at a measure the fixture's pitch can carry: 0.76 of the page
+        at a 0.0225 pitch sizes the type above the pitch, and the ink
+        measure then reads touching lines as one. The lines are the same;
+        only their width is a book's (EL-177)."""
         from mdcs import fidelity
 
-        draft = measured_page()
+        draft = measured_page(width=0.62)
         page_map: dict[str, int] = {}
         pdf = complete_book_export.complete_book_pdf_bytes(draft, page_map=page_map)
         self.assertIn("p1", page_map)
@@ -1147,3 +1153,159 @@ class BaselineGridTests(unittest.TestCase):
         out = self._page(base)
         steps = [b - a for a, b in zip(out, out[1:])]
         self.assertAlmostEqual(steps[2] / steps[0], 2.0, delta=0.1)
+
+
+def _centred_item(text: str, lines: list[str], *, left: float, width: float, top: float, pitch: float = 0.03) -> PageItem:
+    """A short centred block — a title page's — with its measured lines."""
+    boxes = [_line_box(index, left=left, width=width, top=top, pitch=pitch) for index in range(len(lines))]
+    return PageItem(
+        PARAGRAPH,
+        text,
+        style="first-line-indent:no",
+        alignment="center",
+        box=(left, top, width, len(lines) * pitch),
+        emphasis=[],
+        lines=lines,
+        line_boxes=boxes,
+    )
+
+
+def title_page_book() -> BookDraft:
+    """A book of twelve ordinary measured pages and one title page whose
+    widest paragraph is a short centred block (sheet 1 of the sourcebook,
+    EL-177): "Edited by" at 0.35 of the page width, the citation under it."""
+    from mdcs.complete_book import FRONT_MATTER
+
+    draft = measured_page()
+    (body,) = draft.entries
+    entries = []
+    edited = _centred_item(
+        "Edited by Kofi Kumado and S. O. Gyandoh Jr.",
+        ["Edited by", "Kofi Kumado and S. O. Gyandoh Jr."],
+        left=0.327, width=0.35, top=0.56,
+    )
+    cited = _centred_item(
+        "This book may be cited as 2 G & G 739 (2d)",
+        ["This book may be cited as", "2 G & G 739 (2d)"],
+        left=0.385, width=0.23, top=0.62,
+    )
+    entries.append(
+        BookPageEntry(
+            page_id="title",
+            name="sheet-1.jpg",
+            position=1,
+            printed_number=None,
+            display_number="",
+            number_source=NUMBER_PRINTED,
+            section=FRONT_MATTER,
+            items=[edited, cited],
+            has_reading=True,
+        )
+    )
+    for index in range(12):
+        entries.append(
+            BookPageEntry(
+                page_id=f"p{index + 2}",
+                name=f"sheet-{index + 2}.jpg",
+                position=index + 2,
+                printed_number=index + 1,
+                display_number=str(index + 1),
+                number_source=NUMBER_PRINTED,
+                section=BODY,
+                items=list(body.items),
+                has_reading=True,
+            )
+        )
+    return BookDraft(title="Titled", author="", entries=entries)
+
+
+class ShortPageScaleTests(unittest.TestCase):
+    """A page whose widest paragraph is a short centred line is scaled to
+    the book's column, not to its own lines (sheet 1, EL-177): scaled to
+    "Edited by" the title page came out twice too large, every block sat
+    twice too low, and the imprint fell off the foot."""
+
+    def test_a_title_page_is_scaled_to_the_books_column(self) -> None:
+        metrics, layouts = page_facsimile.plan_book(title_page_book(), half_em)
+        self.assertTrue(metrics.from_boxes)
+        self.assertAlmostEqual(metrics.body_width_units, BLOCK_WIDTH, places=3)
+        title = layouts["title"]
+        first, second = title.blocks
+        vscale = metrics.measure / BLOCK_WIDTH * metrics.aspect
+        # The two blocks stand 0.06 of the page apart in the photograph:
+        # that distance at the book's scale, not at the page's own.
+        self.assertAlmostEqual(second.top - first.top, 0.06 * vscale, delta=1.0)
+        self.assertEqual(title.squeeze, (1.0, 1.0, 1.0), "nothing to squeeze")
+        # And the block sits where its box is, from the book's left edge.
+        scale = metrics.measure / BLOCK_WIDTH
+        self.assertAlmostEqual(first.x, (0.327 - BLOCK_LEFT) * scale, delta=1.0)
+
+    def test_an_ordinary_page_keeps_its_own_scale(self) -> None:
+        metrics, layouts = page_facsimile.plan_book(title_page_book(), half_em)
+        (block,) = layouts["p2"].blocks
+        self.assertAlmostEqual(block.width, metrics.measure, delta=0.5)
+
+    def test_a_centred_block_is_never_spread(self) -> None:
+        _, layouts = page_facsimile.plan_book(title_page_book(), half_em)
+        for block in layouts["title"].blocks:
+            self.assertIsNotNone(block.printed)
+            self.assertFalse(any(line.justify for line in block.printed), block.item.text)
+
+
+class LineStateTests(unittest.TestCase):
+    """Each line of the PDF states its own word space and horizontal
+    scale: a spread line's gaps once leaked into the unspread line after
+    it ("2 G & G 739 (2d)", EL-177)."""
+
+    def test_every_line_resets_the_word_space_and_scale(self) -> None:
+        import io
+        import re
+
+        from pypdf import PdfReader
+
+        page_map: dict[str, int] = {}
+        pdf = complete_book_export.complete_book_pdf_bytes(measured_page(width=0.62), page_map=page_map)
+        page = PdfReader(io.BytesIO(pdf)).pages[page_map["p1"]]
+        content = page.get_contents().get_data().decode("latin1")
+        objects = re.findall(r"BT(.*?)ET", content, flags=re.S)
+        lines = [obj for obj in objects if "Tf" in obj and "Tj" in obj and "11" not in obj.split("Tj")[0][-6:]]
+        self.assertGreaterEqual(len(lines), len(LINE_TEXTS))
+        for obj in lines[: len(LINE_TEXTS)]:
+            self.assertIn("0 Tw", obj)
+            self.assertIn("100 Tz", obj)
+        # The last printed line is not spread: nothing after its reset.
+        last = lines[len(LINE_TEXTS) - 1]
+        self.assertNotRegex(last, r"[1-9][\d.]* Tw")
+
+
+class WordLineFitTests(unittest.TestCase):
+    """A printed line too wide for Word's paragraph is condensed to it,
+    so Word does not wrap its last word onto a line of its own ("three …
+    of", EL-177)."""
+
+    def test_a_line_wider_than_the_paragraph_is_condensed(self) -> None:
+        import io
+
+        from docx import Document
+        from docx.oxml.ns import qn
+
+        draft = measured_page()
+        (entry,) = draft.entries
+        item = entry.items[0]
+        texts = list(item.lines)
+        texts[2] = texts[2] + " and a run of words the printed line never had"
+        entry.items[0] = PageItem(
+            item.kind, " ".join(texts), style=item.style, alignment=item.alignment,
+            box=item.box, emphasis=[], lines=texts, line_boxes=item.line_boxes,
+        )
+        data = complete_book_export.complete_book_docx_bytes(draft)
+        document = Document(io.BytesIO(data))
+        target = next(p for p in document.paragraphs if LINE_TEXTS[0] in p.text)
+        widths = {}
+        for run in target.runs:
+            w = run._r.find(qn("w:rPr") + "/" + qn("w:w")) if run._r.rPr is not None else None
+            widths[run.text] = int(w.get(qn("w:val"))) if w is not None else 100
+        self.assertEqual(widths[LINE_TEXTS[-1]], 100, "a line that fits is left alone")
+        condensed = widths[texts[2]]
+        self.assertLess(condensed, 100)
+        self.assertGreaterEqual(condensed, 75)

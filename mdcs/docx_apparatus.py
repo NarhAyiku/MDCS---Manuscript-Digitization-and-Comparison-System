@@ -419,6 +419,32 @@ def enable_hyphenation(document: Any, *, zone_twips: int = 288) -> None:
         settings.append(_element("doNotHyphenateCaps", val="true"))
 
 
+#: The run-property children that follow ``w:w`` in the schema's order;
+#: Word reads a run whose properties are out of order as damaged.
+_AFTER_CHARACTER_WIDTH = (
+    "w:kern", "w:position", "w:sz", "w:szCs", "w:highlight", "w:u", "w:effect",
+    "w:bdr", "w:shd", "w:fitText", "w:vertAlign", "w:rtl", "w:cs", "w:em",
+    "w:lang", "w:eastAsianLayout", "w:specVanish", "w:oMath",
+)
+
+
+def set_character_width(run: Any, percent: int) -> None:
+    """Condense (or expand) a run's characters to ``percent`` of their
+    width — Word's "Scale" under Font › Advanced, ``w:w``.
+
+    A printed line that is a hair too wide for Word's paragraph width is
+    condensed by a few per cent rather than letting Word wrap its last
+    word onto a line of its own (EL-177). The element is placed in the
+    schema's order among the run's properties.
+    """
+
+    value = int(max(1, min(600, percent)))
+    rpr = run._r.get_or_add_rPr()
+    for existing in rpr.findall(qn("w:w")):
+        rpr.remove(existing)
+    rpr.insert_element_before(_element("w", val=str(value)), *_AFTER_CHARACTER_WIDTH)
+
+
 def start_on_recto(section: Any) -> None:
     """Open this section on a right-hand page, as printed chapters do.
 
