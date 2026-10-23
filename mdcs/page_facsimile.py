@@ -101,6 +101,10 @@ MIN_GEOMETRY_LINES = 8
 #: A measured line at least this share as wide as its block's widest line
 #: was set full measure, and is justified to its own width.
 FULL_LINE_SHARE = 0.9
+
+#: A page whose widest body paragraph is narrower than this share of the
+#: book's column is scaled to the column, not to its own lines (EL-177).
+SHORT_PAGE_SHARE = 0.6
 #: More than this many are strided through evenly: a thousand paragraphs
 #: spread over a book settle its size as surely as every one, in a third
 #: of the time (2,485 paragraphs took 6 s a plan; each edition plans once).
@@ -1568,9 +1572,16 @@ def _printed_block(
     # first-line indent, which the box cannot show.
     indent = 1.5 * size if (not measured and item.first_line_indent) else 0.0
     lines: list[PlacedLine] = []
+    # A centred or right-set block is never spread: its wider line is still
+    # a short line, and spreading it to its width opens word gaps across a
+    # title page ("This book may be cited as", EL-177).
+    explicit = (item.alignment or "").lower()
+    if explicit not in ("left", "center", "right", "justify"):
+        explicit = (item.style or "").lower()
+    spreadable = explicit not in ("center", "right")
     for index, (text, box) in enumerate(zip(texts, boxes)):
         last = index == len(boxes) - 1
-        full = float(box.width) >= FULL_LINE_SHARE * widest and not last
+        full = spreadable and float(box.width) >= FULL_LINE_SHARE * widest and not last
         x = (float(box.x) - block_left) * scale + (indent if index == 0 else 0.0)
         width_pt = float(box.width) * scale - (indent if index == 0 else 0.0)
         if measured and 0.0 < x < LINE_FLUSH_TOLERANCE * (block_right - block_left) * scale:
@@ -1725,6 +1736,20 @@ def _layout_pass(
         if paragraphs
         else (min(item.box[0] for item in boxed) if boxed else metrics.body_left_units)
     )
+    if (
+        paragraphs
+        and metrics.from_boxes
+        and page_width_units < SHORT_PAGE_SHARE * metrics.body_width_units
+    ):
+        # A page whose widest paragraph is a short centred line — a title
+        # page's "Edited by", a dedication — is not a narrow column: scaled
+        # to its own lines the page comes out twice too large, every block
+        # sits twice too low and the imprint falls off the foot (sheet 1 of
+        # the sourcebook, EL-177). Such a page is scaled to the book's
+        # column, where its measured lines then land where the photograph
+        # has them.
+        page_width_units = metrics.body_width_units
+        page_left_units = metrics.body_left_units
     scale = metrics.measure / max(page_width_units, 1e-6)
     vscale = scale * metrics.aspect
     first_top_units = min(item.box[1] for item in boxed) if boxed else None

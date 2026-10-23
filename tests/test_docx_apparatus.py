@@ -327,3 +327,27 @@ class TypesettingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CharacterWidthTests(unittest.TestCase):
+    """``set_character_width`` writes Word's scale among the run's
+    properties in the schema's order (EL-177)."""
+
+    def test_the_width_precedes_the_size(self) -> None:
+        from docx import Document
+        from docx.oxml.ns import qn
+        from docx.shared import Pt
+
+        from mdcs.docx_apparatus import set_character_width
+
+        run = Document().add_paragraph().add_run("three of")
+        run.font.size = Pt(10)
+        run.font.bold = True
+        set_character_width(run, 93)
+        tags = [child.tag.split("}")[1] for child in run._r.rPr]
+        self.assertIn("w", tags)
+        self.assertLess(tags.index("w"), tags.index("sz"))
+        self.assertGreater(tags.index("w"), tags.index("b"))
+        self.assertEqual(run._r.rPr.find(qn("w:w")).get(qn("w:val")), "93")
+        set_character_width(run, 88)
+        self.assertEqual(len(run._r.rPr.findall(qn("w:w"))), 1)
