@@ -408,6 +408,76 @@ def apply_schema() -> None:
             cursor.execute(statements)
 
 
+#: How long a schema statement may wait for its lock before giving up.
+#: ``alter table … add column if not exists`` is a no-op on a database that
+#: has the column, but it still asks for an exclusive lock on the table, and
+#: a lock request queues every reader behind it. One session left idle in
+#: a transaction held that lock for forty minutes on 2026-10-23 and the
+#: whole site drew nothing (EL-179). Three seconds is longer than any honest
+#: wait between a worker's single-statement writes.
+DDL_LOCK_TIMEOUT_MS = 3000
+
+
+def _columns_present(table: str, columns: Sequence[str]) -> bool:
+    """True when the table already has every named column — a plain read,
+    which waits on nobody."""
+    rows = _execute(
+        """
+        select column_name
+          from information_schema.columns
+         where table_schema = current_schema()
+           and table_name = %s
+           and column_name = any(%s)
+        """,
+        (table, list(columns)),
+        fetch="all",
+    )
+    present = set()
+    for row in rows or ():
+        if isinstance(row, dict):
+            present.add(str(row.get("column_name")))
+        else:
+            present.add(str(row[0]))
+    return set(columns) <= present
+
+
+def _is_lock_timeout(exc: BaseException) -> bool:
+    return (
+        getattr(exc, "sqlstate", None) == "55P03"
+        or type(exc).__name__ == "LockNotAvailable"
+    )
+
+
+def _ensure_columns(table: str, columns: Sequence[str], ddl: str) -> None:
+    """Add the columns to a database that predates them, without ever
+    holding the site hostage to a lock.
+
+    The columns are looked up first; a database that has them is left
+    alone, so the usual start costs one read and asks for no lock at all.
+    Only a database that lacks them gets the statement, under a lock
+    timeout, and a table too busy to be altered just now is reported as
+    such rather than waited on behind whoever holds it.
+    """
+    if _columns_present(table, columns):
+        return
+    try:
+        with connection() as handle:
+            with handle.cursor() as cursor:
+                cursor.execute(f"set local lock_timeout = '{int(DDL_LOCK_TIMEOUT_MS)}ms'")
+                cursor.execute(ddl)
+    except DatabaseError:
+        raise
+    except Exception as exc:
+        if _is_lock_timeout(exc):
+            raise DatabaseError(
+                f"The table {table} is busy and could not be altered within "
+                f"{DDL_LOCK_TIMEOUT_MS / 1000:g} s; the columns "
+                f"{', '.join(columns)} were not added. Try again when the "
+                "workers are quiet, or run mdcs/cloud/schema.sql once."
+            ) from exc
+        raise
+
+
 def ensure_correction_columns() -> None:
     """Add the page-correction columns to a database that predates them.
 
@@ -417,22 +487,24 @@ def ensure_correction_columns() -> None:
     no business re-asserting on every start, whereas three nullable columns
     it is about to read are exactly its business.
     """
-    _execute(PAGE_CORRECTION_DDL)
+    _ensure_columns(
+        "mdcs_pages", ("correction", "corrected_text", "corrected_at"), PAGE_CORRECTION_DDL
+    )
 
 
 def ensure_title_columns() -> None:
     """Add the detected-title column to a database that predates it."""
-    _execute(BOOK_TITLE_DDL)
+    _ensure_columns("mdcs_books", ("detected_title",), BOOK_TITLE_DDL)
 
 
 def ensure_fidelity_columns() -> None:
     """Add the page-fidelity columns to a database that predates them."""
-    _execute(PAGE_FIDELITY_DDL)
+    _ensure_columns("mdcs_pages", ("fidelity", "fidelity_at"), PAGE_FIDELITY_DDL)
 
 
 def ensure_prepared_columns() -> None:
     """Add the prepared-files column to a database that predates it."""
-    _execute(BOOK_PREPARED_DDL)
+    _ensure_columns("mdcs_books", ("prepared",), BOOK_PREPARED_DDL)
 
 
 def content_stamp_from(parts: Iterable[Any]) -> str:

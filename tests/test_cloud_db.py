@@ -600,6 +600,7 @@ class SchemaAgreementTests(unittest.TestCase):
     }
     #: Aliases the aggregate query invents for its own output.
     ALIASES = {
+        "information_schema", "columns", "column_name", "table_name", "table_schema", "current_schema", "any",  # the catalog read in _columns_present (EL-179)
         "total",
         "pending",
         "running",
@@ -758,3 +759,62 @@ class SchemaSecurityTests(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class SchemaColumnsTests(DatabaseTestCase):
+    """The columns a page reads are checked with a read and added only when
+    missing, under a lock timeout, so a busy table never holds the site
+    (EL-179)."""
+
+    def test_a_database_that_has_the_columns_is_left_alone(self) -> None:
+        self.rows = (
+            {"column_name": "correction"},
+            {"column_name": "corrected_text"},
+            {"column_name": "corrected_at"},
+        )
+        db.ensure_correction_columns()
+        sql = self.sql()
+        self.assertIn("information_schema.columns", sql)
+        self.assertNotIn("alter table", sql)
+
+    def test_missing_columns_are_added_under_a_lock_timeout(self) -> None:
+        self.rows = ({"column_name": "correction"},)
+        db.ensure_correction_columns()
+        altering = self.connections[-1]
+        statements = [sql for sql, _ in altering.statements]
+        self.assertEqual(len(statements), 2)
+        self.assertIn("set local lock_timeout", statements[0])
+        self.assertIn(f"{db.DDL_LOCK_TIMEOUT_MS}ms", statements[0])
+        self.assertIn("add column if not exists corrected_text", statements[1])
+        self.assertTrue(altering.committed)
+
+    def test_a_busy_table_is_reported_not_waited_on(self) -> None:
+        class LockNotAvailable(Exception):
+            sqlstate = "55P03"
+
+        class BusyConnection(FakeConnection):
+            def cursor(self):
+                outer = self
+
+                class Cursor(FakeCursor):
+                    def execute(self, sql, parameters=()):
+                        outer.statements.append((sql, tuple(parameters)))
+                        if "alter table" in sql:
+                            raise LockNotAvailable("canceling statement due to lock timeout")
+
+                return Cursor(outer)
+
+        handles: list[FakeConnection] = []
+
+        def connect(url: str) -> FakeConnection:
+            handle = BusyConnection(())
+            handles.append(handle)
+            return handle
+
+        with patch.object(db, "_connect", connect):
+            with self.assertRaises(db.DatabaseError) as caught:
+                db.ensure_prepared_columns()
+        self.assertIn("busy", str(caught.exception))
+        self.assertIn("prepared", str(caught.exception))
+        self.assertTrue(handles[-1].rolled_back)
+        self.assertTrue(handles[-1].closed)
