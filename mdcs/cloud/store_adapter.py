@@ -1115,9 +1115,12 @@ def cloud_book_fidelity(
 # button, so a worker that cannot build the book never costs anyone the book.
 
 #: How long a build may be "in progress" before a new request is allowed.
-#: Longer than the longest build seen (three minutes for 1,100 sheets, plus
-#: the scoring) by a wide margin, shorter than the worker's own timeout.
-PREPARING_TIMEOUT_MINUTES = 30
+#: Two hours: the worker's own limit (``modal_app.prepare_book``), which a
+#: first build of a 1,100-page book needs — measuring every page's lines
+#: on its photograph is close to an hour, the drawing twenty minutes, the
+#: scoring an hour (EL-176). Shorter than this, and the page offered a
+#: second build while the first was still running.
+PREPARING_TIMEOUT_MINUTES = 120
 
 #: The file names inside a stamp's folder.
 PREPARED_PDF_NAME = "book.pdf"
@@ -1353,25 +1356,59 @@ def prepare_and_store(book_id: str) -> dict:
         if record["pdf_key"] is None:
             record["pdf_error"] = record["pdf_error"] or reason
 
-    if pdf and pdf_pages:
-        # Scores exist without anyone pressing anything: the viewer's
-        # "look here" stops and the side-by-side read them off the rows.
-        try:
-            cloud_book_fidelity(book_id, pdf=pdf, pdf_pages=pdf_pages)
-        except Exception as exc:
-            record["fidelity_error"] = str(exc)[:1000]
-
+    # The record is written the moment the files are stored, before any
+    # page is scored. The scoring of a 1,100-page book is an hour, and a
+    # worker that stored the files and then ran out of time while scoring
+    # left no record of them: the book stayed "stale" with its finished
+    # files sitting in the bucket under the right stamp, nine times in one
+    # day (EL-176). Written now, a lost scoring loses only the scores'
+    # tail; the pages scored so far already show, and the record says how
+    # far it got.
+    scoring = bool(pdf and pdf_pages)
+    if scoring:
+        record["fidelity_error"] = _scoring_progress(0, len(pdf_pages))
     _write_record_quietly(book_id, record)
 
-    # Only now, with the new folder complete and recorded, is the old one
-    # removed. A visit that read the old record a moment ago still finds
-    # its files until it reads again.
+    # With the new folder complete and recorded, the old one is removed. A
+    # visit that read the old record a moment ago still finds its files
+    # until it reads again.
     try:
         for old in _older_prepared_stamps(book_id, keep=stamp):
             objects.delete_prefix(objects.prepared_prefix(book_id, old))
     except Exception:
         pass
+
+    if scoring:
+        # Scores exist without anyone pressing anything: the viewer's
+        # "look here" stops and the side-by-side read them off the rows.
+        def note_progress(done: int, total: int) -> None:
+            if done % SCORING_PROGRESS_EVERY == 0 and done < total:
+                record["fidelity_error"] = _scoring_progress(done, total)
+                _write_record_quietly(book_id, record)
+
+        try:
+            cloud_book_fidelity(
+                book_id, pdf=pdf, pdf_pages=pdf_pages, progress=note_progress
+            )
+            record["fidelity_error"] = ""
+        except Exception as exc:
+            record["fidelity_error"] = str(exc)[:1000]
+        _write_record_quietly(book_id, record)
     return record
+
+
+#: How many pages are scored between two notes of progress on the record.
+SCORING_PROGRESS_EVERY = 100
+
+
+def _scoring_progress(done: int, total: int) -> str:
+    """What the record says while the pages are being scored, so a scoring
+    the worker never finished is read for what it is."""
+    when = datetime.now(timezone.utc).strftime("%H:%M GMT, %Y-%m-%d")
+    return (
+        f"The files are ready; {done} of {total} pages have been scored against "
+        f"their photographs so far (the worker was still scoring at {when})."
+    )
 
 
 def _write_record_quietly(book_id: str, record: dict) -> None:

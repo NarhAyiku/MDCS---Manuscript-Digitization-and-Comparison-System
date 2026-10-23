@@ -329,6 +329,74 @@ class PrepareAndStoreTests(FakesCase):
         self.assertEqual(record["fidelity_error"], "")
         self.assertIn(1, self.database.page_fidelity(book_id))
 
+    def test_the_record_is_written_before_the_scoring_begins(self) -> None:
+        """EL-176: a worker cut off while scoring must leave the book ready.
+
+        Nine builds in one day stored their files and then hit the worker's
+        time limit while scoring 1,100 pages; the record was written last,
+        so each left the book "stale" with its finished files in the bucket.
+        The limit ends the process, so here the scorer raises something no
+        ``except Exception`` catches, as the limit would.
+        """
+        book_id = a_read_book(self.database, self.store)
+        first = store_adapter.prepare_and_store(book_id)
+        correct(self.database, book_id)
+        seen: dict = {}
+
+        class TimeRanOut(BaseException):
+            pass
+
+        def cut_off(book_id, **_):
+            seen["record"] = dict(self.database.prepared_record(book_id) or {})
+            seen["old folder gone"] = first["pdf_key"] not in self.store.contents
+            raise TimeRanOut()
+
+        with patch.object(store_adapter, "cloud_book_fidelity", cut_off):
+            with self.assertRaises(TimeRanOut):
+                store_adapter.prepare_and_store(book_id)
+
+        stamp = self.database.book_content_stamp(book_id)
+        self.assertEqual(seen["record"]["stamp"], stamp)
+        self.assertEqual(seen["record"]["pdf_key"], objects.prepared_key(book_id, stamp, "book.pdf"))
+        self.assertIsNone(seen["record"]["building_since"])
+        self.assertIn("0 of 2 pages have been scored", seen["record"]["fidelity_error"])
+        self.assertTrue(seen["old folder gone"])
+        self.assertEqual(store_adapter.preparation_state(book_id).status, "ready")
+
+    def test_the_scoring_notes_its_progress_on_the_record(self) -> None:
+        book_id = a_read_book(self.database, self.store)
+        notes: list[str] = []
+        real_set = self.database.set_prepared
+
+        def watch(book_id, record):
+            notes.append((record or {}).get("fidelity_error", ""))
+            real_set(book_id, record)
+
+        def score_many(book_id, *, pdf, pdf_pages, progress=None, **_):
+            for done in range(1, 251):
+                progress(done, 250)
+
+        with patch.object(self.database, "set_prepared", watch):
+            with patch.object(store_adapter, "cloud_book_fidelity", score_many):
+                record = store_adapter.prepare_and_store(book_id)
+        self.assertEqual(record["fidelity_error"], "")
+        progress_notes = [n for n in notes if "pages have been scored" in n]
+        self.assertEqual(len(progress_notes), 3)  # 0, 100 and 200 of 250
+        self.assertIn("100 of 250", progress_notes[1])
+        self.assertIn("200 of 250", progress_notes[2])
+        self.assertEqual(notes[-1], "")
+
+    def test_the_page_waits_as_long_as_the_worker_may_run(self) -> None:
+        """The page offers a second build only once the worker's own limit
+        has passed; the two are one number, written in two places."""
+        source = (
+            Path(__file__).resolve().parent.parent / "mdcs" / "cloud" / "modal_app.py"
+        ).read_text(encoding="utf-8")
+        head, _, _ = source.partition("def prepare_book(")
+        decorator = head[head.rfind("@app.function(") :]
+        self.assertIn(f"timeout={store_adapter.PREPARING_TIMEOUT_MINUTES * 60},", decorator)
+        self.assertGreaterEqual(store_adapter.PREPARING_TIMEOUT_MINUTES, 120)
+
 
 class TriggerTests(FakesCase):
     def test_finishing_a_complete_book_asks_for_one_build(self) -> None:

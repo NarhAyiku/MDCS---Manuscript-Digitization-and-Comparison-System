@@ -241,12 +241,15 @@ def read_book(book_id: str) -> dict:
 @app.function(
     image=image,
     secrets=secrets,
-    # Assembling and drawing 1,100 sheets is two to three minutes; scoring
-    # every page against its photograph is a few more. Half an hour leaves
-    # room for a book twice that size without leaving a wedged container
-    # running all day. `store_adapter.PREPARING_TIMEOUT_MINUTES` matches it
-    # so a lost build is offered again when this would have given up.
-    timeout=1800,
+    # A first build of a 1,100-page book measures every page's lines on its
+    # photograph (close to an hour), draws the sheets (twenty minutes), and
+    # scores every page against its photograph (an hour). Half an hour cut
+    # every build of the day short, nine times (EL-176). Two hours holds
+    # the build and most of the scoring; the record is written as soon as
+    # the files are stored, so a scoring cut short costs only its tail.
+    # `store_adapter.PREPARING_TIMEOUT_MINUTES` matches this so a lost
+    # build is offered again when this would have given up.
+    timeout=7200,
 )
 def prepare_book(book_id: str) -> dict:
     """Build a finished book's Word and PDF files and keep them (EL-158).
