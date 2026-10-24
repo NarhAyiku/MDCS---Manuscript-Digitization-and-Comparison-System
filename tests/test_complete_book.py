@@ -4,6 +4,7 @@ import io
 import tempfile
 import unittest
 import zipfile
+from dataclasses import replace
 from unittest.mock import patch
 from pathlib import Path
 
@@ -767,6 +768,26 @@ class BookExportTests(_BookProjectMixin):
                 # An embedded subset carries the six-letter tag; a standard
                 # font that was never embedded carries none.
                 self.assertRegex(name, r"^[A-Z]{6}\+", f"page {page.number}: {name}")
+
+    def test_a_character_the_serif_lacks_does_not_cost_the_book_its_serif(self) -> None:
+        # EL-192: two ⟦unclear⟧ markers set a 757-page book in DejaVu Sans
+        # regular from cover to cover. The serif sets the book; only the
+        # character it lacks is set in the Unicode face.
+        import pymupdf
+
+        self._build_sample_book()
+        draft = build_book_draft(self.store)
+        item = draft.entries[0].items[0]
+        draft.entries[0].items[0] = replace(item, text=item.text + " ⟦x⟧")
+        pdf = pymupdf.open(stream=complete_book_pdf_bytes(draft), filetype="pdf")
+        self.addCleanup(pdf.close)
+        names = {font[3] for page in pdf for font in page.get_fonts(full=True)}
+        self.assertTrue(any("LiberationSerif" in name for name in names), names)
+        # The Unicode face (DejaVu Sans on the workers, Arial Unicode MS on
+        # a Mac) is there for the one character, beside the serif.
+        self.assertTrue(any("LiberationSerif" not in name for name in names), names)
+        for name in names:
+            self.assertRegex(name, r"^[A-Z]{6}\+")
 
     def test_book_filename_is_the_books_own_name(self) -> None:
         # Until 2026-10-08 the name was a lower-case hyphenated slug

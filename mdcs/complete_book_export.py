@@ -1584,8 +1584,6 @@ def complete_book_pdf_bytes(
         regular_name = _registered_name("MDCSBookSerif", candidate["regular"])
         if not register(regular_name, candidate["regular"]):
             continue
-        if not covers(regular_name, required):
-            continue
         body_font = regular_name
         bold_font = (
             f"{regular_name}Bold"
@@ -1608,15 +1606,49 @@ def complete_book_pdf_bytes(
             else bold_font
         )
         break
-    if not body_font:
+    # The serif sets the book; only the characters it lacks are set in
+    # the Unicode-safe face, glyph by glyph. Until 2026-10-24 one such
+    # character cost the whole book its serif, its bold and its italic:
+    # two "⟦unclear⟧" markers in running heads set the 757-page Volume
+    # One in DejaVu Sans regular from cover to cover (EL-192).
+    uncovered: set[str] = set()
+    fallback_font = ""
+    if body_font:
+        uncovered = {
+            char for char in required if not covers(body_font, {char})
+        }
+    if not body_font or uncovered:
         if not register("MDCSBookUnicode", str(unicode_font)):
             raise RuntimeError(
                 "The Unicode font could not be loaded. PDF export was "
                 "stopped to avoid missing or substituted characters."
             )
-        body_font = bold_font = italic_font = bold_italic_font = (
-            "MDCSBookUnicode"
+        fallback_font = "MDCSBookUnicode"
+    if not body_font:
+        body_font = bold_font = italic_font = bold_italic_font = fallback_font
+        uncovered = set()
+
+    def with_fallback_markup(escaped_text: str) -> str:
+        """Paragraph markup with each uncovered character in the fallback face."""
+        if not uncovered:
+            return escaped_text
+        return "".join(
+            f'<font name="{fallback_font}">{char}</font>' if char in uncovered else char
+            for char in escaped_text
         )
+
+    def font_segments(text: str, font_name: str) -> list[tuple[str, str]]:
+        """``text`` cut into (segment, font) pairs for a text object."""
+        if not uncovered or not any(char in uncovered for char in text):
+            return [(text, font_name)]
+        segments: list[tuple[str, str]] = []
+        for char in text:
+            name = fallback_font if char in uncovered else font_name
+            if segments and segments[-1][1] == name:
+                segments[-1] = (segments[-1][0] + char, name)
+            else:
+                segments.append((char, name))
+        return segments
     # <b> and <i> inside a paragraph resolve through the family, so an
     # italic case name is set in the italic face and not faked.
     pdfmetrics.registerFontFamily(
@@ -1787,7 +1819,9 @@ def complete_book_pdf_bytes(
     }
 
     def escaped(text: str) -> str:
-        return _raised_as_superscript(html.escape(text)).replace("\n", "<br/>")
+        return with_fallback_markup(
+            _raised_as_superscript(html.escape(text)).replace("\n", "<br/>")
+        )
 
     def runs_markup(runs, *, bold: bool = False, italic: bool = False) -> str:
         """Text runs as paragraph markup: emphasis, never markers.
@@ -1968,12 +2002,12 @@ def complete_book_pdf_bytes(
             canvas.setFillColor(ink)
             for line in block.printed or []:
                 natural = sum(
-                    pdfmetrics.stringWidth(
+                    pdfmetrics.stringWidth(segment, font_name, size)
+                    for run in line.runs
+                    for segment, font_name in font_segments(
                         run.text,
                         _run_font(run.bold or block.bold, run.italic or block.italic),
-                        size,
                     )
-                    for run in line.runs
                 )
                 spaces = max(1, line.text.count(" "))
                 text = canvas.beginText(line.x, self.height - line.baseline)
@@ -1993,11 +2027,10 @@ def complete_book_pdf_bytes(
                     # sliver of type is worse than a line a little long.
                     text.setHorizScale(max(75.0, 100.0 * line.width / natural))
                 for run in line.runs:
-                    text.setFont(
-                        _run_font(run.bold or block.bold, run.italic or block.italic),
-                        size,
-                    )
-                    text.textOut(run.text)
+                    run_font = _run_font(run.bold or block.bold, run.italic or block.italic)
+                    for segment, font_name in font_segments(run.text, run_font):
+                        text.setFont(font_name, size)
+                        text.textOut(segment)
                 canvas.drawText(text)
             canvas.restoreState()
 
