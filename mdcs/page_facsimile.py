@@ -35,7 +35,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from mdcs.complete_book import (
     CHAPTER,
@@ -454,6 +454,17 @@ _INDEX_HEADING_MAX_CHARACTERS = 120
 #: Leading spaces this close together are one level: a reader's count of
 #: an indent drifts by a space from one line to the next.
 _INDENT_CLUSTER = 1
+#: A label this short is a letter head — the "A", "B", "C" over an
+#: alphabetical index — which the book centres over the column with the
+#: entries flush at the column's left edge (Part II sheet 11, EL-183).
+INDEX_LETTER_HEAD_MAX_CHARACTERS = 2
+#: A measured heading whose centre is within this share of the column's
+#: width of the column's centre was centred over it.
+_HEAD_CENTRE_SHARE = 0.1
+#: Entries that start this share of the column's width right of their
+#: heading are indented under it; nearer than this they are flush with it
+#: (half an index level on the sourcebook's measure).
+_HEAD_INDENT_SHARE = 0.025
 
 
 @dataclass(frozen=True)
@@ -471,6 +482,8 @@ class IndexLine:
     heading: bool = False
     bold: bool = False
     runs: tuple[TextRun, ...] = ()
+    #: Set centred over the index's column, as the book sets a letter head.
+    centred: bool = False
 
 
 def _is_year_list(pages: Sequence[str]) -> bool:
@@ -597,6 +610,74 @@ def _label_bold(item: PageItem, label: str) -> bool:
     return item.alignment is None
 
 
+def _measured_label_placement(
+    item: PageItem,
+    entries: Sequence[tuple[int, str, str | None]],
+    levels: Mapping[int, int],
+) -> tuple[bool, int] | None:
+    """``(centred, offset)`` for the label as the photograph shows it, or
+    None when the photograph does not show it.
+
+    The measurement speaks only when it found one line more than the
+    entries — the label's own line, first. Its box is then set against
+    the column the entries' top-level boxes span: a heading whose centre
+    is the column's, and which does not itself start at the column's
+    edge, was centred; any other starts where it was measured, and the
+    entries are indented under it only when they start a clear step to
+    its right. Sheet 11's "B" and "F" were measured so; its "A" was not
+    (twelve boxes for twelve entries), and the default decides there.
+    """
+    boxes = item.line_boxes or []
+    if len(boxes) != len(entries) + 1:
+        return None
+    head, rest = boxes[0], boxes[1:]
+    lefts = [
+        float(box.x)
+        for box, (indent, _, _) in zip(rest, entries)
+        if levels[indent] == 0
+    ]
+    rights = [float(box.x) + float(box.width) for box in rest]
+    if not lefts or not rights:
+        return None
+    left, right = _median(lefts), _median(rights)
+    width = right - left
+    if width <= 0:
+        return None
+    head_left = float(head.x)
+    head_centre = head_left + float(head.width) / 2
+    if (
+        abs(head_centre - (left + right) / 2) <= _HEAD_CENTRE_SHARE * width
+        and head_left - left > _HEAD_INDENT_SHARE * width
+    ):
+        return True, 0
+    return False, (1 if left - head_left > _HEAD_INDENT_SHARE * width else 0)
+
+
+def _label_placement(
+    item: PageItem,
+    label: str,
+    entries: Sequence[tuple[int, str, str | None]],
+    levels: Mapping[int, int],
+) -> tuple[bool, int]:
+    """Whether the label is centred over the column, and the level its
+    entries are moved in by.
+
+    The photograph decides when its measured lines show the label
+    (:func:`_measured_label_placement`). Otherwise a letter head — a label
+    of at most ``INDEX_LETTER_HEAD_MAX_CHARACTERS`` — is centred with its
+    entries flush at the column's left edge, as the Alphabetical Index
+    prints "A", "B", "C" (EL-183); a longer heading such as "Act of
+    Parliament" stands flush left with its entries one level under it
+    (Part I folio 731, EL-137).
+    """
+    measured = _measured_label_placement(item, entries, levels)
+    if measured is not None:
+        return measured
+    if len(label) <= INDEX_LETTER_HEAD_MAX_CHARACTERS and " " not in label:
+        return True, 0
+    return False, 1
+
+
 def index_lines(
     item: PageItem, *, page_is_index: bool = False
 ) -> list[IndexLine] | None:
@@ -619,7 +700,9 @@ def index_lines(
             return None
         nonblank = [entry for entry in parsed if entry[1] or entry[2]]
         levels = _indent_levels([indent for indent, _, _ in nonblank])
-        offset = 1 if label else 0
+        centred, offset = (
+            _label_placement(item, label, nonblank, levels) if label else (False, 0)
+        )
         result: list[IndexLine] = []
         if label:
             result.append(
@@ -629,6 +712,7 @@ def index_lines(
                     heading=True,
                     bold=_label_bold(item, label),
                     runs=tuple(emphasised_runs(label, item.emphasis)),
+                    centred=centred,
                 )
             )
         for index, (indent, text, pages) in enumerate(nonblank):

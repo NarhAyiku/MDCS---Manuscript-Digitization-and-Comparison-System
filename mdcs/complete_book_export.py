@@ -64,7 +64,7 @@ import re
 #: Moved whenever the finished book would come out differently from the
 #: same readings — so a copy prepared in the cloud before the change is
 #: stale (``mdcs.cloud.db.content_stamp_from``) and is built again.
-FINISHED_BOOK_VERSION = "2026-10-23.2"
+FINISHED_BOOK_VERSION = "2026-10-24"
 
 #: A printed line is condensed in Word when its natural width exceeds this
 #: share of the paragraph's width: the last few points are Word's own
@@ -1209,12 +1209,15 @@ def complete_book_docx_bytes(
         right indent keeps a wrapped entry clear of the numbers' column
         and hangs it under its own indent; the tab stop beyond the right
         indent still takes the numbers, as in Word's own contents styles.
+        A letter head is a centred paragraph over the column (EL-183).
         """
         paragraphs = []
         for number, line in enumerate(block.index or []):
             paragraph = document.add_paragraph(style=body_style)
             fmt = paragraph.paragraph_format
-            fmt.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            fmt.alignment = (
+                WD_ALIGN_PARAGRAPH.CENTER if line.centred else WD_ALIGN_PARAGRAPH.LEFT
+            )
             fmt.left_indent = Pt(line.level * block.index_step)
             fmt.right_indent = Pt(
                 index_line_reserve(line.pages, block.size, measurer)
@@ -1806,6 +1809,8 @@ def complete_book_pdf_bytes(
         the numbers, so they line up from one line to the next as printed
         dots do. The entries wrap at the same width the planner counted
         (``index_line_count``), so the plan's line count is what is drawn.
+        A letter head ("A", "B", …) is set centred over the block, as the
+        Alphabetical Index prints it (EL-183).
         """
 
         def __init__(self, block: PlacedBlock):
@@ -1834,6 +1839,8 @@ def complete_book_pdf_bytes(
                         measurer(" ".join(line.text.split()), block.size, line.bold, False)
                         * condense
                     )
+                    if line.centred:
+                        indent = max(0.0, (block.width - last_width) / 2)
                 elif line.text:
                     style_counter["n"] += 1
                     paragraph = Paragraph(
@@ -1843,7 +1850,7 @@ def complete_book_pdf_bytes(
                             fontName=body_font,
                             fontSize=block.size,
                             leading=block.leading,
-                            alignment=TA_LEFT,
+                            alignment=TA_CENTER if line.centred else TA_LEFT,
                             textColor=ink,
                             spaceBefore=0,
                             spaceAfter=0,
