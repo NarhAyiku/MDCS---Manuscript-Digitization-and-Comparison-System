@@ -386,6 +386,15 @@ def process_page(job: Mapping[str, Any]) -> dict[str, Any]:
     parsed = PageJob.from_mapping(job)
     page_id = f"{parsed.book_id}-p{parsed.page_number:05d}"
     started = time.monotonic()
+    if _job_is_stale(parsed):
+        # The page was read (or is being read) since this job was queued:
+        # two windows fanned the same book out, or a run was restarted. A
+        # second reading of a page already current costs a page's worth
+        # of credit and says nothing new (EL-189). Only a page that is
+        # waiting or failed is worth a reader's call.
+        return _summary(
+            parsed, ok=True, started=started, error=None, skipped=True
+        )
     db.mark_page_running(parsed.book_id, parsed.page_number)
 
     image_key: str | None = None
@@ -467,6 +476,23 @@ def process_page(job: Mapping[str, Any]) -> dict[str, Any]:
             rendered.unlink(missing_ok=True)
 
 
+#: A page in one of these states is waiting for a reader; any other state
+#: means a reader has it or had it since the job was queued.
+_READABLE_STATES = frozenset({"pending", "failed"})
+
+
+def _job_is_stale(job: PageJob) -> bool:
+    """True when the page this job names no longer needs reading."""
+    try:
+        row = db.get_page(job.book_id, job.page_number)
+    except Exception:  # pragma: no cover - a database hiccup reads the page
+        return False
+    if not row:
+        return False
+    status = str(row.get("status") or "").strip().lower()
+    return bool(status) and status not in _READABLE_STATES
+
+
 def _summary(
     job: PageJob,
     *,
@@ -480,8 +506,10 @@ def _summary(
     batch_fatal: bool = False,
     usage: Mapping[str, Any] | None = None,
     second_looks: Sequence[Mapping[str, Any]] = (),
+    skipped: bool = False,
 ) -> dict[str, Any]:
     return {
+        "skipped": skipped,
         # The first reading's usage, and each second look with its own, so
         # the extra spend of EL-139/EL-140 stays visible per page.
         "usage": dict(usage or {}),

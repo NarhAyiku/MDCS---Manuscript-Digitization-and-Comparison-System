@@ -124,6 +124,37 @@ class TaskTestCase(unittest.TestCase):
         return patch.object(tasks, "process_manuscript_vlm", read)
 
 
+class StaleJobTests(TaskTestCase):
+    """EL-189: a job for a page already read since it was queued is skipped."""
+
+    def test_a_page_already_done_is_not_read_again(self) -> None:
+        with self.reader(a_reading(f"{self.book_id}-p00001")):
+            first = tasks.process_page(self.job())
+            second = tasks.process_page(self.job())
+        self.assertFalse(first["skipped"])
+        self.assertTrue(second["ok"])
+        self.assertTrue(second["skipped"])
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.database.get_page(self.book_id, 1)["status"], "done")
+
+    def test_a_page_sent_back_to_pending_is_read_again(self) -> None:
+        with self.reader(a_reading(f"{self.book_id}-p00001")):
+            tasks.process_page(self.job())
+            self.database.requeue_pages(self.book_id, [1])
+            again = tasks.process_page(self.job())
+        self.assertFalse(again["skipped"])
+        self.assertEqual(len(self.calls), 2)
+
+    def test_a_failed_page_is_read_again(self) -> None:
+        with self.reader(a_reading(f"{self.book_id}-p00001")):
+            tasks.process_page(self.job())
+            self.database.pages[(self.book_id, 1)]["status"] = "failed"
+            again = tasks.process_page(self.job())
+        self.assertFalse(again["skipped"])
+        self.assertTrue(again["ok"])
+        self.assertEqual(len(self.calls), 2)
+
+
 class ReadingOnePageTests(TaskTestCase):
     def test_a_read_page_is_recorded_with_its_text_and_its_source(self) -> None:
         with self.reader(a_reading(f"{self.book_id}-p00001", unclear=2)):
@@ -264,6 +295,9 @@ class SourceCacheTests(TaskTestCase):
             for path in Path(self.cache.name).rglob("*"):
                 if path.is_file():
                     path.unlink()
+            # A second read only happens for a page sent back to pending
+            # (EL-189); the first reading left it done.
+            self.database.requeue_pages(self.book_id, [1])
             tasks.process_page(self.job())
         self.assertEqual(len(self.store.downloads), 2)
 
