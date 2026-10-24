@@ -1513,6 +1513,20 @@ class OpenRouterProviderTests(unittest.TestCase):
         with patch.dict(os.environ, {"MDCS_OPENROUTER_VLM_MODEL": "or-test"}):
             self.assertEqual(select_openrouter_vlm_model(), "or-test")
 
+    def test_pasted_quotes_are_not_part_of_a_key_or_a_provider(self) -> None:
+        # A value copied from a .env line into a dashboard keeps the line's
+        # quotation marks (the Modal secret of 2026-10-24 held
+        # '"sk-or-..."'); the key and the provider name are what is inside.
+        quoted = '"' + self.OPENROUTER_SHAPED + '"'
+        with patch.dict(
+            os.environ,
+            self._only(OPENROUTER_API_KEY=quoted, MDCS_VLM_PROVIDER="'openrouter'"),
+        ):
+            self.assertEqual(
+                resolve_openrouter_api_key(secrets={}), self.OPENROUTER_SHAPED
+            )
+            self.assertEqual(select_vlm_provider(secrets={}), "openrouter")
+
     def test_provider_is_explicit_or_preferred_when_its_key_is_present(self) -> None:
         with patch.dict(os.environ, self._only(MDCS_VLM_PROVIDER="openrouter")):
             self.assertEqual(select_vlm_provider(secrets={}), "openrouter")

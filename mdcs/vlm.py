@@ -646,9 +646,18 @@ def _layout_api() -> tuple[type[Any], type[Any], Any]:
 
 
 def _clean_secret(value: Any) -> str | None:
+    """A secret or setting as the owner meant it: no whitespace, no quotes.
+
+    A value pasted into a dashboard straight from a ``.env`` line keeps the
+    line's quotation marks, and ``"sk-or-..."`` is not a key any provider
+    accepts. One matching pair of surrounding quotes is removed; the quotes
+    inside a value, which no key or model name carries, are left alone.
+    """
     if value is None:
         return None
     text = str(value).strip()
+    while len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1].strip()
     return text or None
 
 
