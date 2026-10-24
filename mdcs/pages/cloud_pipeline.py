@@ -948,9 +948,15 @@ def _finished_copy(book: dict) -> progress_view.FinishedCopy | None:
     under it (``_offer_stored_files``), the remembered copy is handed over
     marked stale, so the page a person just corrected keeps its finished
     rendering beside the photograph, with a line saying a new copy is on
-    its way, instead of falling back to bare text. Nothing is fetched from
-    the bucket for this: a stale copy that is not already in the session is
-    simply not shown.
+    its way, instead of falling back to bare text.
+
+    A fresh session has nothing remembered, and the workers' last copy —
+    built for an older version of the book, after a re-read moved the
+    stamp — used to be left in the bucket unshown (EL-182). It is fetched
+    once here, PDF and page map only, and shown marked stale until the
+    build for the book as it is now lands in ``_PREPARED_BOOK``. The
+    attempt is remembered under ``_LAST_FINISHED`` with the stamp it was
+    made for, so a missing file is not looked for on every rerun.
     """
     book_id = str(book["id"])
     prepared = st.session_state.get(_PREPARED_BOOK)
@@ -969,11 +975,55 @@ def _finished_copy(book: dict) -> progress_view.FinishedCopy | None:
         st.session_state[_LAST_FINISHED] = {"book_id": book_id, "copy": copy}
         return copy
     held = st.session_state.get(_LAST_FINISHED)
+    looked_for = None
     if isinstance(held, dict) and held.get("book_id") == book_id:
         copy = held.get("copy")
         if isinstance(copy, progress_view.FinishedCopy):
             return copy._replace(stale=True)
-    return None
+        looked_for = held.get("stamp")
+    return _stored_stale_copy(book_id, looked_for=looked_for)
+
+
+def _stored_stale_copy(
+    book_id: str, *, looked_for: str | None
+) -> progress_view.FinishedCopy | None:
+    """The workers' stored copy for an older version of the book, fetched
+    once into the session and handed over marked stale (EL-182).
+
+    ``looked_for`` is the record stamp a previous rerun already tried and
+    found nothing for; the same record is not fetched twice. A record for
+    the book as it is now is not this function's business —
+    ``_offer_stored_files`` puts that copy in ``_PREPARED_BOOK`` — and a
+    record without a PDF, or no record, leaves the viewer as it was.
+    """
+    try:
+        state = store_adapter.preparation_state(book_id)
+    except Exception:
+        return None
+    record = state.record or {}
+    stamp = str(record.get("stamp") or "")
+    if not record.get("pdf_key") or not record.get("built_at"):
+        return None
+    if stamp == state.stamp or (looked_for is not None and stamp == looked_for):
+        return None
+    files = None
+    try:
+        # The viewer needs the PDF and its page map, not the Word file: the
+        # record is handed over without its docx key so only those two are
+        # fetched, through the same door the download section uses.
+        files = store_adapter.stored_prepared_files({**record, "docx_key": None})
+    except Exception:
+        files = None
+    copy = None
+    if files is not None and files.pdf and files.pdf_pages:
+        copy = progress_view.FinishedCopy(
+            pdf=files.pdf,
+            pdf_pages=dict(files.pdf_pages),
+            stale=True,
+            stamp=stamp,
+        )
+    st.session_state[_LAST_FINISHED] = {"book_id": book_id, "copy": copy, "stamp": stamp}
+    return copy
 
 
 def _render_fidelity(book: dict) -> dict[int, dict]:
