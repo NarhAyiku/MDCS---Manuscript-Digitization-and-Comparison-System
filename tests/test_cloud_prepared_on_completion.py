@@ -386,6 +386,29 @@ class PrepareAndStoreTests(FakesCase):
         self.assertIn("200 of 250", progress_notes[2])
         self.assertEqual(notes[-1], "")
 
+    def test_a_superseded_scoring_loop_leaves_the_newer_record_alone(self) -> None:
+        """A page re-read during the scoring starts a newer build, which
+        writes its own record. The older loop's notes must not overwrite it
+        (EL-184): it stops, and the newer record stands."""
+        book_id = a_read_book(self.database, self.store)
+        calls: list[int] = []
+        newer = {"stamp": "newer-build", "built_at": "later", "pdf_key": "books/x/prepared/newer-build/book.pdf"}
+
+        def score_many(book_id, *, pdf, pdf_pages, progress=None, **_):
+            for done in range(1, 401):
+                calls.append(done)
+                if done == 150:
+                    self.database.set_prepared(book_id, dict(newer))
+                progress(done, 400)
+
+        with patch.object(store_adapter, "cloud_book_fidelity", score_many):
+            store_adapter.prepare_and_store(book_id)
+        self.assertEqual(max(calls), 200, "the loop stopped at the first note after the newer record")
+        final = self.database.prepared_record(book_id)
+        self.assertEqual(final["stamp"], "newer-build")
+        self.assertEqual(final["built_at"], "later")
+        self.assertNotIn("pages have been scored", final.get("fidelity_error") or "")
+
     def test_the_page_waits_as_long_as_the_worker_may_run(self) -> None:
         """The page offers a second build only once the worker's own limit
         has passed; the two are one number, written in two places."""
