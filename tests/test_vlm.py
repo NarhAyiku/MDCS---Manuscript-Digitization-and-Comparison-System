@@ -1279,3 +1279,79 @@ class GeminiRequestOptionTests(unittest.TestCase):
         self.assertEqual(usage["output_tokens"], 2_500)
         self.assertEqual(usage["thinking_tokens"], 500)
         self.assertEqual(usage["input_tokens"], 1_000)
+
+
+class OtherHostTests(unittest.TestCase):
+    """OpenRouter and Groq speak OpenAI's Responses API at their own hosts
+    (EL-180): the fields only OpenAI knows stay home, the schema goes as a
+    format hint on a plain create, and the reply is parsed with the
+    forgiveness the model needs."""
+
+    def _response(self, text: str):
+        return SimpleNamespace(
+            status="completed",
+            output_text=text,
+            output_parsed=None,
+            model="google/gemini-3.8-flash",
+            id="or_test",
+            usage=SimpleNamespace(input_tokens=1, output_tokens=2, total_tokens=3),
+        )
+
+    def test_openai_only_fields_stay_on_openai(self) -> None:
+        from mdcs.vlm import _is_openai_host, _openai_only_request_fields
+
+        openai = SimpleNamespace(base_url="https://api.openai.com/v1/")
+        other = SimpleNamespace(base_url="https://openrouter.ai/api/v1")
+        bare = SimpleNamespace()
+        self.assertTrue(_is_openai_host(openai))
+        self.assertTrue(_is_openai_host(bare))
+        self.assertFalse(_is_openai_host(other))
+        self.assertEqual(_openai_only_request_fields(openai), {"text": {"verbosity": "high"}})
+        self.assertEqual(_openai_only_request_fields(other), {})
+
+    def test_the_schema_version_the_model_invents_is_forgiven(self) -> None:
+        from mdcs.vlm import _layout_api, _lenient_extraction
+
+        model = _layout_api()[0]
+        page = {
+            "schema_version": "2.0.0",
+            "page_number": "784",
+            "page_number_position": "top_left",
+            "detected_languages": ["en"],
+            "page_header": [],
+            "body_paragraphs": [],
+            "special_passages": [],
+            "footnotes": [],
+            "reading_order": [],
+            "reconstructed_overlay_fragments": [],
+            "warnings": [],
+        }
+        parsed = _lenient_extraction(model, "```json\n" + json.dumps(page) + "\n```")
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed.schema_version, "1")
+        self.assertIsNone(_lenient_extraction(model, "not json at all"))
+        self.assertIsNone(_lenient_extraction(model, ""))
+
+    def test_another_host_gets_a_plain_create_with_the_schema_as_a_format(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "page.jpg"
+            sample_image(source)
+            # The test double accepts the one field it knows; the real
+            # model's drift is covered by the coercion test above.
+            reply = json.dumps({"text": "Ɔdɔ"})
+            create = Mock(return_value=self._response(reply))
+            parse = Mock(side_effect=AssertionError("parse must not be used on another host"))
+            client = SimpleNamespace(
+                base_url="https://openrouter.ai/api/v1",
+                responses=SimpleNamespace(create=create, parse=parse),
+            )
+            with patch("mdcs.vlm._layout_api", side_effect=fake_layout_api):
+                result = process_manuscript_vlm(
+                    source, client=client, provider="openai", model="google/gemini-3.8-flash"
+                )
+        self.assertEqual(result.model_returned, "google/gemini-3.8-flash")
+        kwargs = create.call_args.kwargs
+        self.assertEqual(kwargs["text"]["format"]["type"], "json_schema")
+        self.assertFalse(kwargs["text"]["format"]["strict"])
+        self.assertNotIn("verbosity", json.dumps(kwargs["text"]))
+        parse.assert_not_called()

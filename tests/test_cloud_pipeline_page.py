@@ -1363,5 +1363,122 @@ class FidelityTests(ConfiguredTests):
         self.assertEqual(len(finished), 1)
 
 
+class StaleFinishedCopyTests(FidelityTests):
+    """A fresh session still sees the finished page after a re-read moved
+    the book's stamp from under the workers' stored copy (EL-182)."""
+
+    FINISHED = "The finished page"
+    STALE_LINE = "This page was prepared before your correction"
+    EMPTY_LINE = "The finished page appears here once the book-ready files"
+
+    def a_book_with_stored_files(self, *, stamp: str | None, with_pdf: bool = True) -> str:
+        """A read book whose workers' record points at files in the bucket,
+        built for ``stamp`` (``None`` means the book as it is now)."""
+        from datetime import datetime, timezone
+
+        book_id = self.a_read_book_with_a_photograph()
+        self.database.save_page_fidelity(
+            book_id,
+            1,
+            {"score": 87, "printed_number": 1, "notes": ["One line fewer than the photograph."]},
+        )
+        built_for = stamp if stamp is not None else self.database.book_content_stamp(book_id)
+        record = {
+            "stamp": built_for,
+            "title": "Kasa Bi",
+            "built_at": datetime.now(timezone.utc).isoformat(),
+            "building_since": None,
+            "pdf_key": None,
+            "docx_key": None,
+            "map_key": None,
+            "pdf_error": "",
+            "docx_error": "",
+        }
+        if with_pdf:
+            files = store_adapter.cloud_book_exports(book_id)
+            self.assertTrue(files.pdf)
+            record["pdf_key"] = objects.prepared_key(book_id, built_for, "book.pdf")
+            record["map_key"] = objects.prepared_key(book_id, built_for, "pages.json")
+            self.store.put_bytes(record["pdf_key"], files.pdf)
+            self.store.put_bytes(
+                record["map_key"], json.dumps({"pdf_pages": dict(files.pdf_pages)}).encode()
+            )
+        self.database.set_prepared(book_id, record)
+        return book_id
+
+    def finished_images(self, app: AppTest) -> list:
+        return [
+            image
+            for image in app.get("image")
+            if image.proto.imgs and image.proto.imgs[0].caption == self.FINISHED
+        ]
+
+    def captions(self, app: AppTest) -> str:
+        return " ".join(caption.value for caption in app.caption)
+
+    def open_fresh(self, book_id: str) -> AppTest:
+        app = AppTest.from_function(page_script, default_timeout=120)
+        app.session_state["cloud_open_book_id"] = book_id
+        app.run()
+        self.assertEqual(list(app.exception), [])
+        return app
+
+    def test_a_stale_stored_copy_is_fetched_once_and_shown_as_stale(self) -> None:
+        book_id = self.a_book_with_stored_files(stamp="stamp-before-the-re-read")
+        with patch.object(
+            store_adapter, "stored_prepared_files", wraps=store_adapter.stored_prepared_files
+        ) as fetched:
+            app = self.open_fresh(book_id)
+            self.assertEqual(len(self.finished_images(app)), 1)
+            captions = self.captions(app)
+            self.assertIn(self.STALE_LINE, captions)
+            self.assertNotIn(self.EMPTY_LINE, captions)
+            # The fidelity line under the finished page keeps the stored score.
+            self.assertIn("87 of 100", captions)
+            self.assertEqual(fetched.call_count, 1)
+            # Only the PDF and its map are fetched for the viewer.
+            self.assertIsNone(fetched.call_args.args[0].get("docx_key"))
+
+            app.run()
+            self.assertEqual(list(app.exception), [])
+            self.assertEqual(len(self.finished_images(app)), 1)
+            self.assertIn(self.STALE_LINE, self.captions(app))
+            self.assertEqual(fetched.call_count, 1)
+        held = app.session_state["cloud_last_finished_copy"]
+        self.assertEqual(held["stamp"], "stamp-before-the-re-read")
+        self.assertTrue(held["copy"].stale)
+
+    def test_a_current_stored_copy_is_shown_as_before(self) -> None:
+        book_id = self.a_book_with_stored_files(stamp=None)
+        with patch.object(
+            store_adapter, "stored_prepared_files", wraps=store_adapter.stored_prepared_files
+        ) as fetched:
+            app = self.open_fresh(book_id)
+            self.assertEqual(len(self.finished_images(app)), 1)
+            captions = self.captions(app)
+            self.assertNotIn(self.STALE_LINE, captions)
+            self.assertIn("87 of 100", captions)
+            self.assertEqual(fetched.call_count, 1)
+            app.run()
+            self.assertEqual(fetched.call_count, 1)
+        self.assertEqual(
+            app.session_state["cloud_prepared_book_files"]["source"], "stored"
+        )
+        self.assertFalse(app.session_state["cloud_last_finished_copy"]["copy"].stale)
+
+    def test_a_record_without_files_shows_no_finished_page(self) -> None:
+        book_id = self.a_book_with_stored_files(
+            stamp="stamp-before-the-re-read", with_pdf=False
+        )
+        with patch.object(
+            store_adapter, "stored_prepared_files", wraps=store_adapter.stored_prepared_files
+        ) as fetched:
+            app = self.open_fresh(book_id)
+            self.assertEqual(self.finished_images(app), [])
+            self.assertIn(self.EMPTY_LINE, self.captions(app))
+            self.assertEqual(fetched.call_count, 0)
+        self.assertNotIn("cloud_last_finished_copy", app.session_state)
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

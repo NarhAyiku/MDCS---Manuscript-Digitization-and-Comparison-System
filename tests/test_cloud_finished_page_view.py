@@ -246,9 +246,7 @@ class StaleAfterCorrectionTests(FinishedPageViewCase):
         self.assertIn("prepared before your correction", captions(app))
         self.assertIn("being prepared", " ".join(info.value for info in app.info))
 
-    def test_without_the_old_copy_in_the_session_the_text_is_shown(self) -> None:
-        # Nothing is fetched from the bucket for a stale copy: a browser
-        # that never held the PDF sees the text and the promise.
+    def a_fresh_browser_on_a_book_corrected_elsewhere(self) -> tuple[str, AppTest]:
         book_id = self.a_prepared_book()
         app = AppTest.from_function(
             __import__("test_cloud_pipeline_page").page_script, default_timeout=60
@@ -259,10 +257,58 @@ class StaleAfterCorrectionTests(FinishedPageViewCase):
         from test_cloud_prepared_on_completion import correct
 
         correct(self.database, book_id)
-        with patch.object(fidelity, "render_pdf_page") as render:
+        return book_id, app
+
+    def test_without_the_old_copy_in_the_session_it_is_fetched_once_and_shown_stale(
+        self,
+    ) -> None:
+        # EL-182: a browser that never held the PDF fetches the workers' last
+        # copy once — the PDF and its map, not the Word file — and shows the
+        # finished page with the line saying which copy it is, instead of
+        # the text and the promise.
+        book_id, app = self.a_fresh_browser_on_a_book_corrected_elsewhere()
+        with patch.object(
+            store_adapter, "stored_prepared_files", wraps=store_adapter.stored_prepared_files
+        ) as fetched, patch.object(
+            fidelity, "render_pdf_page", wraps=fidelity.render_pdf_page
+        ) as render:
             app.run()
-        self.assertEqual(list(app.exception), [])
+            self.assertEqual(list(app.exception), [])
+            self.assertEqual(fetched.call_count, 1)
+            self.assertIsNone(fetched.call_args.args[0].get("docx_key"))
+            self.assertEqual(render.call_count, 1)
+            self.assertEqual(len(finished_images(app)), 1)
+            self.assertEqual(plain_text_boxes(app, book_id, 1), [])
+            self.assertIn("prepared before your correction", captions(app))
+            self.assertNotIn("once the book-ready files are prepared", captions(app))
+            # The worker's score is still under the picture.
+            self.assertIn("of 100", captions(app))
+            # The session is not offered the stale files to download, and the
+            # workers were asked for the rebuild as before.
+            self.assertNotIn(cloud_pipeline._PREPARED_BOOK, app.session_state)
+            self.assertEqual(self.spawned, [book_id])
+            app.run()
+            self.assertEqual(list(app.exception), [])
+        # Fetched once for the session, rendered once for the sheet.
+        self.assertEqual(fetched.call_count, 1)
+        self.assertEqual(render.call_count, 1)
+        self.assertEqual(len(finished_images(app)), 1)
+
+    def test_a_stale_copy_gone_from_the_bucket_shows_the_text_and_is_not_asked_for_again(
+        self,
+    ) -> None:
+        book_id, app = self.a_fresh_browser_on_a_book_corrected_elsewhere()
+        record = self.database.prepared_record(book_id)
+        self.store.contents.pop(record["pdf_key"])
+        with patch.object(
+            store_adapter, "stored_prepared_files", wraps=store_adapter.stored_prepared_files
+        ) as fetched, patch.object(fidelity, "render_pdf_page") as render:
+            app.run()
+            self.assertEqual(list(app.exception), [])
+            app.run()
+            self.assertEqual(list(app.exception), [])
         render.assert_not_called()
+        self.assertEqual(fetched.call_count, 1)
         self.assertEqual(finished_images(app), [])
         self.assertEqual(len(plain_text_boxes(app, book_id, 1)), 1)
         self.assertIn("once the book-ready files are prepared", captions(app))
