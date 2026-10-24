@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import unittest
 
+import numpy as np
+
 from PIL import Image, ImageDraw
 
 from mdcs import fidelity
@@ -60,6 +62,64 @@ def _page(
     return image
 
 
+def _photograph(
+    page: Image.Image,
+    *,
+    surround=(46, 44, 42),
+    top: float = 0.06,
+    left: float = 0.05,
+    bottom: float = 0.07,
+    right: float = 0.06,
+    desk=None,
+    gutter: bool = False,
+) -> Image.Image:
+    """The drawn page as a phone photograph: set on its surround.
+
+    The surround is the desk and the dark beyond the book; ``top`` and
+    the rest say how much of the photograph it takes on each side. A
+    ``desk`` colour lays a lighter desk above the page, the way the
+    sourcebook's title page was shot on one only a fifth darker than the
+    paper; ``gutter`` puts the facing page's bright strip and the shadow
+    of the binding along the left.
+    """
+
+    page_width, page_height = page.size
+    width = int(round(page_width / (1.0 - left - right)))
+    height = int(round(page_height / (1.0 - top - bottom)))
+    photo = Image.new("RGB", (width, height), surround)
+    x0, y0 = int(left * width), int(top * height)
+    draw = ImageDraw.Draw(photo)
+    if desk is not None:
+        draw.rectangle((0, 0, width, y0 - 1), fill=desk)
+    if gutter:
+        shadow = max(2, int(0.012 * width))
+        draw.rectangle((0, 0, x0 - shadow - 1, height), fill=(236, 234, 228))
+        draw.rectangle((x0 - shadow, 0, x0 - 1, height), fill=(70, 68, 64))
+    photo.paste(page, (x0, y0))
+    return photo
+
+
+def _skewed_page(*, lines: int, degrees: float, pitch: float = 0.018, thickness: float = 0.7) -> Image.Image:
+    """A drawn page whose lines slope by ``degrees``, leaded tightly."""
+
+    import math
+
+    width, height = 800, 1100
+    image = Image.new("RGB", (width, height), (248, 246, 240))
+    draw = ImageDraw.Draw(image)
+    bar = max(1, int(pitch * height * thickness))
+    x0, x1 = int(0.14 * width), int(0.86 * width)
+    slope = math.tan(math.radians(degrees))
+    for index in range(lines):
+        y = (0.12 + index * pitch) * height
+        rise = (x1 - x0) * slope
+        draw.polygon(
+            [(x0, y), (x1, y + rise), (x1, y + rise + bar), (x0, y + bar)],
+            fill=(28, 26, 22),
+        )
+    return image
+
+
 class MeasureTests(unittest.TestCase):
     def test_a_drawn_page_is_measured_as_drawn(self) -> None:
         measures = fidelity.measure_image(_page(lines=39))
@@ -95,6 +155,72 @@ class MeasureTests(unittest.TestCase):
         measures = fidelity.measure_image(_page(lines=12))
         again = fidelity.PageMeasures.from_dict(measures.to_dict())
         self.assertEqual(again, measures)
+
+
+class PhotographTests(unittest.TestCase):
+    """The paper is found first; a photograph measures as its page."""
+
+    def test_a_photographed_page_measures_as_the_page(self) -> None:
+        page = _page(lines=24, top=0.25)
+        photo = fidelity.measure_image(_photograph(page))
+        self.assertEqual(photo.line_count, 24)
+        # Each measure is a fraction of the paper, not of the photograph,
+        # less the sliver trimmed inside each edge for the page's shadow.
+        self.assertAlmostEqual(photo.text_top, 0.25, delta=0.015)
+        self.assertAlmostEqual(photo.text_left, 0.14, delta=0.015)
+        self.assertAlmostEqual(photo.text_right, 0.86, delta=0.02)
+        plain = fidelity.measure_image(page)
+        self.assertEqual(photo.band_lines, plain.band_lines)
+        self.assertAlmostEqual(photo.line_pitch, plain.line_pitch, delta=0.001)
+        self.assertLessEqual(fidelity.compare(photo, plain).score, 100)
+        self.assertGreaterEqual(fidelity.compare(photo, plain).score, fidelity.FLAG_BELOW)
+
+    def test_a_white_rendering_is_paper_to_its_edges(self) -> None:
+        page = _page(lines=20)
+        gray = np.asarray(page.convert("L"), dtype=np.float32)
+        self.assertEqual(fidelity._find_paper(gray), (0, 1100, 0, 800))
+        measures = fidelity.measure_image(page)
+        self.assertEqual(measures.line_count, 20)
+        self.assertAlmostEqual(measures.text_top, 0.12, delta=0.003)
+        self.assertAlmostEqual(measures.text_left, 0.14, delta=0.01)
+
+    def test_the_title_page_on_a_light_desk_beside_the_gutter(self) -> None:
+        # Sheet 1 of the sourcebook: ten lines from a quarter of the way
+        # down, the desk above only a fifth darker than the paper, the
+        # facing page's strip and the binding's shadow along the left.
+        # Measured over the whole photograph it read 12 lines from the top.
+        page = _page(lines=10, top=0.26, left=0.26, right=0.73, pitch=0.038, thickness=0.5)
+        photo = _photograph(page, desk=(198, 197, 192), gutter=True, top=0.05, left=0.08)
+        measures = fidelity.measure_image(photo)
+        self.assertEqual(measures.line_count, 10)
+        self.assertAlmostEqual(measures.text_top, 0.26, delta=0.02)
+        self.assertAlmostEqual(measures.text_left, 0.26, delta=0.03)
+        self.assertAlmostEqual(measures.text_right, 0.73, delta=0.03)
+
+    def test_a_skewed_photograph_counts_every_line(self) -> None:
+        # Three quarters of a degree off true, with tight leading, the
+        # lines' projections overlap and run together unless the mask
+        # is levelled first.
+        photo = _photograph(_skewed_page(lines=30, degrees=0.75))
+        self.assertEqual(fidelity.measure_image(photo).line_count, 30)
+        level = _photograph(_skewed_page(lines=30, degrees=0.0))
+        self.assertEqual(fidelity.measure_image(level).line_count, 30)
+
+    def test_bleed_through_and_dust_do_not_widen_the_text(self) -> None:
+        page = _page(lines=20, right=0.80)
+        draw = ImageDraw.Draw(page)
+        # The other side's lines showing through, faint, beyond the text.
+        bar = max(1, int(0.018 * 1100 * 0.55))
+        for index in range(20):
+            y = int((0.12 + index * 0.018) * 1100)
+            draw.rectangle((int(0.84 * 800), y, int(0.95 * 800), y + bar), fill=(154, 152, 148))
+            if index % 4 == 1:
+                # A speck of dust near the edge, as dark as ink.
+                draw.rectangle((int(0.92 * 800), y + 2, int(0.92 * 800) + 2, y + 4), fill=(28, 26, 22))
+        measures = fidelity.measure_image(_photograph(page))
+        self.assertEqual(measures.line_count, 20)
+        self.assertAlmostEqual(measures.text_right, 0.80, delta=0.02)
+        self.assertAlmostEqual(measures.text_left, 0.14, delta=0.015)
 
 
 class CompareTests(unittest.TestCase):
