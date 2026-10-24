@@ -29,6 +29,7 @@ import json
 import os
 import re
 import time
+from urllib.parse import urlparse
 import unicodedata
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -1146,6 +1147,62 @@ def vlm_diagnostics(
     }
 
 
+#: Hosts that speak OpenAI's Responses API with every OpenAI-only field.
+#: Groq and OpenRouter serve the same API shape at their own hosts and
+#: reject fields they do not know ("unknown field `verbosity`"), so the
+#: fields OpenAI alone understands are sent to api.openai.com only.
+_OPENAI_HOSTS = ("api.openai.com",)
+
+
+def _is_openai_host(client: Any) -> bool:
+    """True for OpenAI's own endpoint, or a client with no base URL at all
+    (a test double); False for Groq, OpenRouter and any other host."""
+    base = str(getattr(client, "base_url", "") or "")
+    host = urlparse(base).hostname if base else None
+    return host is None or host in _OPENAI_HOSTS
+
+
+def _json_schema_format(extraction_model: Any) -> dict[str, Any]:
+    """The Responses API's text format for a Pydantic model, unstrict so a
+    host that cannot enforce the schema still returns its best JSON."""
+    return {
+        "type": "json_schema",
+        "name": "manuscript_page",
+        "schema": extraction_model.model_json_schema(),
+        "strict": False,
+    }
+
+
+def _lenient_extraction(extraction_model: Any, text: str | None) -> Any | None:
+    """Parse a host's JSON reply with the drifts a model allows itself:
+    code fences around it, and ``schema_version`` written as "1.0.0" or 1
+    where the schema says "1". Anything else must still validate."""
+    body = _strip_code_fence(text or "")
+    if not body:
+        return None
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return None
+    if isinstance(payload, dict) and "schema_version" in payload:
+        # The version is the schema's own constant, not something the
+        # model knows: Gemini through OpenRouter wrote "1.0.0" on one page
+        # and "2.0.0" on the next. Whatever it wrote, the schema it was
+        # answering is this one.
+        payload["schema_version"] = "1"
+    try:
+        return extraction_model.model_validate(payload)
+    except Exception:
+        return None
+
+
+def _openai_only_request_fields(client: Any) -> dict[str, Any]:
+    """Request fields only OpenAI's own endpoint accepts, or nothing."""
+    if _is_openai_host(client):
+        return {"text": {"verbosity": "high"}}
+    return {}
+
+
 def create_openai_client(
     *,
     api_key: str | None = None,
@@ -1897,7 +1954,7 @@ def verify_document_crops_vlm(
             reasoning={"effort": reasoning_effort},
             store=False,
             max_output_tokens=int(max_output_tokens),
-            text={"verbosity": "high"},
+            **_openai_only_request_fields(active_client),
             input=[
                 {"role": "system", "content": VERIFICATION_INSTRUCTIONS},
                 {"role": "user", "content": user_content},
@@ -2966,35 +3023,48 @@ def _process_manuscript_openai(
         )
     )
     request_started = time.perf_counter()
+    request = dict(
+        model=requested_model,
+        reasoning={"effort": selected_effort},
+        store=False,
+        max_output_tokens=int(max_output_tokens),
+        **_openai_only_request_fields(active_client),
+        input=[
+            {
+                "role": "system",
+                "content": EXTRACTION_INSTRUCTIONS,
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "input_text",
+                        "text": _extraction_task(language_hint),
+                    },
+                    {
+                        "type": "input_image",
+                        "image_url": prepared.data_url,
+                        "detail": image_detail,
+                    },
+                ],
+            },
+        ],
+    )
     try:
-        response = active_client.responses.parse(
-            model=requested_model,
-            reasoning={"effort": selected_effort},
-            store=False,
-            max_output_tokens=int(max_output_tokens),
-            text={"verbosity": "high"},
-            input=[
-                {
-                    "role": "system",
-                    "content": EXTRACTION_INSTRUCTIONS,
-                },
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "input_text",
-                            "text": _extraction_task(language_hint),
-                        },
-                        {
-                            "type": "input_image",
-                            "image_url": prepared.data_url,
-                            "detail": image_detail,
-                        },
-                    ],
-                },
-            ],
-            text_format=extraction_model,
-        )
+        if _is_openai_host(active_client):
+            response = active_client.responses.parse(
+                **request, text_format=extraction_model
+            )
+        else:
+            # Another host speaking this API (OpenRouter, Groq) forwards
+            # the schema to its model as a format hint, not a contract:
+            # Gemini through OpenRouter wrote schema_version "1.0.0" where
+            # the schema says "1" and the SDK's strict parse refused the
+            # page. The reply is parsed here with the same forgiveness the
+            # direct Gemini path has (step 60, 2026-10-24).
+            response = active_client.responses.create(
+                **request, text={"format": _json_schema_format(extraction_model)}
+            )
     except Exception as exc:
         reason, batch_fatal = _request_failure_reason(exc)
         raise VLMRequestError(
@@ -3005,12 +3075,20 @@ def _process_manuscript_openai(
     latency_seconds = round(time.perf_counter() - request_started, 3)
 
     status = getattr(response, "status", None)
-    if status != "completed":
+    parsed = getattr(response, "output_parsed", None)
+    if parsed is None and not _is_openai_host(active_client):
+        # Another host may report the response "failed" — OpenRouter: "stream
+        # closed with reason: error" — after its model has written the whole
+        # page; the text is there and the usage reads zero. A reply that
+        # parses is a reading, whatever the status says; one that does not
+        # is reported as incomplete below (EL-180).
+        parsed = _lenient_extraction(
+            extraction_model, _clean_secret(getattr(response, "output_text", None))
+        )
+    if status != "completed" and parsed is None:
         incomplete = getattr(response, "incomplete_details", None)
         reason = _clean_secret(getattr(incomplete, "reason", None))
         raise VLMIncompleteResponseError(reason or str(status or "unknown"))
-
-    parsed = getattr(response, "output_parsed", None)
     if parsed is None:
         refusal = _response_refusal(response)
         if refusal:
