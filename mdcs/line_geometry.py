@@ -101,11 +101,13 @@ def _resized(image: Image.Image) -> Image.Image:
 #: against its own neighbourhood's mean and deviation, so a smooth stain —
 #: which has little deviation — is paper and only the sharp strokes of
 #: type are ink; ``percentile`` is the page-wide mask of ``mdcs.fidelity``
-#: (ink is the page's own darkest decile, paper each tile's bright one),
-#: which reads a dark stain as a wall of ink and bridges the lines under
-#: it. Sauvola is the default because it measured the owner's stained
-#: paste-up page to the reader's counts where the percentile mask found a
-#: third of the lines, and measured the clean page the same (9, 21, 8).
+#: (ink is the darkest decile of what is clearly darker than its own
+#: tile's paper, paper each tile's bright decile), which read a dark
+#: stain as a wall of ink and bridged the lines under it until EL-181
+#: taught it to judge dark against each tile's own paper. Sauvola is the
+#: default because it measured the owner's stained paste-up page to the
+#: reader's counts where the percentile mask of the day found a third of
+#: the lines, and measured the clean page the same (9, 21, 8).
 #: ``MDCS_LINE_MASK`` overrides it.
 LINE_MASK_ENV = "MDCS_LINE_MASK"
 DEFAULT_LINE_MASK = "sauvola"
