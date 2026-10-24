@@ -8,7 +8,10 @@ import unittest
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 from unittest.mock import Mock, patch
+
+import mdcs.vlm as vlm
 
 from PIL import Image
 
@@ -211,6 +214,40 @@ class ImagePreparationTests(unittest.TestCase):
                 self.assertEqual(image.format, "PNG")
                 self.assertEqual(image.mode, "RGB")
                 self.assertEqual(len(set(image.get_flattened_data())), 1)
+
+
+class SecretHygieneTests(unittest.TestCase):
+    """EL-188: a pasted secret keeps its quotes, and a client is built once."""
+
+    def test_clean_secret_strips_the_quotes_a_paste_carries(self) -> None:
+        self.assertEqual(vlm._clean_secret('"sk-or-v1-abc"'), "sk-or-v1-abc")
+        self.assertEqual(vlm._clean_secret("'openrouter'"), "openrouter")
+        self.assertEqual(vlm._clean_secret('  "x"  '), "x")
+        self.assertEqual(vlm._clean_secret('""'), None)
+        self.assertEqual(vlm._clean_secret('a"b'), 'a"b')
+
+    def test_quoted_openrouter_key_resolves(self) -> None:
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": '"sk-or-v1-quoted"'}, clear=False):
+            self.assertEqual(vlm.resolve_openrouter_api_key(), "sk-or-v1-quoted")
+
+    def test_one_client_per_configuration(self) -> None:
+        import openai
+
+        built = []
+
+        class FakeOpenAI:
+            def __init__(self, **kwargs):
+                built.append(kwargs)
+
+        vlm._CLIENT_CACHE.clear()
+        self.addCleanup(vlm._CLIENT_CACHE.clear)
+        with mock.patch.object(openai, "OpenAI", FakeOpenAI):
+            first = vlm.create_openai_client(api_key="sk-test-1")
+            second = vlm.create_openai_client(api_key="sk-test-1")
+            other = vlm.create_openai_client(api_key="sk-test-1", base_url="https://openrouter.ai/api/v1")
+        self.assertIs(first, second)
+        self.assertIsNot(first, other)
+        self.assertEqual(len(built), 2)
 
 
 class ConfigurationTests(unittest.TestCase):

@@ -28,6 +28,7 @@ import io
 import json
 import os
 import re
+import threading
 import time
 from urllib.parse import urlparse
 import unicodedata
@@ -646,10 +647,32 @@ def _layout_api() -> tuple[type[Any], type[Any], Any]:
 
 
 def _clean_secret(value: Any) -> str | None:
+    """A setting as the code uses it: stripped, and without the quotes a
+    dashboard paste may carry (``"sk-or-..."`` typed into a secret field
+    reaches the process with its quotation marks, EL-188)."""
     if value is None:
         return None
     text = str(value).strip()
+    while len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1].strip()
     return text or None
+
+
+#: One SDK client per distinct configuration for the life of the process.
+#: Every client owns a connection pool; building a fresh one for each page
+#: and never closing it left hundreds of sockets open on a long run and
+#: starved the database and the object store of connections (EL-188).
+_CLIENT_CACHE: dict[tuple[Any, ...], Any] = {}
+_CLIENT_CACHE_LOCK = threading.Lock()
+
+
+def _cached_client(cache_key: tuple[Any, ...], factory: Any) -> Any:
+    with _CLIENT_CACHE_LOCK:
+        client = _CLIENT_CACHE.get(cache_key)
+        if client is None:
+            client = factory()
+            _CLIENT_CACHE[cache_key] = client
+        return client
 
 
 def _secret_from_mapping(secrets: Mapping[str, Any] | Any) -> str | None:
@@ -1021,11 +1044,14 @@ def create_gemini_client(
 
     if timeout_seconds <= 0:
         raise ValueError("timeout_seconds must be greater than zero.")
-    return genai.Client(
-        api_key=resolved_key,
-        # The Google SDK takes its request timeout in milliseconds.
-        http_options=genai_types.HttpOptions(
-            timeout=int(float(timeout_seconds) * 1000)
+    return _cached_client(
+        ("gemini", genai.Client, resolved_key, float(timeout_seconds)),
+        lambda: genai.Client(
+            api_key=resolved_key,
+            # The Google SDK takes its request timeout in milliseconds.
+            http_options=genai_types.HttpOptions(
+                timeout=int(float(timeout_seconds) * 1000)
+            ),
         ),
     )
 
@@ -1331,11 +1357,14 @@ def create_openai_client(
     options: dict[str, Any] = {}
     if _clean_secret(base_url):
         options["base_url"] = _clean_secret(base_url)
-    return OpenAI(
-        api_key=resolved_key,
-        timeout=float(timeout_seconds),
-        max_retries=int(max_retries),
-        **options,
+    return _cached_client(
+        ("openai", OpenAI, resolved_key, options.get("base_url"), float(timeout_seconds), int(max_retries)),
+        lambda: OpenAI(
+            api_key=resolved_key,
+            timeout=float(timeout_seconds),
+            max_retries=int(max_retries),
+            **options,
+        ),
     )
 
 
