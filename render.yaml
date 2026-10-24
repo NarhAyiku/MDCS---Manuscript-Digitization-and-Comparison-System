@@ -30,8 +30,17 @@ services:
 
     envVars:
       # sync: false means "prompt me, never store it in the repo".
-      - key: OPENAI_API_KEY
+      # The reader since 2026-10-24 (step 70): OpenRouter, openai/gpt-6-luna
+      # at about $0.0015 a page. The key begins "sk-or-"; a key from any
+      # other service in this slot is refused at start-up (EL-187).
+      - key: OPENROUTER_API_KEY
         sync: false
+      # OpenAI direct is the fallback only when this holds an OpenAI key
+      # ("sk-", not "sk-or-", not "AIza"). On 2026-10-24 the live service
+      # had a Gemini key here, so every direct read was refused (EL-187).
+      # Leave it unset rather than fill it with another service's key.
+      # - key: OPENAI_API_KEY
+      #   sync: false
       # Claude is out of the chain (owner direction, 2026-09-03): its account
       # has no credit, so every fallback paid a failed call before reaching
       # Gemini. Restore both lines here and on the Modal worker secret, and
@@ -44,11 +53,13 @@ services:
       # Which service reads a page, and which ones a failed page is retried
       # on. Only services with a key set above are actually tried.
       - key: MDCS_VLM_PROVIDER
-        value: openai
+        value: openrouter
       - key: MDCS_VLM_FALLBACK_PROVIDERS
         value: gemini
 
-      # Which model reads a page. This is the single largest cost decision
+      # Which OpenAI model reads a page when the provider is openai; the
+      # OpenRouter provider takes MDCS_OPENROUTER_VLM_MODEL instead (default
+      # openai/gpt-6-luna). This is the single largest cost decision
       # in MDCS and it must be set explicitly: page reading asks for the
       # high-accuracy model, whose built-in default is gpt-5.6-sol at about
       # 14.2 cents a page. gpt-5.6-terra reads the same page for about 3.7
