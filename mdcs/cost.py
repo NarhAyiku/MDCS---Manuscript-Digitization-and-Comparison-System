@@ -48,6 +48,13 @@ DEFAULT_MODEL_RATES: dict[str, tuple[float, float]] = {
     "gemini-3.5-flash-lite": (0.30, 2.50),
     "gemini-3.1-flash-lite": (0.25, 1.50),
     "gemini-4-argon": (2.0, 10.0),
+    # Through OpenRouter (openrouter.ai/api/v1/models, 2026-10-24): the ids
+    # carry the vendor prefix; Luna is the reader the shoot-out of that day
+    # chose (BUILD_STATUS step 69).
+    "openai/gpt-6-luna": (0.10, 0.50),
+    "google/gemini-3.8-flash": (0.825, 4.125),
+    "google/gemini-3.5-flash-lite": (0.30, 2.50),
+    "anthropic/claude-haiku-5.5": (0.10, 0.50),
 }
 
 #: Fallback per-page token shape, used only when this project has no saved
