@@ -1381,8 +1381,17 @@ def prepare_and_store(book_id: str) -> dict:
     if scoring:
         # Scores exist without anyone pressing anything: the viewer's
         # "look here" stops and the side-by-side read them off the rows.
+        # A build scores for an hour; a page re-read meanwhile starts a
+        # newer build, which writes its own record. This loop's notes must
+        # not overwrite that record with this build's — they did, and the
+        # page pointed at files the newer build had just removed (EL-184).
+        # So each note first checks the record is still this build's, and
+        # a superseded loop stops: the scores it saved stand per page, and
+        # the newer build's loop writes the rest.
         def note_progress(done: int, total: int) -> None:
             if done % SCORING_PROGRESS_EVERY == 0 and done < total:
+                if not _record_is_this_builds(book_id, stamp):
+                    raise _SupersededBuild()
                 record["fidelity_error"] = _scoring_progress(done, total)
                 _write_record_quietly(book_id, record)
 
@@ -1391,10 +1400,30 @@ def prepare_and_store(book_id: str) -> dict:
                 book_id, pdf=pdf, pdf_pages=pdf_pages, progress=note_progress
             )
             record["fidelity_error"] = ""
+        except _SupersededBuild:
+            return record
         except Exception as exc:
             record["fidelity_error"] = str(exc)[:1000]
-        _write_record_quietly(book_id, record)
+        if _record_is_this_builds(book_id, stamp):
+            _write_record_quietly(book_id, record)
     return record
+
+
+class _SupersededBuild(Exception):
+    """A newer build of the same book owns the record now."""
+
+
+def _record_is_this_builds(book_id: str, stamp: str) -> bool:
+    """Whether the book's record still points at this build's files.
+
+    An unreadable record is taken as this build's: the loss of a note is
+    nothing against a scoring stopped for a database hiccup.
+    """
+    try:
+        current = db.prepared_record(book_id) or {}
+    except Exception:
+        return True
+    return not current.get("stamp") or str(current.get("stamp")) == str(stamp)
 
 
 #: How many pages are scored between two notes of progress on the record.
