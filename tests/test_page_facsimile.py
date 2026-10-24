@@ -734,6 +734,174 @@ class PlannedIndexTests(unittest.TestCase):
         self.assertAlmostEqual(span("425")["bbox"][3], span("thereunder")["bbox"][3], delta=1.0)
 
 
+#: Part II, sheet 11 (folio viii, the Alphabetical Index of Cases
+#: Reported): the letter in the label, one case per line, as the reader
+#: carried it under prompt v7 (alignment left, nothing bold).
+CASES_11 = (
+    "Adzhaku v. Galenku ........................................................1553\n"
+    "Aidoo v Commissioner of Police (No.2) ........................................841\n"
+    "Aidoo v Commissioner of Police (No.3) ........................................850\n"
+    "Akainyah and Another v. the Republic .........................................1019"
+)
+
+
+def cases_item(label: str = "A", text: str = CASES_11, **changes) -> PageItem:
+    """A sheet-11 block as the draft carries it."""
+    return PageItem(
+        SPECIAL,
+        f"{label} {text}",
+        block_kind="special_passage",
+        role="list",
+        box=(0.166, 0.163, 0.675, 0.09),
+        label=label,
+        alignment="left",
+        lines=text.split("\n"),
+        **changes,
+    )
+
+
+def cases_page() -> BookDraft:
+    """Sheet 11 as one photographed page of a book."""
+    title = PageItem(
+        SECTION, "Alphabetical Index of Cases Reported", block_kind="page_header",
+        role="title", box=(0.272, 0.117, 0.456, 0.032),
+    )
+    entry = BookPageEntry(
+        page_id="p11",
+        name="0011-upload",
+        position=1,
+        printed_number=8,
+        display_number="viii",
+        number_source=NUMBER_PRINTED,
+        section=BODY,
+        items=[title, cases_item()],
+        has_reading=True,
+    )
+    return BookDraft(title="Sourcebook", author="", entries=[entry])
+
+
+def _cases_boxes(head_left: float, head_width: float, entry_left: float = 0.176):
+    """Measured lines for :func:`cases_item`: the letter's box first, then
+    one box per case, each from ``entry_left`` to the column's right."""
+    from mdcs.layout import LineBox
+
+    boxes = [
+        LineBox(x=head_left, y=0.163, width=head_width, height=0.012, baseline=0.172, x_height=0.005)
+    ]
+    for index in range(4):
+        y = 0.183 + index * 0.02
+        boxes.append(
+            LineBox(x=entry_left, y=y, width=0.835 - entry_left, height=0.012, baseline=y + 0.01, x_height=0.005)
+        )
+    return boxes
+
+
+class IndexLetterHeadTests(unittest.TestCase):
+    """The "A", "B", "C" over an alphabetical index are centred over the
+    column with the entries flush at its left edge, as the sheet 11
+    photograph prints them — unless the photograph's measured lines show
+    the heading elsewhere, when the measured edge wins (EL-183)."""
+
+    def test_a_letter_head_is_centred_and_its_entries_flush(self) -> None:
+        lines = page_facsimile.index_lines(cases_item())
+        self.assertEqual(
+            [(line.level, line.centred, line.heading) for line in lines],
+            [(0, True, True), (0, False, False), (0, False, False), (0, False, False), (0, False, False)],
+        )
+        self.assertEqual(lines[0].text, "A")
+        self.assertEqual(lines[1].pages, "1553")
+
+    def test_a_longer_heading_still_stands_flush_left_over_indented_entries(self) -> None:
+        label, text, box = SUBJECTS_739[0]
+        lines = page_facsimile.index_lines(subjects_item(label, text, box))
+        self.assertFalse(lines[0].centred)
+        self.assertEqual([line.level for line in lines], [0, 1, 2, 3])
+
+    def test_sub_entries_keep_their_levels_under_a_letter_head(self) -> None:
+        item = cases_item(
+            text="Akufo-Addo v. Quashie Idun ...............1086\n"
+            "  and Others .............................1090\n"
+            "Appiah v. Attorney-General ...............1423",
+        )
+        lines = page_facsimile.index_lines(item)
+        self.assertEqual(
+            [(line.level, line.text) for line in lines],
+            [
+                (0, "A"),
+                (0, "Akufo-Addo v. Quashie Idun"),
+                (1, "and Others"),
+                (0, "Appiah v. Attorney-General"),
+            ],
+        )
+
+    def test_a_measured_left_edge_wins_over_the_default(self) -> None:
+        # The photograph of another book: the letter flush with its
+        # entries, which are not indented under it.
+        flush = page_facsimile.index_lines(cases_item(line_boxes=_cases_boxes(0.176, 0.011)))
+        self.assertFalse(flush[0].centred)
+        self.assertEqual([line.level for line in flush], [0, 0, 0, 0, 0])
+        # The letter at the column's edge with the entries a step in.
+        indented = page_facsimile.index_lines(
+            cases_item(line_boxes=_cases_boxes(0.166, 0.011, entry_left=0.21))
+        )
+        self.assertFalse(indented[0].centred)
+        self.assertEqual([line.level for line in indented], [0, 1, 1, 1, 1])
+        # Sheet 11's "B" as measured: an 0.011-wide box at the column's centre.
+        centred = page_facsimile.index_lines(cases_item(line_boxes=_cases_boxes(0.500, 0.011)))
+        self.assertTrue(centred[0].centred)
+        self.assertEqual([line.level for line in centred], [0, 0, 0, 0, 0])
+        # Sheet 11's "A" as measured: one box per entry and none for the
+        # letter, so the measurement says nothing and the default decides.
+        unmeasured = page_facsimile.index_lines(
+            cases_item(line_boxes=_cases_boxes(0.500, 0.011)[1:])
+        )
+        self.assertTrue(unmeasured[0].centred)
+        self.assertEqual([line.level for line in unmeasured], [0, 0, 0, 0, 0])
+
+    def test_the_pdf_centres_the_letter_over_the_column(self) -> None:
+        import pymupdf
+
+        draft = cases_page()
+        measurer, _ = complete_book_export._reportlab_measurer(set())
+        metrics, _ = page_facsimile.plan_book(draft, measurer)
+        pdf = pymupdf.open(
+            stream=complete_book_export.complete_book_pdf_bytes(draft), filetype="pdf"
+        )
+        self.addCleanup(pdf.close)
+        page = next(page for page in pdf if "Adzhaku" in page.get_text())
+        spans = [
+            span
+            for block in page.get_text("dict")["blocks"]
+            for line in block.get("lines", [])
+            for span in line["spans"]
+            if span["text"].strip()
+        ]
+        letter = next(span for span in spans if span["text"].strip() == "A")
+        entry = next(span for span in spans if span["text"].startswith("Adzhaku"))
+        centre = metrics.left + metrics.measure / 2
+        self.assertAlmostEqual((letter["bbox"][0] + letter["bbox"][2]) / 2, centre, delta=1.0)
+        self.assertAlmostEqual(entry["bbox"][0], metrics.left, delta=1.0, msg="flush left")
+        self.assertGreater(entry["bbox"][1], letter["bbox"][3] - 1, "its own line")
+        number = next(span for span in spans if span["text"].strip() == "1553")
+        self.assertAlmostEqual(number["bbox"][2], metrics.left + metrics.measure, delta=1.0)
+
+    def test_word_centres_the_letter_paragraph(self) -> None:
+        import io
+
+        from docx import Document
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+        document = Document(
+            io.BytesIO(complete_book_export.complete_book_docx_bytes(cases_page()))
+        )
+        paragraphs = {p.text: p for p in document.paragraphs if p.text.strip()}
+        letter = paragraphs["A"]
+        self.assertEqual(letter.paragraph_format.alignment, WD_ALIGN_PARAGRAPH.CENTER)
+        entry = paragraphs["Adzhaku v. Galenku\t1553"]
+        self.assertEqual(entry.paragraph_format.alignment, WD_ALIGN_PARAGRAPH.LEFT)
+        self.assertFalse(entry.paragraph_format.left_indent, "flush with the column")
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
 
@@ -771,8 +939,6 @@ def measured_page(
     """A page whose one paragraph carries its printed lines and, when asked,
     the boxes those lines were measured in: full lines but the last, and
     the second line a little short, as set type is."""
-    from mdcs.layout import EmphasisSpan
-
     texts = LINE_TEXTS[:lines]
     boxes = [
         _line_box(
@@ -893,8 +1059,6 @@ class LineForLineTests(unittest.TestCase):
         near the foot of the page; its lines were pinned to the page edge
         on top of one another. Such a box's top is not believed: the block
         follows the one before it, at the book's pitch."""
-        from mdcs.layout import EmphasisSpan
-
         draft = measured_page(with_geometry=False)
         (entry,) = draft.entries
         texts = LINE_TEXTS[:5]
