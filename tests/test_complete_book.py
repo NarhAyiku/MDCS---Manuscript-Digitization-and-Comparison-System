@@ -748,6 +748,26 @@ class BookExportTests(_BookProjectMixin):
         payload = complete_book_pdf_bytes(draft)
         self.assertTrue(payload.startswith(b"%PDF"))
 
+    def test_pdf_embeds_every_font_it_names(self) -> None:
+        # Until 2026-10-24 every page's resources named Helvetica — the
+        # font reportlab opens a page in before the book's face is set —
+        # and that unembedded standard font fails a print house's or
+        # KDP's font check (EL-186). The finished PDF names only the
+        # embedded serif.
+        import pymupdf
+
+        self._build_sample_book()
+        draft = build_book_draft(self.store)
+        pdf = pymupdf.open(stream=complete_book_pdf_bytes(draft), filetype="pdf")
+        self.addCleanup(pdf.close)
+        for page in pdf:
+            for font in page.get_fonts(full=True):
+                name = font[3]
+                self.assertNotIn("Helvetica", name, f"page {page.number}: {name}")
+                # An embedded subset carries the six-letter tag; a standard
+                # font that was never embedded carries none.
+                self.assertRegex(name, r"^[A-Z]{6}\+", f"page {page.number}: {name}")
+
     def test_book_filename_is_the_books_own_name(self) -> None:
         # Until 2026-10-08 the name was a lower-case hyphenated slug
         # ("akan-mmebusɛm-a-reader.docx"). The owner asked for the actual

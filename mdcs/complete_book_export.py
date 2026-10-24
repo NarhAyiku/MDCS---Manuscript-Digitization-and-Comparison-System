@@ -64,7 +64,7 @@ import re
 #: Moved whenever the finished book would come out differently from the
 #: same readings — so a copy prepared in the cloud before the change is
 #: stale (``mdcs.cloud.db.content_stamp_from``) and is built again.
-FINISHED_BOOK_VERSION = "2026-10-24"
+FINISHED_BOOK_VERSION = "2026-10-24b"
 
 #: A printed line is condensed in Word when its natural width exceeds this
 #: share of the paragraph's width: the last few points are Word's own
@@ -2486,6 +2486,13 @@ def complete_book_pdf_bytes(
         author=draft.author or "MDCS E-Book Studio",
         subject=f"Digital edition of “{draft.full_name}”, page for page",
         creator="MDCS · E-Book Studio",
+        # reportlab opens every page in its base font (Helvetica) before
+        # the first flowable sets the book's face, and that one unembedded
+        # standard font then appears in every page's resources — a
+        # print-house or KDP font check fails a book over it. Opening in
+        # the embedded serif leaves no reference to a font that is not
+        # in the file (EL-186).
+        initialFontName=body_font,
     )
     frame = Frame(
         metrics.left,
