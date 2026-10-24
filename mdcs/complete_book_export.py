@@ -64,7 +64,7 @@ import re
 #: Moved whenever the finished book would come out differently from the
 #: same readings — so a copy prepared in the cloud before the change is
 #: stale (``mdcs.cloud.db.content_stamp_from``) and is built again.
-FINISHED_BOOK_VERSION = "2026-10-24b"
+FINISHED_BOOK_VERSION = "2026-10-24c"
 
 #: A printed line is condensed in Word when its natural width exceeds this
 #: share of the paragraph's width: the last few points are Word's own
@@ -908,6 +908,12 @@ def complete_book_docx_bytes(
         def slot(content) -> None:
             if content is None:
                 return
+            if isinstance(content, list):
+                for index, part in enumerate(content):
+                    if index:
+                        styled_run(paragraph, "    ", size=metrics.body_size * 0.95)
+                    slot(part)
+                return
             if isinstance(content, str):
                 styled_run(paragraph, content, size=metrics.body_size * 0.95)
                 return
@@ -955,11 +961,13 @@ def complete_book_docx_bytes(
                 side = side if side in target else "center"
                 if target[side] is None:
                     target[side] = spec.folio
+                elif side == "left":
+                    # The folio shares its corner with the running header
+                    # and the printed page sets them on one line, folio
+                    # first at the margin (EL-190).
+                    target[side] = [spec.folio, target[side]]
                 else:
-                    # The folio shares its corner with the running header:
-                    # the header keeps the corner, the folio takes the other.
-                    other = "right" if side == "left" else "left"
-                    target[other] = spec.folio
+                    target[side] = [target[side], spec.folio]
         for strip in (section.header, section.even_page_header):
             # A freshly added section clones the previous one's strips;
             # relink and unlink so this page gets strips of its own
