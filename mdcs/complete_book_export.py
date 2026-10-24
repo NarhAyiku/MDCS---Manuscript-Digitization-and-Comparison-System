@@ -892,8 +892,14 @@ def complete_book_docx_bytes(
         left: PlacedBlock | str | None = None,
         center: PlacedBlock | str | None = None,
         right: PlacedBlock | str | None = None,
+        hang: float = 0.0,
     ) -> None:
-        """One header or footer line with a left, centre and right slot."""
+        """One header or footer line with a left, centre and right slot.
+
+        ``hang`` (points) pulls the line's start that far into the left
+        margin, where a folio that shares the running head's line is
+        printed; the head itself then starts at the column (EL-190).
+        """
         paragraph = container.paragraphs[0]
         paragraph.text = ""
         for run in list(paragraph.runs):
@@ -902,8 +908,11 @@ def complete_book_docx_bytes(
             extra._element.getparent().remove(extra._element)
         paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
         stops = paragraph.paragraph_format.tab_stops
-        stops.add_tab_stop(Pt(metrics.measure / 2), WD_TAB_ALIGNMENT.CENTER)
-        stops.add_tab_stop(Pt(metrics.measure), WD_TAB_ALIGNMENT.RIGHT)
+        if hang > 0:
+            paragraph.paragraph_format.left_indent = Pt(-hang)
+            stops.add_tab_stop(Pt(hang), WD_TAB_ALIGNMENT.LEFT)
+        stops.add_tab_stop(Pt(metrics.measure / 2 + hang), WD_TAB_ALIGNMENT.CENTER)
+        stops.add_tab_stop(Pt(metrics.measure + hang), WD_TAB_ALIGNMENT.RIGHT)
 
         def slot(content) -> None:
             if content is None:
@@ -911,7 +920,10 @@ def complete_book_docx_bytes(
             if isinstance(content, list):
                 for index, part in enumerate(content):
                     if index:
-                        styled_run(paragraph, "    ", size=metrics.body_size * 0.95)
+                        if hang > 0:
+                            paragraph.add_run("\t")
+                        else:
+                            styled_run(paragraph, "    ", size=metrics.body_size * 0.95)
                     slot(part)
                 return
             if isinstance(content, str):
@@ -968,6 +980,13 @@ def complete_book_docx_bytes(
                     target[side] = [spec.folio, target[side]]
                 else:
                     target[side] = [target[side], spec.folio]
+        hang = 0.0
+        if (
+            spec.mode == _MODE_NORMAL
+            and spec.header is not None
+            and isinstance(head["left"], list)
+        ):
+            hang = float(getattr(spec.header, "folio_hang", 0.0) or 0.0)
         for strip in (section.header, section.even_page_header):
             # A freshly added section clones the previous one's strips;
             # relink and unlink so this page gets strips of its own
@@ -975,7 +994,11 @@ def complete_book_docx_bytes(
             strip.is_linked_to_previous = True
             strip.is_linked_to_previous = False
             write_strip(
-                strip, left=head["left"], center=head["center"], right=head["right"]
+                strip,
+                left=head["left"],
+                center=head["center"],
+                right=head["right"],
+                hang=hang,
             )
         for strip in (section.footer, section.even_page_footer):
             strip.is_linked_to_previous = True
@@ -2083,10 +2106,13 @@ def complete_book_pdf_bytes(
             baseline = (
                 header_baseline if strip == "top" else 0.55 * metrics.bottom
             )
+            # A folio that shares the head's line may hang in the margin,
+            # where the page prints it (EL-190).
+            hang = float(getattr(header, "folio_hang", 0.0) or 0.0) if strip == "top" else 0.0
             if side == "left":
-                canvas.drawString(metrics.left, baseline, folio)
+                canvas.drawString(max(metrics.left - hang, 0.2 * inch), baseline, folio)
             elif side == "right":
-                canvas.drawRightString(metrics.right, baseline, folio)
+                canvas.drawRightString(min(metrics.right + hang, page_width - 0.2 * inch), baseline, folio)
             else:
                 canvas.drawCentredString(page_width / 2, baseline, folio)
         canvas.restoreState()

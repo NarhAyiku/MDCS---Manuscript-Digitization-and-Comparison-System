@@ -1197,13 +1197,51 @@ class SharedFolioLineTests(unittest.TestCase):
         return BookDraft(title="Measured", author="", entries=[entry])
 
     def test_a_left_folio_pushes_a_left_head_after_it(self) -> None:
-        metrics, layouts = page_facsimile.plan_book(self._draft("top_left", "left"), half_em)
+        # The head's measured box starts well inside the column: the
+        # folio is printed inside the column too, so the head moves.
+        draft = self._draft("top_left", "left")
+        draft.entries[0].running_header.box = (BLOCK_LEFT + 0.08, 0.06, 0.39, 0.0175)
+        metrics, layouts = page_facsimile.plan_book(draft, half_em)
         (layout,) = layouts.values()
         head = layout.running_header
         self.assertIsNotNone(head)
         folio_width = half_em("1814", 0.95 * metrics.body_size, False, False)
         self.assertGreater(head.x, folio_width)
         self.assertLess(head.x + head.width, metrics.measure + 0.01)
+
+    def test_a_head_measured_at_the_column_keeps_it_and_hangs_the_folio(self) -> None:
+        # Sourcebook p.1095: "1814" out in the margin, the head starting
+        # where the column starts. The head's own box begins at the
+        # column's left, so the folio hangs instead of pushing the head.
+        draft = self._draft("top_left", "left")
+        entry = draft.entries[0]
+        entry.running_header.box = (BLOCK_LEFT, 0.06, 0.47, 0.0175)
+        metrics, layouts = page_facsimile.plan_book(draft, half_em)
+        (layout,) = layouts.values()
+        head = layout.running_header
+        self.assertEqual(head.x, 0.0)
+        self.assertEqual(head.width, metrics.measure)
+        folio_width = half_em("1814", 0.95 * metrics.body_size, False, False)
+        self.assertGreater(head.folio_hang, folio_width)
+
+    def test_the_word_header_hangs_the_folio_in_the_margin(self) -> None:
+        import io
+        from docx import Document as read_document
+        from mdcs.complete_book_export import complete_book_docx_bytes
+
+        draft = self._draft("top_left", "left")
+        draft.entries[0].running_header.box = (BLOCK_LEFT, 0.06, 0.47, 0.0175)
+        document = read_document(io.BytesIO(complete_book_docx_bytes(draft)))
+        hung = [
+            section.header.paragraphs[0]
+            for section in document.sections
+            if section.header.paragraphs
+            and "A Sourcebook" in section.header.paragraphs[0].text
+        ]
+        self.assertTrue(hung)
+        paragraph = hung[0]
+        self.assertTrue(paragraph.text.startswith("1814\t"))
+        self.assertLess(paragraph.paragraph_format.left_indent.pt, 0)
 
     def test_a_folio_in_the_other_corner_leaves_the_head_at_the_margin(self) -> None:
         metrics, layouts = page_facsimile.plan_book(self._draft("top_right", "left"), half_em)

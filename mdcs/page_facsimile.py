@@ -283,6 +283,10 @@ class PlacedBlock:
     #: place, from the photograph's measured geometry. The renderers then
     #: draw these lines at their baselines instead of flowing ``runs``.
     printed: list[PlacedLine] | None = None
+    #: A running head only: how far (points) left of the margin the folio
+    #: that shares its line hangs, 0 when the folio sits at the margin and
+    #: the head starts after it (EL-190).
+    folio_hang: float = 0.0
 
     @property
     def index_step(self) -> float:
@@ -2214,6 +2218,23 @@ def _layout_pass(
     return layout
 
 
+def _box_starts_at_column(
+    item: PageItem, side: str, page_left: float, page_width: float
+) -> bool:
+    """True when the head's measured box begins at the column's own edge
+    on ``side`` — the folio that shares its line is then outside it."""
+    box = item.box
+    if box is None or page_width <= 0:
+        return False
+    try:
+        x, _, width, _ = (float(value) for value in box)
+    except (TypeError, ValueError):
+        return False
+    if side == "left":
+        return abs(x - page_left) <= EDGE_SHARE * page_width
+    return abs((x + width) - (page_left + page_width)) <= EDGE_SHARE * page_width
+
+
 def _running_header(
     entry: BookPageEntry,
     metrics: BookMetrics,
@@ -2250,20 +2271,28 @@ def _running_header(
     # after it (EL-190). The PDF paints the folio at the margin itself.
     x = 0.0
     width = metrics.measure
+    hang = 0.0
     folio = str(getattr(entry, "printed_label", "") or "").strip()
     strip, _, side = str(getattr(entry, "folio_position", "") or "").partition("_")
     if folio and strip == "top" and side == align and side in ("left", "right"):
         folio_size = round(0.95 * metrics.body_size, 2)
         room = measure(folio, folio_size, False, False) + FOLIO_GAP_EM * size
-        width = max(metrics.measure - room, 0.3 * metrics.measure)
-        if side == "left":
-            x = round(room, 2)
+        if _box_starts_at_column(item, side, page_left_units, page_width_units):
+            # The head's own measured box starts at the column's edge, so
+            # the folio is printed out in the margin: the head keeps the
+            # column and the folio hangs beside it.
+            hang = round(room, 2)
+        else:
+            width = max(metrics.measure - room, 0.3 * metrics.measure)
+            if side == "left":
+                x = round(room, 2)
     lines = count_lines(item.text, size, width, measure)
     return PlacedBlock(
         item=item,
         kind=KIND_HEADING,
         x=x,
         width=round(width, 2),
+        folio_hang=hang,
         top=round(top, 2),
         height=round(lines * leading, 2),
         size=size,
