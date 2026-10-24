@@ -17,10 +17,12 @@ from mdcs.vlm import (
     CropReading,
     CropVerification,
     DEFAULT_GEMINI_VLM_MODEL,
+    DEFAULT_OPENROUTER_VLM_MODEL,
     DEFAULT_VLM_MODEL,
     EXTRACTION_INSTRUCTIONS,
     EXTRACTION_TASK,
     HIGH_ACCURACY_VLM_MODEL,
+    OPENROUTER_BASE_URL,
     VERIFICATION_INSTRUCTIONS,
     VLMIncompleteResponseError,
     VLMParseError,
@@ -30,7 +32,9 @@ from mdcs.vlm import (
     process_manuscript_vlm,
     resolve_gemini_api_key,
     resolve_openai_api_key,
+    resolve_openrouter_api_key,
     select_gemini_vlm_model,
+    select_openrouter_vlm_model,
     select_vlm_fallback_providers,
     select_vlm_model,
     select_vlm_provider,
@@ -1214,6 +1218,7 @@ class KeyBelongsToItsServiceTests(unittest.TestCase):
 
     def _only(self, **named: str) -> dict[str, str]:
         cleared = {
+            "OPENROUTER_API_KEY": "",
             "OPENAI_API_KEY": "",
             "ANTHROPIC_API_KEY": "",
             "GEMINI_API_KEY": "",
@@ -1430,3 +1435,228 @@ class OtherHostTests(unittest.TestCase):
         self.assertFalse(kwargs["text"]["format"]["strict"])
         self.assertNotIn("verbosity", json.dumps(kwargs["text"]))
         parse.assert_not_called()
+
+
+class OpenRouterProviderTests(unittest.TestCase):
+    """OpenRouter is its own provider, not an OpenAI key and base URL
+    overwritten in the environment: the owner's chosen reader (step 69)
+    with the OpenAI fallback left standing."""
+
+    OPENROUTER_SHAPED = "sk-or-v1-" + "x" * 40
+    OPENAI_SHAPED = "sk-proj-" + "x" * 40
+
+    def _only(self, **named: str) -> dict[str, str]:
+        cleared = {
+            "OPENROUTER_API_KEY": "",
+            "OPENAI_API_KEY": "",
+            "ANTHROPIC_API_KEY": "",
+            "GEMINI_API_KEY": "",
+            "GOOGLE_API_KEY": "",
+            "MDCS_VLM_PROVIDER": "",
+            "MDCS_VLM_FALLBACK_PROVIDERS": "",
+            "MDCS_INHOUSE_READER_APP": "",
+        }
+        cleared.update(named)
+        return cleared
+
+    def _response(self, text: str):
+        return SimpleNamespace(
+            status="completed",
+            output_text=text,
+            output_parsed=None,
+            model=DEFAULT_OPENROUTER_VLM_MODEL,
+            id="or_test",
+            usage=SimpleNamespace(input_tokens=5, output_tokens=7, total_tokens=12),
+        )
+
+    def _client(self, create: Mock) -> SimpleNamespace:
+        parse = Mock(side_effect=AssertionError("parse must not be used on OpenRouter"))
+        return SimpleNamespace(
+            base_url=OPENROUTER_BASE_URL,
+            responses=SimpleNamespace(create=create, parse=parse),
+        )
+
+    def test_key_resolution_and_issuer(self) -> None:
+        from mdcs.vlm import key_issuer
+
+        with patch.dict(os.environ, self._only()):
+            self.assertIsNone(resolve_openrouter_api_key(None, secrets={}))
+            self.assertEqual(
+                resolve_openrouter_api_key(None, secrets={"OPENROUTER_API_KEY": " k "}),
+                "k",
+            )
+            self.assertEqual(
+                resolve_openrouter_api_key(
+                    None, secrets={"openrouter": {"api_key": "nested"}}
+                ),
+                "nested",
+            )
+        with patch.dict(os.environ, self._only(OPENROUTER_API_KEY="from-env")):
+            self.assertEqual(resolve_openrouter_api_key(secrets={}), "from-env")
+        self.assertEqual(key_issuer(self.OPENROUTER_SHAPED), "openrouter")
+        self.assertEqual(key_issuer(self.OPENAI_SHAPED), "openai")
+
+    def test_an_openrouter_key_under_the_openai_name_routes_to_openrouter(self) -> None:
+        with patch.dict(os.environ, self._only(OPENAI_API_KEY=self.OPENROUTER_SHAPED)):
+            self.assertIsNone(resolve_openai_api_key(secrets={}))
+            self.assertEqual(
+                resolve_openrouter_api_key(secrets={}), self.OPENROUTER_SHAPED
+            )
+            self.assertEqual(select_vlm_provider(secrets={}), "openrouter")
+
+    def test_model_default_is_overridable(self) -> None:
+        with patch.dict(os.environ, {"MDCS_OPENROUTER_VLM_MODEL": ""}):
+            self.assertEqual(
+                select_openrouter_vlm_model(), DEFAULT_OPENROUTER_VLM_MODEL
+            )
+            self.assertEqual(select_openrouter_vlm_model(" x/y "), "x/y")
+        with patch.dict(os.environ, {"MDCS_OPENROUTER_VLM_MODEL": "or-test"}):
+            self.assertEqual(select_openrouter_vlm_model(), "or-test")
+
+    def test_provider_is_explicit_or_preferred_when_its_key_is_present(self) -> None:
+        with patch.dict(os.environ, self._only(MDCS_VLM_PROVIDER="openrouter")):
+            self.assertEqual(select_vlm_provider(secrets={}), "openrouter")
+        with patch.dict(
+            os.environ,
+            self._only(
+                OPENROUTER_API_KEY=self.OPENROUTER_SHAPED,
+                OPENAI_API_KEY=self.OPENAI_SHAPED,
+            ),
+        ):
+            # Both keys present: OpenRouter reads, OpenAI stays the fallback.
+            self.assertEqual(select_vlm_provider(secrets={}), "openrouter")
+            self.assertEqual(
+                resolve_openai_api_key(secrets={}), self.OPENAI_SHAPED
+            )
+        with patch.dict(os.environ, self._only(OPENAI_API_KEY=self.OPENAI_SHAPED)):
+            self.assertEqual(select_vlm_provider(secrets={}), "openai")
+
+    def test_the_client_is_created_for_openrouter_with_its_own_key(self) -> None:
+        from mdcs import vlm
+
+        constructed = Mock(return_value=SimpleNamespace(base_url=OPENROUTER_BASE_URL))
+        with (
+            patch.dict(
+                os.environ,
+                self._only(
+                    OPENROUTER_API_KEY=self.OPENROUTER_SHAPED,
+                    OPENAI_API_KEY=self.OPENAI_SHAPED,
+                ),
+            ),
+            patch.dict("sys.modules", {"openai": SimpleNamespace(OpenAI=constructed)}),
+        ):
+            vlm.create_openrouter_client(secrets={})
+            vlm.create_openai_client(secrets={})
+        openrouter_call, openai_call = constructed.call_args_list
+        self.assertEqual(openrouter_call.kwargs["base_url"], OPENROUTER_BASE_URL)
+        self.assertEqual(openrouter_call.kwargs["api_key"], self.OPENROUTER_SHAPED)
+        self.assertNotIn("base_url", openai_call.kwargs)
+        self.assertEqual(openai_call.kwargs["api_key"], self.OPENAI_SHAPED)
+
+    def test_a_missing_key_names_openrouter(self) -> None:
+        from mdcs import vlm
+
+        with patch.dict(os.environ, self._only(OPENAI_API_KEY=self.OPENAI_SHAPED)):
+            with self.assertRaises(vlm.VLMConfigurationError) as caught:
+                vlm.create_openrouter_client(secrets={})
+        self.assertIn("OpenRouter", str(caught.exception))
+
+    def test_the_reading_goes_through_openrouter_and_says_so(self) -> None:
+        from mdcs import vlm
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "page.jpg"
+            sample_image(source)
+            create = Mock(return_value=self._response(json.dumps({"text": "Ɔdɔ"})))
+            client = self._client(create)
+            constructed = Mock(return_value=client)
+            with (
+                patch.dict(
+                    os.environ,
+                    self._only(OPENROUTER_API_KEY=self.OPENROUTER_SHAPED),
+                ),
+                patch.dict("sys.modules", {"openai": SimpleNamespace(OpenAI=constructed)}),
+                patch("mdcs.vlm._layout_api", side_effect=fake_document_layout_api),
+            ):
+                result = process_manuscript_vlm(
+                    source, provider="openrouter", secrets={}, verify_crops=False
+                )
+        self.assertEqual(constructed.call_args.kwargs["base_url"], OPENROUTER_BASE_URL)
+        self.assertEqual(constructed.call_args.kwargs["api_key"], self.OPENROUTER_SHAPED)
+        self.assertEqual(result.provider, "openrouter")
+        self.assertEqual(result.document.provider, "openrouter")
+        self.assertEqual(result.model_requested, DEFAULT_OPENROUTER_VLM_MODEL)
+        self.assertEqual(result.model_returned, DEFAULT_OPENROUTER_VLM_MODEL)
+        self.assertEqual(result.reasoning_effort, "low")
+        self.assertEqual(result.image_detail, "original")
+        self.assertEqual(result.usage["input_tokens"], 5)
+        kwargs = create.call_args.kwargs
+        self.assertEqual(kwargs["model"], DEFAULT_OPENROUTER_VLM_MODEL)
+        self.assertEqual(kwargs["reasoning"], {"effort": "low"})
+        self.assertEqual(kwargs["text"]["format"]["type"], "json_schema")
+        self.assertFalse(kwargs["text"]["format"]["strict"])
+        self.assertNotIn("verbosity", json.dumps(kwargs["text"]))
+        self.assertEqual(kwargs["input"][1]["content"][1]["detail"], "original")
+        client.responses.parse.assert_not_called()
+        self.assertIsInstance(result, vlm.VLMProcessingResult)
+
+    def test_high_accuracy_reads_at_medium_effort_with_the_same_model(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "page.jpg"
+            sample_image(source)
+            create = Mock(return_value=self._response(json.dumps({"text": "Ɛyɛ"})))
+            client = self._client(create)
+            with (
+                patch.dict(os.environ, self._only()),
+                patch("mdcs.vlm._layout_api", side_effect=fake_layout_api),
+            ):
+                result = process_manuscript_vlm(
+                    source,
+                    client=client,
+                    provider="openrouter",
+                    high_accuracy=True,
+                    secrets={},
+                )
+        self.assertEqual(result.reasoning_effort, "medium")
+        self.assertEqual(create.call_args.kwargs["reasoning"], {"effort": "medium"})
+        self.assertEqual(result.model_requested, DEFAULT_OPENROUTER_VLM_MODEL)
+        self.assertEqual(result.provider, "openrouter")
+
+    def test_diagnostics_and_fallbacks_know_the_provider(self) -> None:
+        with (
+            patch.dict(
+                os.environ,
+                self._only(
+                    OPENROUTER_API_KEY=self.OPENROUTER_SHAPED,
+                    OPENAI_API_KEY=self.OPENAI_SHAPED,
+                ),
+            ),
+            patch("mdcs.vlm.importlib.util.find_spec", return_value=object()),
+        ):
+            diagnostics = vlm_diagnostics(secrets={})
+            self.assertEqual(diagnostics["provider"], "openrouter")
+            self.assertEqual(diagnostics["model"], DEFAULT_OPENROUTER_VLM_MODEL)
+            self.assertTrue(diagnostics["ready"])
+            self.assertTrue(diagnostics["configured"])
+            self.assertNotIn(self.OPENROUTER_SHAPED, repr(diagnostics))
+            self.assertEqual(diagnostics["fallback_providers"][0], "openai")
+            self.assertNotIn("openrouter", diagnostics["fallback_providers"])
+            self.assertEqual(
+                select_vlm_fallback_providers("openai", secrets={})[0], "openrouter"
+            )
+        with patch.dict(
+            os.environ,
+            self._only(
+                OPENROUTER_API_KEY=self.OPENROUTER_SHAPED,
+                MDCS_VLM_FALLBACK_PROVIDERS="openrouter,none",
+            ),
+        ):
+            self.assertEqual(select_vlm_fallback_providers("openai", secrets={}), ())
+        with patch.dict(
+            os.environ,
+            self._only(OPENROUTER_API_KEY=self.OPENROUTER_SHAPED),
+        ):
+            with patch("mdcs.vlm.importlib.util.find_spec", return_value=None):
+                diagnostics = vlm_diagnostics(secrets={})
+            self.assertFalse(diagnostics["ready"])
+            self.assertIn("not installed", diagnostics["message"])

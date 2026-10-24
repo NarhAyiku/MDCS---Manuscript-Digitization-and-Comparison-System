@@ -104,6 +104,17 @@ the entry.
 - **Verified:** Full suite in the worktree: 1929 passed, 255 subtests, 0 failed (69 s). pyflakes clean on all 18 changed files. Read-only census against production at 15:20 GMT: every one of the 2,376 readings is unrecorded; behind by the rule: 21c849d4 757/757, c855c530 726/729, a1159938 747/747, 2782009f 0/862, 1f556cd2 0/19. No reads paid for, no production writes.
 - **Open / next:** PR to be opened from feature/reading-currency; owner merges. After the merge: open each older book and read the caption's count against the census; the re-read of 2,230 pages would cost about $37.91 at the quoted rate and starts only on the owner's click. The Modal workers must be redeployed for new readings to carry prompt_version (tasks.py writes document.model_dump).
 - **Records updated:** docs/ERROR_LEARNING.md EL-185; docs/BUILD_STATUS.md step 68; this entry.
+## S-119 — 2026-10-24 15:25 GMT — Claude — handoff
+
+- **Repository:** `feature/openrouter-provider` at `2986240` ("Merge pull request #89 from NarhAyiku/chore/shootout-openrouter"), working tree 8 modified
+- **Done:**
+  - Step 70: an openrouter provider in mdcs/vlm.py on feature/openrouter-provider — OPENROUTER_BASE_URL, DEFAULT_OPENROUTER_VLM_MODEL openai/gpt-6-luna (MDCS_OPENROUTER_VLM_MODEL overrides), OPENROUTER_API_KEY with issuer sk-or- judged before sk-, create_openai_client(base_url=) and create_openrouter_client, the OpenAI path recorded as provider openrouter on result and document, preferred in select_vlm_provider when its key is present, first in VLM_PROVIDERS, diagnostics branch; ACCURATE_AI_PROVIDERS, the evaluation machine names and the reviewer labels know it.
+  - Nine OpenRouter tests in tests/test_vlm.py; the four chain tests in tests/test_vlm_fallback.py and tests/test_reading_gate.py now record provider_name and see the OpenRouter attempt between OpenAI and Claude.
+  - One paid read, sourcebook 2782009f page 50 through the provider with nothing explicit: openai/gpt-6-luna, low effort, detail original, 7 blocks, 39 lines, gate clean, 32,868 input + 2,242 output tokens, $0.00486, 150 s.
+- **Verified:** .venv/bin/python -m pytest tests -q -p no:cacheprovider: 1909 passed, 255 subtests; pyflakes clean on the seven changed files
+- **Open / next:** Owner: OPENROUTER_API_KEY into the Modal secret mdcs-secrets, then redeploy the workers from a clean export; merge the PR (the agent does not merge). In the owner's .env the fallback list after openrouter is gemini only, so the OpenAI key there is not configured for OpenAI.
+- **Records updated:** docs/BUILD_STATUS.md row 70 and a 2026-10-24 work-in-flight paragraph
+
 ## S-118 — 2026-10-24 14:44 GMT — Claude — handoff
 
 - **Repository:** `fix/fidelity-find-the-paper` at `95a44a4` ("Find the paper before measuring a photographed page, so its desk, binding shadow, page edge, bleed-through, dust and skew are not read as text"), working tree clean

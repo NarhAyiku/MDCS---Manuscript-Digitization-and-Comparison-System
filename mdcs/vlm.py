@@ -73,9 +73,24 @@ DEFAULT_INHOUSE_READER_APP = "mdcs-reader"
 INHOUSE_READER_MODEL = "rednote-hilab/dots.mocr"
 INHOUSE_PROMPT_VERSION = "dots-mocr-v1"
 INHOUSE_MAX_LONG_EDGE = 3072
-VLMProvider = Literal["openai", "claude", "gemini", "inhouse"]
+#: The reader the owner chose on 2026-10-24 (BUILD_STATUS step 69):
+#: ``openai/gpt-6-luna`` through OpenRouter read the owner's own pages best
+#: and cheapest in the shoot-out — CER 0.0018 against the stored terra
+#: readings at \$1.69 per 1,104 pages, low reasoning effort, image detail
+#: "original". OpenRouter speaks OpenAI's Responses API at its own host, so
+#: the reading itself is the OpenAI path with another key and base URL
+#: (EL-180), named as its own provider so the OpenAI fallback stays intact.
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+DEFAULT_OPENROUTER_VLM_MODEL = "openai/gpt-6-luna"
+VLMProvider = Literal["openrouter", "openai", "claude", "gemini", "inhouse"]
 #: Every supported service, in the order a page is retried across them.
-VLM_PROVIDERS: tuple[VLMProvider, ...] = ("openai", "claude", "gemini", "inhouse")
+VLM_PROVIDERS: tuple[VLMProvider, ...] = (
+    "openrouter",
+    "openai",
+    "claude",
+    "gemini",
+    "inhouse",
+)
 VLM_PROMPT_VERSION = "mdcs-layout-v8-printed-lines"
 VERIFICATION_PROMPT_VERSION = "mdcs-crop-verification-v5-book-pages-hyphens"
 DEFAULT_MAX_OUTPUT_TOKENS = 16_000
@@ -744,23 +759,63 @@ def _configured_gemini_key(
         return None
 
 
+def _openrouter_secret_from_mapping(secrets: Mapping[str, Any] | Any) -> str | None:
+    try:
+        direct = _clean_secret(secrets.get("OPENROUTER_API_KEY"))
+    except (AttributeError, KeyError, TypeError):
+        direct = None
+    if direct:
+        return direct
+
+    try:
+        section = secrets.get("openrouter")
+        nested = _clean_secret(section.get("api_key")) if section else None
+    except (AttributeError, KeyError, TypeError):
+        nested = None
+    return nested
+
+
+def _configured_openrouter_key(
+    secrets: Mapping[str, Any] | Any | None = None,
+) -> str | None:
+    """What is filed under this service's name — environment, then secrets."""
+    environment = _clean_secret(os.environ.get("OPENROUTER_API_KEY"))
+    if environment:
+        return environment
+
+    if secrets is not None:
+        return _openrouter_secret_from_mapping(secrets)
+
+    try:
+        import streamlit as st
+
+        return _openrouter_secret_from_mapping(st.secrets)
+    except Exception:
+        return None
+
+
 #: What a key's first characters say about who issued it. OpenAI keys begin
-#: ``sk-`` (``sk-proj-`` for project keys), Anthropic's ``sk-ant-``, and
+#: ``sk-`` (``sk-proj-`` for project keys), Anthropic's ``sk-ant-``,
+#: OpenRouter's ``sk-or-`` (judged before the bare ``sk-``, so an OpenRouter
+#: key filed under ``OPENAI_API_KEY`` reads through OpenRouter), and
 #: Google's ``AIza``. A key of any other shape says nothing about itself and
 #: is believed under whatever name it was given.
 _KEY_ISSUERS: tuple[tuple[str, VLMProvider], ...] = (
     ("sk-ant-", "claude"),
+    ("sk-or-", "openrouter"),
     ("sk-", "openai"),
     ("AIza", "gemini"),
 )
 
 _VARIABLE_FOR: dict[VLMProvider, str] = {
+    "openrouter": "OPENROUTER_API_KEY",
     "openai": "OPENAI_API_KEY",
     "claude": "ANTHROPIC_API_KEY",
     "gemini": "GEMINI_API_KEY",
 }
 
 _SERVICE_NAME: dict[VLMProvider, str] = {
+    "openrouter": "OpenRouter",
     "openai": "OpenAI",
     "claude": "Claude (Anthropic)",
     "gemini": "Gemini (Google)",
@@ -780,6 +835,7 @@ def key_issuer(key: str | None) -> VLMProvider | None:
 
 
 _CONFIGURED_KEYS = {
+    "openrouter": _configured_openrouter_key,
     "openai": _configured_openai_key,
     "claude": _configured_claude_key,
     "gemini": _configured_gemini_key,
@@ -866,6 +922,29 @@ def resolve_gemini_api_key(
     ``GEMINI_API_KEY`` is read before ``GOOGLE_API_KEY``.
     """
     return _key_for("gemini", api_key, secrets)
+
+
+def resolve_openrouter_api_key(
+    api_key: str | None = None,
+    *,
+    secrets: Mapping[str, Any] | Any | None = None,
+) -> str | None:
+    """Resolve an OpenRouter key; see ``resolve_openai_api_key``.
+
+    ``OPENROUTER_API_KEY`` first; then an ``sk-or-`` key filed under another
+    service's name, which is how a key pasted into ``OPENAI_API_KEY`` still
+    reaches OpenRouter rather than being sent to OpenAI and refused.
+    """
+    return _key_for("openrouter", api_key, secrets)
+
+
+def select_openrouter_vlm_model(model: str | None = None) -> str:
+    """Choose an explicit OpenRouter model, a configured one, or the default."""
+    explicit = _clean_secret(model)
+    if explicit:
+        return explicit
+    configured = _clean_secret(os.environ.get("MDCS_OPENROUTER_VLM_MODEL"))
+    return configured or DEFAULT_OPENROUTER_VLM_MODEL
 
 
 def select_gemini_vlm_model(model: str | None = None) -> str:
@@ -983,10 +1062,14 @@ def select_vlm_provider(
     """Choose the active AI service for accurate page readings.
 
     An explicit argument or ``MDCS_VLM_PROVIDER`` wins; otherwise the
-    provider with a configured API key is used, preferring OpenAI when both
-    keys are present so an existing setup never changes silently. With no
-    key at all, the in-house reader is used when ``MDCS_INHOUSE_READER_APP``
-    names its Modal app.
+    provider with a configured API key is used. OpenRouter is preferred
+    whenever its key is present: it is the reader the owner chose on
+    2026-10-24 (step 69), so putting ``OPENROUTER_API_KEY`` in a worker's
+    secret is all that moves that worker's readings to it, and the OpenAI
+    key beside it stays the fallback. Then OpenAI, Claude and Gemini in
+    that order, so an existing setup never changes silently. With no key at
+    all, the in-house reader is used when ``MDCS_INHOUSE_READER_APP`` names
+    its Modal app.
     """
     explicit = _clean_secret(provider) or _clean_secret(
         os.environ.get("MDCS_VLM_PROVIDER")
@@ -999,6 +1082,8 @@ def select_vlm_provider(
             "MDCS_VLM_PROVIDER must be one of "
             f"{', '.join(VLM_PROVIDERS)}, not {explicit!r}."
         )
+    if resolve_openrouter_api_key(secrets=secrets):
+        return "openrouter"
     if resolve_openai_api_key(secrets=secrets):
         return "openai"
     if resolve_claude_api_key(secrets=secrets):
@@ -1082,7 +1167,16 @@ def vlm_diagnostics(
         provider = select_vlm_provider(secrets=secrets)
     except VLMConfigurationError:
         provider = "openai"
-    if provider == "claude":
+    if provider == "openrouter":
+        package_installed = importlib.util.find_spec("openai") is not None
+        configured = (
+            resolve_openrouter_api_key(api_key, secrets=secrets) is not None
+        )
+        selected_model = select_openrouter_vlm_model(model)
+        missing_key_message = (
+            "Add an OpenRouter API key to use online page reconstruction."
+        )
+    elif provider == "claude":
         package_installed = importlib.util.find_spec("anthropic") is not None
         configured = resolve_claude_api_key(api_key, secrets=secrets) is not None
         selected_model = select_claude_vlm_model(model)
@@ -1209,8 +1303,14 @@ def create_openai_client(
     secrets: Mapping[str, Any] | Any | None = None,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     max_retries: int = 2,
+    base_url: str | None = None,
 ) -> Any:
-    """Create an OpenAI client only when an online call is requested."""
+    """Create an OpenAI client only when an online call is requested.
+
+    ``base_url`` points the client at another host that speaks the same
+    API (OpenRouter); left unset, the SDK reads ``OPENAI_BASE_URL`` or
+    uses api.openai.com.
+    """
     resolved_key = resolve_openai_api_key(api_key, secrets=secrets)
     if not resolved_key:
         raise VLMConfigurationError(
@@ -1228,10 +1328,44 @@ def create_openai_client(
         raise ValueError("timeout_seconds must be greater than zero.")
     if max_retries < 0:
         raise ValueError("max_retries cannot be negative.")
+    options: dict[str, Any] = {}
+    if _clean_secret(base_url):
+        options["base_url"] = _clean_secret(base_url)
     return OpenAI(
         api_key=resolved_key,
         timeout=float(timeout_seconds),
         max_retries=int(max_retries),
+        **options,
+    )
+
+
+def create_openrouter_client(
+    *,
+    api_key: str | None = None,
+    secrets: Mapping[str, Any] | Any | None = None,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    max_retries: int = 2,
+) -> Any:
+    """An OpenAI-SDK client for OpenRouter: its key, its base URL.
+
+    The key is resolved by OpenRouter's rules (``OPENROUTER_API_KEY``, or an
+    ``sk-or-`` key filed under another name) and handed to
+    :func:`create_openai_client` explicitly, so the OpenAI lookup never
+    runs on it.
+    """
+    resolved_key = resolve_openrouter_api_key(api_key, secrets=secrets)
+    if not resolved_key:
+        raise VLMConfigurationError(
+            _wrong_service_hint("openrouter", secrets) or
+            "An OpenRouter API key is required for online page "
+            "reconstruction with the openrouter provider."
+        )
+    return create_openai_client(
+        api_key=resolved_key,
+        secrets=secrets,
+        timeout_seconds=timeout_seconds,
+        max_retries=max_retries,
+        base_url=OPENROUTER_BASE_URL,
     )
 
 
@@ -2979,14 +3113,22 @@ def _process_manuscript_openai(
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     auto_straighten: bool = True,
     language_hint: str | None = None,
+    provider_name: Literal["openai", "openrouter"] = "openai",
 ) -> VLMProcessingResult:
-    """Extract one page with the OpenAI Responses API."""
+    """Extract one page with the OpenAI Responses API.
+
+    ``provider_name`` names the service the reading is recorded under. The
+    ``openrouter`` provider is this same path with OpenRouter's key, base
+    URL and model: the client is created for that host when none is given,
+    and the result and the document both say ``openrouter``.
+    """
     selected_effort: ReasoningEffort = reasoning_effort or (
         "medium" if high_accuracy else "low"
     )
-    requested_model = select_vlm_model(
-        model,
-        high_accuracy=high_accuracy,
+    requested_model = (
+        select_openrouter_vlm_model(model)
+        if provider_name == "openrouter"
+        else select_vlm_model(model, high_accuracy=high_accuracy)
     )
     prepared = prepare_manuscript_image(
         image_path,
@@ -3016,15 +3158,20 @@ def _process_manuscript_openai(
         }
     )
 
-    active_client = (
-        client
-        if client is not None
-        else create_openai_client(
+    if client is not None:
+        active_client = client
+    elif provider_name == "openrouter":
+        active_client = create_openrouter_client(
             api_key=api_key,
             secrets=secrets,
             timeout_seconds=timeout_seconds,
         )
-    )
+    else:
+        active_client = create_openai_client(
+            api_key=api_key,
+            secrets=secrets,
+            timeout_seconds=timeout_seconds,
+        )
     request_started = time.perf_counter()
     request = dict(
         model=requested_model,
@@ -3118,7 +3265,7 @@ def _process_manuscript_openai(
             parsed,
             page_id=page_id or Path(image_path).stem,
             source_sha256=prepared.source_sha256,
-            provider="openai",
+            provider=provider_name,
             model=returned_model,
             prompt_version=VLM_PROMPT_VERSION,
         )
@@ -3191,7 +3338,7 @@ def _process_manuscript_openai(
             verification.crop_sha256 if verification else ()
         ),
         verification_error=verification_error,
-        provider="openai",
+        provider=provider_name,
         straighten_applied=prepared.straighten_applied,
         reading_gate=reading_gate,
     )
@@ -3203,6 +3350,11 @@ def _provider_is_configured(
     secrets: Mapping[str, Any] | Any | None = None,
 ) -> bool:
     """Whether ``provider`` has both its SDK installed and a key available."""
+    if provider == "openrouter":
+        return (
+            importlib.util.find_spec("openai") is not None
+            and resolve_openrouter_api_key(secrets=secrets) is not None
+        )
     if provider == "claude":
         return (
             importlib.util.find_spec("anthropic") is not None
@@ -3376,6 +3528,27 @@ def process_manuscript_vlm(
                 max_long_edge=max_long_edge,
                 auto_straighten=auto_straighten,
             )
+        if active_provider == "openrouter":
+            return _process_manuscript_openai(
+                image_path,
+                page_id=page_id,
+                client=use_client,
+                api_key=api_key if active_provider == selected_provider else None,
+                secrets=secrets,
+                model=model if active_provider == selected_provider else None,
+                high_accuracy=high_accuracy,
+                image_detail=image_detail,
+                reasoning_effort=effort,
+                rotation=rotation,
+                max_long_edge=max_long_edge,
+                max_output_tokens=max_output_tokens,
+                verify_crops=verify_crops,
+                max_verification_crops=max_verification_crops,
+                timeout_seconds=timeout_seconds,
+                auto_straighten=auto_straighten,
+                language_hint=language_hint,
+                provider_name="openrouter",
+            )
         return _process_manuscript_openai(
             image_path,
             page_id=page_id,
@@ -3453,6 +3626,8 @@ __all__ = [
     "HIGH_ACCURACY_VLM_MODEL",
     "DEFAULT_CLAUDE_VLM_MODEL",
     "DEFAULT_GEMINI_VLM_MODEL",
+    "DEFAULT_OPENROUTER_VLM_MODEL",
+    "OPENROUTER_BASE_URL",
     "CLAUDE_MAX_LONG_EDGE",
     "GEMINI_MAX_LONG_EDGE",
     "DEFAULT_INHOUSE_READER_APP",
@@ -3485,15 +3660,18 @@ __all__ = [
     "resolve_openai_api_key",
     "resolve_claude_api_key",
     "resolve_gemini_api_key",
+    "resolve_openrouter_api_key",
     "select_vlm_model",
     "select_claude_vlm_model",
     "select_gemini_vlm_model",
+    "select_openrouter_vlm_model",
     "select_vlm_provider",
     "select_vlm_fallback_providers",
     "select_inhouse_reader_app",
     "inhouse_reader_configured",
     "vlm_diagnostics",
     "create_openai_client",
+    "create_openrouter_client",
     "create_claude_client",
     "create_gemini_client",
     "prepare_manuscript_image",

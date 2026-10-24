@@ -65,6 +65,7 @@ LOCAL_SYSTEM = "local_tesseract"
 #: produced by one of these is not ground truth.
 _MACHINE_NAMES = {
     "openai",
+    "openrouter",
     "gpt",
     "gpt-5",
     "gpt-5.6-sol",
