@@ -393,7 +393,12 @@ class RetryLadderTests(unittest.TestCase):
         remaining = {"openai": openai_rejects}
 
         def openai(image_path, **kwargs):
-            calls.append(("openai", kwargs["reasoning_effort"]))
+            # The same path serves OpenRouter under its own name; here that
+            # host is down, so the ladder is seen reaching Claude.
+            name = kwargs.get("provider_name", "openai")
+            calls.append((name, kwargs["reasoning_effort"]))
+            if name == "openrouter":
+                raise vlm.VLMRequestError("openrouter is down")
             if remaining["openai"] > 0:
                 remaining["openai"] -= 1
                 raise vlm.VLMReadingRejectedError("The reading repeats itself.")
@@ -420,7 +425,13 @@ class RetryLadderTests(unittest.TestCase):
         calls: list[tuple[str, str]] = []
         result = self._run(calls, openai_rejects=2)
         self.assertEqual(
-            calls, [("openai", "medium"), ("openai", "high"), ("claude", "medium")]
+            calls,
+            [
+                ("openai", "medium"),
+                ("openai", "high"),
+                ("openrouter", "medium"),
+                ("claude", "medium"),
+            ],
         )
         self.assertIs(result, mock.sentinel.claude_result)
 
@@ -435,7 +446,10 @@ class RetryLadderTests(unittest.TestCase):
         result = self._run(
             calls, openai_rejects=2, environ={"MDCS_READING_GATE": "off"}
         )
-        self.assertEqual(calls, [("openai", "medium"), ("claude", "medium")])
+        self.assertEqual(
+            calls,
+            [("openai", "medium"), ("openrouter", "medium"), ("claude", "medium")],
+        )
         self.assertIs(result, mock.sentinel.claude_result)
 
     def test_with_failover_off_the_first_verdict_is_surfaced(self) -> None:

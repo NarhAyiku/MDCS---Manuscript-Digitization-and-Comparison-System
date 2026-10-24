@@ -9,11 +9,14 @@ import mdcs.vlm as vlm
 
 
 class ProviderFallbackTests(unittest.TestCase):
+    """With every service configured the chain runs in ``VLM_PROVIDERS``
+    order: OpenRouter (the OpenAI path under its own name) comes first."""
+
     def test_openai_failure_retries_on_claude(self) -> None:
         calls: list[str] = []
 
         def failing_openai(image_path, **kwargs):
-            calls.append("openai")
+            calls.append(kwargs.get("provider_name", "openai"))
             raise vlm.VLMRequestError("service unavailable")
 
         def working_claude(image_path, **kwargs):
@@ -27,7 +30,7 @@ class ProviderFallbackTests(unittest.TestCase):
             mock.patch.object(vlm, "select_vlm_provider", return_value="openai"),
         ):
             result = vlm.process_manuscript_vlm("page.jpg")
-        self.assertEqual(calls, ["openai", "claude"])
+        self.assertEqual(calls, ["openai", "openrouter", "claude"])
         self.assertIs(result, mock.sentinel.claude_result)
 
     def test_claude_failure_falls_through_to_gemini(self) -> None:
@@ -35,7 +38,7 @@ class ProviderFallbackTests(unittest.TestCase):
 
         def failing(name):
             def call(image_path, **kwargs):
-                calls.append(name)
+                calls.append(kwargs.get("provider_name", name))
                 raise vlm.VLMRequestError(f"{name} is down")
 
             return call
@@ -56,7 +59,7 @@ class ProviderFallbackTests(unittest.TestCase):
             mock.patch.object(vlm, "select_vlm_provider", return_value="openai"),
         ):
             result = vlm.process_manuscript_vlm("page.jpg")
-        self.assertEqual(calls, ["openai", "claude", "gemini"])
+        self.assertEqual(calls, ["openai", "openrouter", "claude", "gemini"])
         self.assertIs(result, mock.sentinel.gemini_result)
 
     def test_the_configured_order_decides_which_service_is_tried_first(

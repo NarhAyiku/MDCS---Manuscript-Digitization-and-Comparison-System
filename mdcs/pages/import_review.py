@@ -102,6 +102,7 @@ from mdcs.vlm import (
 
 #: Service names as a reviewer should read them in the workspace.
 _PROVIDER_LABELS = {
+    "openrouter": "OpenRouter",
     "openai": "OpenAI",
     "claude": "Claude",
     "gemini": "Gemini",
