@@ -294,7 +294,9 @@ class _Extraction:
 
 
 def _document_layout_api():
-    def convert(extraction, *, page_id, source_sha256, provider, model):
+    def convert(
+        extraction, *, page_id, source_sha256, provider, model, prompt_version=None
+    ):
         document = _document([_block("body-0001", extraction.text)])
         return document.model_copy(
             update={
@@ -302,6 +304,7 @@ def _document_layout_api():
                 "source_sha256": source_sha256,
                 "provider": provider,
                 "model": model,
+                "prompt_version": prompt_version,
             }
         )
 

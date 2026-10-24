@@ -63,6 +63,26 @@ DEFAULT_MODEL_RATES: dict[str, tuple[float, float]] = {
 FALLBACK_INPUT_TOKENS = 5_900
 FALLBACK_OUTPUT_TOKENS = 2_100
 
+#: What one page costs to read again under the current reader, in US dollars,
+#: as a flat figure for the cloud book page's "read those pages again" offer
+#: (EL-185). Measured on 2026-10-24: Gemini 3.8 Flash through OpenRouter came
+#: to 1.7 cents a page over the sourcebook's 828-page re-read; Google direct,
+#: with its fixed image tokens, about 0.9 cents. The dearer route is quoted,
+#: so the figure shown is the most the re-read should cost, not the least.
+#: It is a quote, not a meter: the bill is whatever the provider charges.
+REREAD_USD_PER_PAGE = 0.017
+
+
+def reread_estimate_usd(pages: int) -> float:
+    """What re-reading ``pages`` pages should cost, at the quoted rate."""
+    return max(0, int(pages)) * REREAD_USD_PER_PAGE
+
+
+def format_usd(amount: float) -> str:
+    """``$0.37``, ``$14.08``: dollars and cents, never more precision."""
+    return f"${amount:,.2f}"
+
+
 #: How far a page can stray from the typical page, as a multiplier on the
 #: typical cost. Derived from the spread between the 10th and 90th percentile
 #: of the same measured sample.

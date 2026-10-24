@@ -524,7 +524,9 @@ class FakeDatabase:
         page = self.pages[(book_id, int(page_number))]
         page.update(
             {
-                "status": "failed",
+                # The real statement: a page that holds a reading goes back
+                # to done with the error beside it (EL-185).
+                "status": "done" if page.get("document") is not None else "failed",
                 "error": error[:2000],
                 "image_key": image_key or page["image_key"],
                 "completed_at": datetime.now(timezone.utc).isoformat(),
@@ -579,6 +581,52 @@ class FakeDatabase:
                 "updated_at": datetime.now(timezone.utc),
             }
         )
+
+    def reading_census(self, book_id: str) -> dict[str | None, int]:
+        counted: dict[str | None, int] = {}
+        for key, page in self.pages.items():
+            if key[0] != book_id or page["status"] != "done":
+                continue
+            document = page.get("document") or {}
+            reader = document.get("prompt_version") if isinstance(document, dict) else None
+            counted[reader] = counted.get(reader, 0) + 1
+        return counted
+
+    def pages_behind_reader(self, book_id: str, current=None) -> list[int]:
+        if current is None:
+            from mdcs.vlm import VLM_PROMPT_VERSION
+
+            current = VLM_PROMPT_VERSION
+        behind = []
+        for key, page in sorted(self.pages.items()):
+            if key[0] != book_id or page["status"] != "done":
+                continue
+            document = page.get("document") or {}
+            reader = document.get("prompt_version") if isinstance(document, dict) else None
+            if (reader or "") == current:
+                continue
+            blocks = document.get("blocks") or [] if isinstance(document, dict) else []
+            # The real statement's shape rule for a versionless reading: a
+            # block with alignment, or no block but folios, is current.
+            if reader is None and (
+                any(block.get("alignment") is not None for block in blocks)
+                or not any(block.get("kind") != "page_number" for block in blocks)
+            ):
+                continue
+            behind.append(key[1])
+        return behind
+
+    def requeue_pages(self, book_id: str, page_numbers) -> int:
+        changed = 0
+        for number in sorted({int(n) for n in page_numbers}):
+            page = self.pages.get((book_id, number))
+            if page is None or page["status"] not in {"done", "failed"}:
+                continue
+            page["status"] = "pending"
+            page["error"] = None
+            page["updated_at"] = datetime.now(timezone.utc)
+            changed += 1
+        return changed
 
     def book_progress(self, book_id: str) -> real_db.BookProgress:
         rows = [page for key, page in self.pages.items() if key[0] == book_id]

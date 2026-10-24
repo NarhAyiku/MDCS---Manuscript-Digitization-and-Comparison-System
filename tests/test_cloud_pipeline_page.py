@@ -355,6 +355,149 @@ class DownloadTests(ConfiguredTests):
         self.assertIn("not offered for download", app.error[0].value)
 
 
+class ReadingCurrencyTests(DownloadTests):
+    """Pages read by an older reader are counted, priced and offered again (EL-185)."""
+
+    def open_book(self, book_id: str) -> AppTest:
+        app = AppTest.from_function(page_script, default_timeout=30)
+        app.session_state["cloud_open_book_id"] = book_id
+        app.run()
+        self.assertEqual(list(app.exception), [])
+        return app
+
+    def reread_buttons(self, app: AppTest) -> list:
+        return [
+            button for button in app.button if button.label.startswith("Read ")
+            and button.label.endswith(" again")
+            and "could not be read" not in button.label
+        ]
+
+    def test_a_page_read_before_the_version_was_recorded_is_counted_and_priced(
+        self,
+    ) -> None:
+        from mdcs.cost import REREAD_USD_PER_PAGE
+        from mdcs.vlm import VLM_PROMPT_VERSION
+
+        book_id = self.a_read_book()  # its document carries no prompt_version
+        app = self.open_book(book_id)
+        captions = [caption.value for caption in app.caption]
+        said = [c for c in captions if "before the reader learned" in c]
+        self.assertEqual(len(said), 1, captions)
+        self.assertIn("1 page was read before the reader learned italics", said[0])
+        self.assertIn(VLM_PROMPT_VERSION, said[0])
+        self.assertIn(f"${REREAD_USD_PER_PAGE:,.2f}", said[0])
+        buttons = self.reread_buttons(app)
+        self.assertEqual([b.label for b in buttons], ["Read that page again"])
+        # Nothing was sent back by merely looking.
+        self.assertEqual(self.database.pages[(book_id, 1)]["status"], "done")
+        self.assertEqual(self.database.books[book_id]["status"], "complete")
+
+    def test_pressing_the_button_requeues_the_pages_and_restarts_the_book(
+        self,
+    ) -> None:
+        book_id = self.a_read_book()
+        app = self.open_book(book_id)
+        # The redraw after the click polls the stage machine, which in this
+        # harness has no workers to hand the book to; it is held still so
+        # the state the button left can be seen.
+        with patch.object(progress_view.ingest, "advance_book", return_value="left") as advanced:
+            self.reread_buttons(app)[0].click().run()
+        self.assertEqual(list(app.exception), [])
+        # The existing dispatch is what reads the pages: the redraw asked it.
+        self.assertTrue(advanced.called)
+        page = self.database.pages[(book_id, 1)]
+        self.assertEqual(page["status"], "pending")
+        # The old reading stays on the page until a new one is written.
+        self.assertEqual(page["text"], "Nkyerɛkyerɛmu a ɛdi kan.")
+        self.assertIsNotNone(page["document"])
+        self.assertEqual(self.database.books[book_id]["status"], "ready")
+        progress = self.database.book_progress(book_id)
+        self.assertEqual((progress.pending, progress.done), (1, 0))
+
+    def test_a_book_read_by_the_current_reader_is_offered_nothing(self) -> None:
+        from mdcs.vlm import VLM_PROMPT_VERSION
+
+        book_id = self.a_read_book()
+        page = self.database.pages[(book_id, 1)]
+        page["document"] = {**page["document"], "prompt_version": VLM_PROMPT_VERSION}
+        app = self.open_book(book_id)
+        self.assertFalse(
+            [c.value for c in app.caption if "before the reader learned" in c.value]
+        )
+        self.assertEqual(self.reread_buttons(app), [])
+
+    def test_a_versionless_reading_whose_blocks_are_aligned_is_current(
+        self,
+    ) -> None:
+        # The 2026-10-22 re-read of the sourcebook: no version recorded,
+        # but every block carries the alignment only the current reader
+        # writes. Nothing is offered for it.
+        book_id = self.a_read_book()
+        page = self.database.pages[(book_id, 1)]
+        blocks = [{**block, "alignment": "justify"} for block in page["document"]["blocks"]]
+        page["document"] = {**page["document"], "blocks": blocks}
+        self.assertIsNone(page["document"].get("prompt_version"))
+        app = self.open_book(book_id)
+        self.assertFalse(
+            [c.value for c in app.caption if "before the reader learned" in c.value]
+        )
+        self.assertEqual(self.reread_buttons(app), [])
+
+    def test_the_count_and_the_price_speak_of_many_pages(self) -> None:
+        from mdcs.cloud import db as cloud_db
+        from mdcs.cost import reread_estimate_usd
+
+        book_id = self.a_read_book()
+        self.database.create_page_stubs(
+            book_id,
+            [
+                cloud_db.PageStub(page_number=n, source_key=f"k{n}", source_index=0)
+                for n in (2, 3)
+            ],
+        )
+        for n in (2, 3):
+            self.database.write_page_result(
+                book_id=book_id,
+                page_number=n,
+                text="Krataa",
+                # Text without alignment and without a version: an old
+                # reading. (A page of folios only would count as current.)
+                document={
+                    "schema_version": 1,
+                    "blocks": [
+                        {"id": "b", "kind": "body_paragraph", "order": 0, "text": "Krataa"}
+                    ],
+                },
+                word_count=1,
+            )
+        self.database.set_book_status(book_id, "complete", total_pages=3)
+        app = self.open_book(book_id)
+        said = [c.value for c in app.caption if "before the reader learned" in c.value]
+        self.assertIn("3 pages were read before the reader learned", said[0])
+        self.assertIn(f"${reread_estimate_usd(3):,.2f}", said[0])
+        self.assertEqual(
+            [b.label for b in self.reread_buttons(app)], ["Read those 3 pages again"]
+        )
+
+    def test_a_failed_re_read_keeps_the_old_reading_and_shows_as_read(self) -> None:
+        book_id = self.a_read_book()
+        self.database.requeue_pages(book_id, [1])
+        self.database.mark_page_running(book_id, 1)
+        self.database.write_page_failure(
+            book_id=book_id, page_number=1, error="the service timed out"
+        )
+        page = self.database.pages[(book_id, 1)]
+        self.assertEqual(page["status"], "done")
+        self.assertEqual(page["text"], "Nkyerɛkyerɛmu a ɛdi kan.")
+        self.assertEqual(self.database.book_progress(book_id).done, 1)
+        self.database.set_book_status(book_id, "complete")
+        app = self.open_book(book_id)
+        warnings = " ".join(w.value for w in app.warning)
+        self.assertIn("could not be read again", warnings)
+        self.assertIn("the service timed out", warnings)
+        self.assertIn("earlier reading is kept", warnings)
+
+
 class AddingToABookTests(DownloadTests):
     """A finished book must be able to take the pages it is missing.
 

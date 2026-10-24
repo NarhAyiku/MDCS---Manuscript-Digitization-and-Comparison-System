@@ -52,6 +52,7 @@ from mdcs.complete_book import (  # noqa: E402
     TocEntry,
 )
 from mdcs.layout import LayoutBlock, LayoutDocument  # noqa: E402
+from mdcs.vlm import VLM_PROMPT_VERSION  # noqa: E402
 from mdcs.pages import cloud_pipeline  # noqa: E402
 
 SIGN_OFF = "I have read these notes and checked the pages they name"
@@ -95,10 +96,13 @@ class GateCase(unittest.TestCase):
         unclear_on: tuple[int, ...] = (),
         failed: tuple[int, ...] = (),
         status: str = "complete",
+        behind: tuple[int, ...] = (),
     ) -> str:
         """A read book. ``unclear_on`` plants a ``⟦unclear⟧`` in those sheets,
         which the assembler turns into a ``[...]`` and a note on the sheet;
-        ``failed`` leaves those sheets with no reading at all."""
+        ``failed`` leaves those sheets with no reading at all; ``behind``
+        leaves those sheets' readings without the reader's version, as every
+        page read before 2026-10-06 is (EL-185)."""
         book_id = self.database.create_book(title="Kasa Bi")
         self.database.create_page_stubs(
             book_id,
@@ -124,6 +128,7 @@ class GateCase(unittest.TestCase):
                 provider="openai",
                 model="gpt-5.6-terra",
                 created_at="2026-08-30T00:00:00+00:00",
+                prompt_version=None if n in behind else VLM_PROMPT_VERSION,
                 blocks=[
                     LayoutBlock(
                         id=f"b{n}", kind="body_paragraph", order=0, text=text
@@ -424,6 +429,29 @@ class FilenameTests(GateCase):
             self.names_offered(lambda: self.sign_off(app, book_id, False)),
             ["Kasa Bi-draft.docx", "Kasa Bi-draft.pdf"],
         )
+
+    def test_a_book_with_a_page_behind_the_reader_is_only_ever_a_draft(
+        self,
+    ) -> None:
+        # EL-185: a reading fix never reached this page. The review says so
+        # as a thing to check, and the files stay a draft whatever is ticked.
+        book_id = self.a_book(pages=3, behind=(2,))
+        app = self.open(book_id)
+        notes = self.notes(app)
+        self.assertIn("1 page was read before the reader learned italics", notes)
+        self.assertIn(VLM_PROMPT_VERSION, notes)
+        self.assertIn("Needs your eyes", notes)
+        self.assertIn(
+            "1 page read by an older reader keep these files a draft",
+            " ".join(caption.value for caption in app.caption),
+        )
+        self.prepare(app)
+        self.assertEqual(
+            self.names_offered(lambda: self.sign_off(app, book_id)),
+            ["Kasa Bi-draft.docx", "Kasa Bi-draft.pdf"],
+        )
+        for download in self.downloads(app):
+            self.assertIn("read by an older reader", download.proto.help)
 
     def test_a_book_with_an_unread_page_is_only_ever_a_draft(self) -> None:
         book_id = self.a_book(pages=3, failed=(2,), status="failed")

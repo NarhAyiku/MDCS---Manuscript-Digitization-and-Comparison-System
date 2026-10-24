@@ -483,6 +483,11 @@ class LayoutDocument(StrictModel):
     #: reading whose photograph could not be measured; the finished page
     #: is then set by the book's measurements rather than line for line.
     geometry: PageGeometry | None = None
+    #: Which version of the reader's instructions produced this reading
+    #: (``mdcs.vlm.VLM_PROMPT_VERSION`` at the time). None on a reading made
+    #: before the reader recorded it, which is treated as behind the
+    #: current reader: nothing can tell what it was taught (EL-185).
+    prompt_version: str | None = None
 
     @model_validator(mode="after")
     def validate_blocks(self) -> "LayoutDocument":
@@ -624,8 +629,14 @@ def extraction_to_document(
     provider: str = "openai",
     model: str = "unknown",
     created_at: str | None = None,
+    prompt_version: str | None = None,
 ) -> LayoutDocument:
-    """Convert an API response to stable, locally editable blocks."""
+    """Convert an API response to stable, locally editable blocks.
+
+    ``prompt_version`` names the reader instructions that produced the
+    extraction, so the stored reading can later be told from one made
+    under older instructions.
+    """
 
     section_values: dict[str, list[Any]] = {
         "page_header": extraction.page_header,
@@ -790,6 +801,7 @@ def extraction_to_document(
         created_at=created_at or _utc_now(),
         warnings=extraction.warnings,
         blocks=blocks,
+        prompt_version=prompt_version,
     )
 
 

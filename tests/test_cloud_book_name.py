@@ -24,6 +24,7 @@ from test_cloud_publication_gate import GateCase  # noqa: E402
 from mdcs.cloud import db as cloud_db  # noqa: E402
 from mdcs.cloud import store_adapter, tasks  # noqa: E402
 from mdcs.layout import BoundingBox, LayoutBlock, LayoutDocument  # noqa: E402
+from mdcs.vlm import VLM_PROMPT_VERSION  # noqa: E402
 from mdcs.pages import cloud_pipeline  # noqa: E402
 
 DISPLAY_TITLE = "Gyandoh & Griffiths’ Sourcebook of the Constitutional Law of Ghana"
@@ -52,6 +53,7 @@ def title_page_document(page_id: str) -> LayoutDocument:
         provider="openai",
         model="gpt-5.6-terra",
         created_at="2026-08-30T00:00:00+00:00",
+        prompt_version=VLM_PROMPT_VERSION,
         blocks=[
             _block("t", 0, "GYANDOH & GRIFFITHS’\nSOURCEBOOK OF THE\nCONSTITUTIONAL LAW OF GHANA", 0.075),
             _block("e", 1, "Second Edition", 0.018),
@@ -92,6 +94,7 @@ class NamedBookCase(GateCase):
                 provider="openai",
                 model="gpt-5.6-terra",
                 created_at="2026-08-30T00:00:00+00:00",
+                prompt_version=VLM_PROMPT_VERSION,
                 blocks=[LayoutBlock(id="b2", kind="body_paragraph", order=0, text="The text of the book begins here and runs on.")],
             ),
             3: LayoutDocument(
@@ -101,6 +104,7 @@ class NamedBookCase(GateCase):
                 provider="openai",
                 model="gpt-5.6-terra",
                 created_at="2026-08-30T00:00:00+00:00",
+                prompt_version=VLM_PROMPT_VERSION,
                 blocks=[LayoutBlock(id="b3", kind="body_paragraph", order=0, text="It carries on to the end of the sheet.")],
             ),
         }

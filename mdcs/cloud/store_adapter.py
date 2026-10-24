@@ -49,7 +49,6 @@ from mdcs.core import (
     EBOOK_BATCH_KIND,
     MANIFEST_VERSION,
     PRODUCT_EBOOK,
-    ProjectDataError,
     ProjectStore,
     safe_display_name,
     utc_now,
@@ -198,6 +197,12 @@ class ReviewSummary:
     #: page keeps per version of the book; the order falls out of it free,
     #: and an order built any other way could disagree with the files.
     order: tuple[PageStop, ...] = ()
+    #: Read pages whose reading is not the current reader's (EL-185): read
+    #: before the reader recorded its version, or under an older one. Their
+    #: finished pages set as that older reader read them — no italics, no
+    #: alignment, no printed lines — so the files are a draft while any
+    #: remain.
+    pages_behind_reader: tuple[int, ...] = ()
 
     @property
     def draft_only(self) -> bool:
@@ -205,9 +210,11 @@ class ReviewSummary:
 
         A page with no reading is a gap in the book, and no amount of
         reading the notes closes it. Until it is read or retried the
-        edition is a draft, and is named as one.
+        edition is a draft, and is named as one. So is a book with pages
+        read by an older reader: a reading fix that never reached a page
+        is a page the finished book still gets wrong (EL-185).
         """
-        return self.failed_pages > 0
+        return self.failed_pages > 0 or bool(self.pages_behind_reader)
 
     @property
     def has_anything_to_say(self) -> bool:
@@ -863,7 +870,26 @@ def _where(entry: Any) -> str:
     return f"sheet {int(getattr(entry, 'position', 0) or 0)} ({entry.name})"
 
 
-def review_of(draft: Any) -> ReviewSummary:
+#: The sentence that names pages read by an older reader (EL-185). A
+#: ``check`` notice, because only the person can decide whether to pay for
+#: the re-read; the page offers the button and the price.
+def behind_reader_notice(pages: Sequence[int], reader: str) -> Notice:
+    count = len(pages)
+    one = count == 1
+    return Notice(
+        f"{count:,} {'page was' if one else 'pages were'} read before the "
+        "reader learned italics, alignment and printed lines "
+        f"(reader {reader}); {'it sets' if one else 'they set'} as plain "
+        "roman. “Read those pages again” on this page brings "
+        f"{'it' if one else 'them'} up to date.",
+        tier=NOTICE_CHECK,
+        details=tuple(f"Page {number}" for number in pages),
+    )
+
+
+def review_of(
+    draft: Any, *, behind_reader: Sequence[int] = (), reader: str = ""
+) -> ReviewSummary:
     """Reduce an assembled draft to the facts a person should see first.
 
     Pure: given the same draft it says the same thing, and nothing is
@@ -871,8 +897,16 @@ def review_of(draft: Any) -> ReviewSummary:
     be tested on a draft built in memory, and so the page's wording is
     tested against a known set of counts rather than against whatever the
     assembler happens to find in a fixture.
+
+    ``behind_reader`` is the list of read pages whose reading is not the
+    current reader's (``db.pages_behind_reader``), named here as a thing
+    to check and carried on the summary for the draft rule (EL-185).
     """
     entries = list(draft.included_entries)
+    behind = tuple(int(number) for number in behind_reader)
+    notices = list(draft.notices)
+    if behind:
+        notices.append(behind_reader_notice(behind, reader or "current"))
     warned = [
         (_where(entry), _first_words(entry))
         for entry in entries
@@ -882,7 +916,7 @@ def review_of(draft: Any) -> ReviewSummary:
     return ReviewSummary(
         # Kept as they are, not passed through str(): a Notice is a str
         # that also knows its weight, and str() would forget it.
-        notices=list(draft.notices),
+        notices=notices,
         warned_pages=warned,
         unreadable_places=sum(int(entry.unreadable_spans) for entry in entries),
         failed_pages=int(draft.unread_count),
@@ -893,6 +927,7 @@ def review_of(draft: Any) -> ReviewSummary:
             contents_pages if (draft.regenerate_toc and draft.toc) else 0
         ),
         order=tuple(reading_order(draft)),
+        pages_behind_reader=behind,
     )
 
 
@@ -912,8 +947,13 @@ def book_review(book_id: str) -> ReviewSummary:
     be built, and the page says so instead of offering a button that would
     fail later.
     """
+    from mdcs.vlm import VLM_PROMPT_VERSION
+
+    behind = db.pages_behind_reader(book_id, VLM_PROMPT_VERSION)
     with load_cloud_book(book_id) as store:
-        return review_of(book_draft(store))
+        return review_of(
+            book_draft(store), behind_reader=behind, reader=VLM_PROMPT_VERSION
+        )
 
 
 #: What a file is called while nobody has confirmed the review. A reader
@@ -952,6 +992,7 @@ __all__ = [
     "PageStop",
     "ReviewSummary",
     "IDENTITY_SHEETS",
+    "behind_reader_notice",
     "book_draft",
     "book_review",
     "cloud_book_docx",

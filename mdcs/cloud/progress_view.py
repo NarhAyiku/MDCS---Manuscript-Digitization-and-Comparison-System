@@ -431,6 +431,8 @@ def _page_caption(page: Mapping[str, Any]) -> str:
     words = page.get("word_count")
     unclear = page.get("unclear_count") or 0
     parts = [f"Page {number}"]
+    if page.get("error"):
+        parts.append("re-read failed, earlier reading kept")
     if words:
         parts.append(f"{int(words):,} words")
     if unclear:
@@ -787,6 +789,15 @@ def render_page_preview(
                 "the reason is cleared."
             )
             return
+        if page.get("status") == "done" and page.get("error"):
+            # The page was sent back to the reader and the second reading
+            # failed (EL-185): the earlier reading stands, and the person
+            # is told rather than left to wonder why the page is unchanged.
+            st.warning(
+                "This page could not be read again: "
+                + str(page.get("error"))
+                + " Its earlier reading is kept below."
+            )
         editing_key = _editing_key(page)
         editing = editable and bool(st.session_state.get(editing_key))
         index = (
@@ -1294,8 +1305,14 @@ def render_book_dashboard(
     flagged_pages: Collection[int] = (),
     finished: FinishedCopy | None = None,
     scores: Mapping[int, Mapping[str, Any]] | None = None,
+    under_counters: Callable[[Mapping[str, Any], db.BookProgress], None] | None = None,
 ) -> None:
     """Watch one book, live, and keep it moving while anyone is watching.
+
+    ``under_counters`` is drawn right after the Read / Being read / Could
+    not be read counters, with the book row and the progress just counted:
+    the place for anything that qualifies those counts, such as how many of
+    the read pages an older reader read (EL-185).
 
     ``advance`` is what makes the upload panel's "you can close this tab"
     promise true in a deployment with no Modal and no cron: each poll asks
@@ -1427,6 +1444,8 @@ def render_book_dashboard(
             if said:
                 st.caption(said)
         render_progress(book, progress)
+        if under_counters is not None:
+            under_counters(book, progress)
 
         if editable:
             _render_whole_book(

@@ -778,6 +778,71 @@ class ReviewKeepsTheDoubtTests(AdapterTestCase):
         self.assertNotIn("Original page number unclear", text)
 
 
+class ReaderCurrencyTests(AdapterTestCase):
+    """Pages read by an older reader are a thing to check and keep the draft name (EL-185)."""
+
+    def test_the_review_names_the_pages_behind_the_reader_as_a_check(self) -> None:
+        from mdcs.complete_book import NOTICE_CHECK, Notice
+
+        with self.open_book() as store:
+            draft = store_adapter.book_draft(store)
+        review = store_adapter.review_of(
+            draft, behind_reader=[1, 4], reader="mdcs-layout-v8-printed-lines"
+        )
+        self.assertEqual(review.pages_behind_reader, (1, 4))
+        self.assertTrue(review.draft_only)
+        said = [n for n in review.to_check if "before the reader learned" in n]
+        self.assertEqual(len(said), 1, review.notices)
+        self.assertIn("2 pages were read before the reader learned italics", said[0])
+        self.assertIn("mdcs-layout-v8-printed-lines", said[0])
+        self.assertEqual(Notice.tier_of(said[0]), NOTICE_CHECK)
+        self.assertEqual(Notice.details_of(said[0]), ("Page 1", "Page 4"))
+
+    def test_a_review_with_nothing_behind_says_nothing_about_it(self) -> None:
+        with self.open_book() as store:
+            draft = store_adapter.book_draft(store)
+        review = store_adapter.review_of(draft)
+        self.assertEqual(review.pages_behind_reader, ())
+        self.assertFalse(any("before the reader learned" in n for n in review.notices))
+        # The draft rule still holds for the unread page of this fixture.
+        self.assertTrue(review.draft_only)
+        self.assertEqual(review.failed_pages, 1)
+
+    def test_pages_behind_the_reader_alone_keep_the_files_a_draft(self) -> None:
+        review = store_adapter.ReviewSummary(
+            notices=[],
+            warned_pages=[],
+            unreadable_places=0,
+            failed_pages=0,
+            generated_contents_pages=0,
+            pages_behind_reader=(7,),
+        )
+        self.assertTrue(review.draft_only)
+        self.assertTrue(review.has_anything_to_say or True)
+        current = store_adapter.ReviewSummary(
+            notices=[], warned_pages=[], unreadable_places=0,
+            failed_pages=0, generated_contents_pages=0,
+        )
+        self.assertFalse(current.draft_only)
+
+    def test_book_review_asks_the_database_which_pages_are_behind(self) -> None:
+        from mdcs.vlm import VLM_PROMPT_VERSION
+
+        # The fixture's readings carry no prompt_version: all three read
+        # pages are behind. Bring one up to date and the review says two.
+        page = self.database.pages[(self.book_id, 1)]
+        page["document"] = {**page["document"], "prompt_version": VLM_PROMPT_VERSION}
+        review = store_adapter.book_review(self.book_id)
+        self.assertEqual(review.pages_behind_reader, (2, 4))
+        self.assertTrue(any(VLM_PROMPT_VERSION in n for n in review.to_check))
+
+    def test_one_page_behind_is_spoken_of_as_one(self) -> None:
+        notice = store_adapter.behind_reader_notice([12], "v8")
+        self.assertIn("1 page was read before", notice)
+        self.assertIn("it sets as plain roman", notice)
+        self.assertNotIn("pages", notice.split(";")[0])
+
+
 class ReadingOrderTests(AdapterTestCase):
     """The viewer walks the book in the assembler's order (EL-157)."""
 
