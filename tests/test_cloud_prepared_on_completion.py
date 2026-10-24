@@ -37,6 +37,7 @@ from mdcs import exporters  # noqa: E402
 from mdcs.cloud import db as cloud_db  # noqa: E402
 from mdcs.cloud import ingest, objects, store_adapter, tasks  # noqa: E402
 from mdcs.layout import LayoutBlock, LayoutDocument  # noqa: E402
+from mdcs.vlm import VLM_PROMPT_VERSION  # noqa: E402
 from mdcs.pages import cloud_pipeline  # noqa: E402
 
 
@@ -67,6 +68,7 @@ def a_read_book(database: FakeDatabase, store: FakeObjectStore, *, pages: int = 
             provider="openai",
             model="gpt-5.6-terra",
             created_at="2026-08-30T00:00:00+00:00",
+            prompt_version=VLM_PROMPT_VERSION,
             blocks=[LayoutBlock(id=f"b{n}", kind="body_paragraph", order=0, text=text)],
         )
         image_key = objects.page_image_key(book_id, n)

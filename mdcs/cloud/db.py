@@ -1331,11 +1331,18 @@ def write_page_failure(
     The reading columns are untouched here. That is the same boundary the
     local pipeline keeps (see ``mdcs.reading``): a failure records a reason,
     never a guess, and never removes text somebody may already have read.
+
+    A page that already holds a reading — one sent back to the reader by
+    :func:`requeue_pages` whose second reading failed — goes back to
+    ``done`` with the failure in ``error`` (EL-185): the book keeps the
+    reading it had, and the page's caption says the re-read did not take.
+    A page with no reading is ``failed``, as before.
     """
     _execute(
         """
         update mdcs_pages
-           set status = 'failed',
+           set status = case when document is not null then 'done'
+                             else 'failed' end,
                error = %s,
                image_key = coalesce(%s, image_key),
                completed_at = now(),
@@ -1382,6 +1389,110 @@ def book_progress(book_id: str) -> BookProgress:
         review_blocks=int(row.get("review_blocks") or 0),
         review_pages=int(row.get("review_pages") or 0),
     )
+
+
+def reading_census(book_id: str) -> dict[str | None, int]:
+    """How many of the book's read pages each version of the reader produced.
+
+    Counted from the stored document's ``prompt_version`` (EL-185). ``None``
+    is a reading made before the reader recorded its version — every page
+    read through 2026-10-06, which the finished page sets as plain roman
+    because that reader was never asked for italics, alignment or printed
+    lines. One statement: the viewer may ask on every redraw.
+    """
+    rows = _execute(
+        """
+        select document->>'prompt_version' as reader,
+               count(*) as total
+          from mdcs_pages
+         where book_id = %s and status = 'done'
+         group by document->>'prompt_version'
+         order by total desc
+        """,
+        (book_id,),
+        fetch="all",
+    ) or []
+    return {row.get("reader"): int(row.get("total") or 0) for row in rows}
+
+
+def pages_behind_reader(
+    book_id: str, current: str | None = None
+) -> list[int]:
+    """The read pages whose reading is not the current reader's, in order.
+
+    ``current`` defaults to ``mdcs.vlm.VLM_PROMPT_VERSION``.
+
+    A reading with no recorded version — every page read before
+    2026-10-24 — is behind unless its shape proves otherwise. The proof
+    accepted is a block carrying ``alignment``: only the reader writes it
+    (the geometry backfill writes ``lines`` and ``geometry`` after the fact,
+    never alignment), the reader before 2026-10-01 had no such field, and
+    no cloud page was read between that reader and the current one (the
+    census of completion dates: 2026-09-30, then 2026-10-22). So an
+    aligned, versionless reading is a current reading; one without
+    alignment on any block, with text to align, is behind. A page whose
+    only blocks are folios has nothing alignment or italics could change
+    and is not behind. From now on every reading carries its version, so
+    this rule only ever speaks for the rows that exist today.
+    """
+    if current is None:
+        from mdcs.vlm import VLM_PROMPT_VERSION
+
+        current = VLM_PROMPT_VERSION
+    rows = _execute(
+        """
+        select page_number
+          from mdcs_pages
+         where book_id = %s
+           and status = 'done'
+           and coalesce(document->>'prompt_version', '') <> %s
+           and not (
+                document->>'prompt_version' is null
+                and (
+                    jsonb_path_exists(
+                        document, '$.blocks[*].alignment ? (@ != null)'
+                    )
+                    or not jsonb_path_exists(
+                        document, '$.blocks[*] ? (@.kind != "page_number")'
+                    )
+                )
+           )
+         order by page_number
+        """,
+        (book_id, current),
+        fetch="all",
+    ) or []
+    return [int(row["page_number"]) for row in rows]
+
+
+def requeue_pages(book_id: str, page_numbers: Sequence[int]) -> int:
+    """Send read pages back to the reader without losing what they hold.
+
+    Only ``status`` moves, to ``pending``, so :func:`pending_page_jobs`
+    offers them to the next run and :func:`book_progress` counts them as
+    waiting rather than read. ``text`` and ``document`` stay exactly as
+    they are: the old reading is on the page until a new one is written
+    over it, and a re-read that fails hands the page back to ``done`` with
+    its old reading (:func:`write_page_failure`). Returns how many pages
+    were sent back.
+    """
+    wanted = sorted({int(number) for number in page_numbers})
+    if not wanted:
+        return 0
+    changed = _execute(
+        """
+        update mdcs_pages
+           set status = 'pending',
+               error = null,
+               updated_at = now()
+         where book_id = %s
+           and page_number = any(%s)
+           and status in ('done', 'failed')
+        """,
+        (book_id, wanted),
+        fetch="rowcount",
+    )
+    return int(changed or 0)
 
 
 def completed_pages(
@@ -1620,6 +1731,9 @@ __all__ = [
     "planned_source_keys",
     "pending_page_jobs",
     "prepared_record",
+    "pages_behind_reader",
+    "reading_census",
+    "requeue_pages",
     "set_prepared",
     "save_page_correction",
     "set_book_sources",

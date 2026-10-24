@@ -118,6 +118,7 @@ def fake_document_layout_api():
         source_sha256: str,
         provider: str,
         model: str,
+        prompt_version: str | None = None,
     ) -> LayoutDocument:
         document = sample_document(extraction.text)
         return document.model_copy(
@@ -126,6 +127,7 @@ def fake_document_layout_api():
                 "source_sha256": source_sha256,
                 "provider": provider,
                 "model": model,
+                "prompt_version": prompt_version,
             }
         )
 
@@ -489,6 +491,79 @@ class FallbackSelectionTests(unittest.TestCase):
             with self.assertRaises(Exception) as caught:
                 select_vlm_fallback_providers("openai")
             self.assertIn("llama", str(caught.exception))
+
+
+class ReaderVersionTests(unittest.TestCase):
+    """Every reading says which reader produced it (EL-185)."""
+
+    def test_the_document_carries_the_reader_s_prompt_version(self) -> None:
+        from mdcs.vlm import VLM_PROMPT_VERSION
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "page.jpg"
+            sample_image(source)
+            response = SimpleNamespace(
+                status="completed",
+                output_parsed=FakeExtraction("A page"),
+                output=[],
+                id="resp_version",
+                model=DEFAULT_VLM_MODEL,
+                usage={"input_tokens": 10, "output_tokens": 20},
+            )
+            client = SimpleNamespace(
+                responses=SimpleNamespace(parse=Mock(return_value=response))
+            )
+            with patch(
+                "mdcs.vlm._layout_api", side_effect=fake_document_layout_api
+            ):
+                result = process_manuscript_vlm(source, client=client)
+        self.assertEqual(result.document.prompt_version, VLM_PROMPT_VERSION)
+        # What the cloud worker writes is the JSON dump, so the version
+        # must survive it: that is what the census reads back.
+        dumped = result.document.model_dump(mode="json")
+        self.assertEqual(dumped["prompt_version"], VLM_PROMPT_VERSION)
+
+    def test_a_reading_from_before_the_version_was_recorded_has_none(
+        self,
+    ) -> None:
+        document = sample_document("older")
+        self.assertIsNone(document.prompt_version)
+        self.assertIsNone(
+            LayoutDocument.model_validate(
+                document.model_dump(mode="json")
+            ).prompt_version
+        )
+
+    def test_extraction_to_document_passes_the_version_through(self) -> None:
+        from mdcs.layout import ManuscriptPageExtraction, extraction_to_document
+
+        extraction = ManuscriptPageExtraction.model_validate(
+            {
+                "schema_version": "1",
+                "page_number": None,
+                "page_number_position": "unknown",
+                "detected_languages": [],
+                "page_header": [],
+                "body_paragraphs": [],
+                "special_passages": [],
+                "footnotes": [],
+                "reconstructed_overlay_fragments": [],
+                "reading_order": [],
+                "warnings": [],
+            }
+        )
+        stamped = extraction_to_document(
+            extraction,
+            page_id="p",
+            source_sha256="a" * 64,
+            prompt_version="mdcs-layout-test",
+        )
+        self.assertEqual(stamped.prompt_version, "mdcs-layout-test")
+        self.assertIsNone(
+            extraction_to_document(
+                extraction, page_id="p", source_sha256="a" * 64
+            ).prompt_version
+        )
 
 
 class ResponseTests(unittest.TestCase):
