@@ -43,6 +43,9 @@ import unicodedata
 import uuid
 import threading
 import time
+from datetime import datetime, timedelta, timezone
+
+from mdcs.cloud.db import STALE_RUNNING_MINUTES
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -490,7 +493,30 @@ def _job_is_stale(job: PageJob) -> bool:
     if not row:
         return False
     status = str(row.get("status") or "").strip().lower()
+    if status == "running" and _running_too_long(row.get("started_at")):
+        # The worker that claimed it is gone (EL-191): the stale-running
+        # rule of ``pending_page_jobs`` offered the page again, and the
+        # skip of EL-189 must not hand it straight back to nobody.
+        return False
     return bool(status) and status not in _READABLE_STATES
+
+
+def _running_too_long(started_at: Any) -> bool:
+    """True when a page has been 'running' past ``STALE_RUNNING_MINUTES``,
+    or carries no start time to judge by."""
+    if started_at is None:
+        return True
+    if isinstance(started_at, str):
+        try:
+            started_at = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+        except ValueError:
+            return True
+    if not isinstance(started_at, datetime):
+        return True
+    if started_at.tzinfo is None:
+        started_at = started_at.replace(tzinfo=timezone.utc)
+    age = datetime.now(timezone.utc) - started_at
+    return age >= timedelta(minutes=STALE_RUNNING_MINUTES)
 
 
 def _summary(

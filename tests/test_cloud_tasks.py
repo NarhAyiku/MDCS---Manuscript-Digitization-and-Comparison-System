@@ -145,6 +145,32 @@ class StaleJobTests(TaskTestCase):
         self.assertFalse(again["skipped"])
         self.assertEqual(len(self.calls), 2)
 
+    def test_a_page_running_too_long_is_read_again(self) -> None:
+        # EL-191: the stale-running rule offered the page; the skip must
+        # not hand it back to a worker that is gone.
+        from datetime import datetime, timedelta, timezone
+
+        with self.reader(a_reading(f"{self.book_id}-p00001")):
+            tasks.process_page(self.job())
+            row = self.database.pages[(self.book_id, 1)]
+            row["status"] = "running"
+            row["started_at"] = datetime.now(timezone.utc) - timedelta(minutes=46)
+            again = tasks.process_page(self.job())
+        self.assertFalse(again["skipped"])
+        self.assertEqual(len(self.calls), 2)
+
+    def test_a_page_running_for_minutes_is_left_to_its_worker(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        with self.reader(a_reading(f"{self.book_id}-p00001")):
+            tasks.process_page(self.job())
+            row = self.database.pages[(self.book_id, 1)]
+            row["status"] = "running"
+            row["started_at"] = datetime.now(timezone.utc) - timedelta(minutes=5)
+            again = tasks.process_page(self.job())
+        self.assertTrue(again["skipped"])
+        self.assertEqual(len(self.calls), 1)
+
     def test_a_failed_page_is_read_again(self) -> None:
         with self.reader(a_reading(f"{self.book_id}-p00001")):
             tasks.process_page(self.job())
