@@ -79,6 +79,8 @@ SIZE_CEILING = 16.0
 #: each heading role is by convention.
 HEADING_RANGE = (1.0, 2.4)
 RUNNING_HEAD_RANGE = (0.7, 1.1)
+#: The gap between a folio and the running head that shares its line.
+FOLIO_GAP_EM = 1.6
 HEADING_SCALE = {"title": 1.6, "chapter": 1.4, "section": 1.15}
 #: Paragraphs shorter than this are too small to fix a type size reliably.
 FIT_MIN_WORDS = 25
@@ -281,6 +283,10 @@ class PlacedBlock:
     #: place, from the photograph's measured geometry. The renderers then
     #: draw these lines at their baselines instead of flowing ``runs``.
     printed: list[PlacedLine] | None = None
+    #: A running head only: how far (points) left of the margin the folio
+    #: that shares its line hangs, 0 when the folio sits at the margin and
+    #: the head starts after it (EL-190).
+    folio_hang: float = 0.0
 
     @property
     def index_step(self) -> float:
@@ -1287,13 +1293,60 @@ def _kind_of(item: PageItem) -> str:
     return KIND_PARAGRAPH
 
 
+#: How close to a margin (a share of the page's width) a measured block's
+#: edge must come to count as reaching it.
+EDGE_SHARE = 0.03
+#: How far from the page's centre a measured block's centre may sit and
+#: still be a centred block.
+CENTRE_SHARE = 0.04
+
+
+def _alignment_from_edges(
+    item: PageItem, page_left: float, page_width: float
+) -> str | None:
+    """Left, right or centre from the measured lines' edges; None when the
+    block was not measured or its lines reach both margins."""
+    boxes = item.line_boxes or []
+    if not boxes or page_width <= 0:
+        return None
+    try:
+        block_left = min(float(box.x) for box in boxes)
+        block_right = max(float(box.x) + float(box.width) for box in boxes)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    at_left = block_left <= page_left + EDGE_SHARE * page_width
+    at_right = block_right >= page_left + page_width - EDGE_SHARE * page_width
+    if at_left and at_right:
+        return None
+    if at_left:
+        return "left"
+    if at_right:
+        return "right"
+    centre = (block_left + block_right) / 2
+    if abs(centre - (page_left + page_width / 2)) < CENTRE_SHARE * page_width:
+        return "center"
+    return "left"
+
+
 def _inferred_alignment(
     item: PageItem,
     kind: str,
     page_left: float,
     page_width: float,
 ) -> str:
-    """Where the block sits on the page, from its own box when it has one."""
+    """Where the block sits on the page, from its own box when it has one.
+
+    The photograph outranks the reader's word (owner's rule, 2026-10-23):
+    when the block's printed lines were measured, their edges say where
+    it sits — a block that starts at the left margin and stops short of
+    the right one is set left however the reader labelled it (the
+    sourcebook's "Corrupt Practices (Prevention) Act, 1964", read as
+    centred, EL-190). Only a block whose lines reach both margins keeps
+    the reader's word, which there decides between justified and left.
+    """
+    from_edges = _alignment_from_edges(item, page_left, page_width)
+    if from_edges is not None:
+        return from_edges
     explicit = (item.alignment or "").lower()
     if explicit not in ("left", "center", "right", "justify"):
         # A reading saved before ``alignment`` existed carries a heading's
@@ -2165,6 +2218,23 @@ def _layout_pass(
     return layout
 
 
+def _box_starts_at_column(
+    item: PageItem, side: str, page_left: float, page_width: float
+) -> bool:
+    """True when the head's measured box begins at the column's own edge
+    on ``side`` — the folio that shares its line is then outside it."""
+    box = item.box
+    if box is None or page_width <= 0:
+        return False
+    try:
+        x, _, width, _ = (float(value) for value in box)
+    except (TypeError, ValueError):
+        return False
+    if side == "left":
+        return abs(x - page_left) <= EDGE_SHARE * page_width
+    return abs((x + width) - (page_left + page_width)) <= EDGE_SHARE * page_width
+
+
 def _running_header(
     entry: BookPageEntry,
     metrics: BookMetrics,
@@ -2195,12 +2265,34 @@ def _running_header(
     else:
         top = top0 - 2 * metrics.leading
     top = _clamp(top, 0.3 * INCH, top0 - 1.3 * metrics.leading)
-    lines = count_lines(item.text, size, metrics.measure, measure)
+    # A folio printed in the same corner of the top strip shares the
+    # header's line, as the verso pages of the sourcebook print "1814  A
+    # Sourcebook of …": the folio keeps the margin and the header starts
+    # after it (EL-190). The PDF paints the folio at the margin itself.
+    x = 0.0
+    width = metrics.measure
+    hang = 0.0
+    folio = str(getattr(entry, "printed_label", "") or "").strip()
+    strip, _, side = str(getattr(entry, "folio_position", "") or "").partition("_")
+    if folio and strip == "top" and side == align and side in ("left", "right"):
+        folio_size = round(0.95 * metrics.body_size, 2)
+        room = measure(folio, folio_size, False, False) + FOLIO_GAP_EM * size
+        if _box_starts_at_column(item, side, page_left_units, page_width_units):
+            # The head's own measured box starts at the column's edge, so
+            # the folio is printed out in the margin: the head keeps the
+            # column and the folio hangs beside it.
+            hang = round(room, 2)
+        else:
+            width = max(metrics.measure - room, 0.3 * metrics.measure)
+            if side == "left":
+                x = round(room, 2)
+    lines = count_lines(item.text, size, width, measure)
     return PlacedBlock(
         item=item,
         kind=KIND_HEADING,
-        x=0.0,
-        width=metrics.measure,
+        x=x,
+        width=round(width, 2),
+        folio_hang=hang,
         top=round(top, 2),
         height=round(lines * leading, 2),
         size=size,

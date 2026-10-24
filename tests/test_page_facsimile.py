@@ -1124,6 +1124,136 @@ class LineForLineTests(unittest.TestCase):
         self.assertEqual(target.text.count("\n"), len(LINE_TEXTS) - 1)
 
 
+class MeasuredEdgeAlignmentTests(unittest.TestCase):
+    """EL-190: the measured lines' edges outrank the reader's word."""
+
+    def _item(self, left: float, width: float, alignment: str) -> PageItem:
+        return PageItem(
+            SECTION,
+            "Corrupt Practices (Prevention) Act, 1964",
+            role="title",
+            alignment=alignment,
+            box=(left, 0.10, width, 0.017),
+            lines=["Corrupt Practices (Prevention) Act, 1964"],
+            line_boxes=[_line_box(0, left=left, width=width, top=0.10)],
+        )
+
+    def test_a_block_at_the_left_margin_is_left_whatever_the_reader_said(self) -> None:
+        item = self._item(0.205, 0.364, "center")
+        self.assertEqual(
+            page_facsimile._inferred_alignment(item, page_facsimile.KIND_HEADING, 0.2, 0.6),
+            "left",
+        )
+
+    def test_a_block_centred_on_the_page_is_centred(self) -> None:
+        item = self._item(0.32, 0.36, "left")
+        self.assertEqual(
+            page_facsimile._inferred_alignment(item, page_facsimile.KIND_HEADING, 0.2, 0.6),
+            "center",
+        )
+
+    def test_a_block_at_the_right_margin_is_right(self) -> None:
+        item = self._item(0.5, 0.29, "center")
+        self.assertEqual(
+            page_facsimile._inferred_alignment(item, page_facsimile.KIND_HEADING, 0.2, 0.6),
+            "right",
+        )
+
+    def test_lines_reaching_both_margins_keep_the_readers_word(self) -> None:
+        item = self._item(0.2, 0.6, "justify")
+        self.assertEqual(
+            page_facsimile._inferred_alignment(item, page_facsimile.KIND_PARAGRAPH, 0.2, 0.6),
+            "justify",
+        )
+
+
+class SharedFolioLineTests(unittest.TestCase):
+    """EL-190: a folio in the running head's corner shares its line — the
+    folio keeps the margin and the head starts after it."""
+
+    def _draft(self, folio_position: str, align: str) -> BookDraft:
+        draft = measured_page()
+        entry = draft.entries[0]
+        header = PageItem(
+            SECTION,
+            "A Sourcebook of the Constitutional Law of Ghana",
+            role="running_header",
+            alignment=align,
+            box=(BLOCK_LEFT, 0.06, 0.47, 0.0175),
+        )
+        entry = BookPageEntry(
+            page_id=entry.page_id,
+            name=entry.name,
+            position=entry.position,
+            printed_number=1814,
+            display_number="1814",
+            number_source=NUMBER_PRINTED,
+            section=BODY,
+            items=entry.items,
+            has_reading=True,
+            running_header=header,
+            folio_position=folio_position,
+        )
+        return BookDraft(title="Measured", author="", entries=[entry])
+
+    def test_a_left_folio_pushes_a_left_head_after_it(self) -> None:
+        # The head's measured box starts well inside the column: the
+        # folio is printed inside the column too, so the head moves.
+        draft = self._draft("top_left", "left")
+        draft.entries[0].running_header.box = (BLOCK_LEFT + 0.08, 0.06, 0.39, 0.0175)
+        metrics, layouts = page_facsimile.plan_book(draft, half_em)
+        (layout,) = layouts.values()
+        head = layout.running_header
+        self.assertIsNotNone(head)
+        folio_width = half_em("1814", 0.95 * metrics.body_size, False, False)
+        self.assertGreater(head.x, folio_width)
+        self.assertLess(head.x + head.width, metrics.measure + 0.01)
+
+    def test_a_head_measured_at_the_column_keeps_it_and_hangs_the_folio(self) -> None:
+        # Sourcebook p.1095: "1814" out in the margin, the head starting
+        # where the column starts. The head's own box begins at the
+        # column's left, so the folio hangs instead of pushing the head.
+        draft = self._draft("top_left", "left")
+        entry = draft.entries[0]
+        entry.running_header.box = (BLOCK_LEFT, 0.06, 0.47, 0.0175)
+        metrics, layouts = page_facsimile.plan_book(draft, half_em)
+        (layout,) = layouts.values()
+        head = layout.running_header
+        self.assertEqual(head.x, 0.0)
+        self.assertEqual(head.width, metrics.measure)
+        folio_width = half_em("1814", 0.95 * metrics.body_size, False, False)
+        self.assertGreater(head.folio_hang, folio_width)
+
+    def test_the_word_header_hangs_the_folio_in_the_margin(self) -> None:
+        import io
+        from docx import Document as read_document
+        from mdcs.complete_book_export import complete_book_docx_bytes
+
+        draft = self._draft("top_left", "left")
+        draft.entries[0].running_header.box = (BLOCK_LEFT, 0.06, 0.47, 0.0175)
+        document = read_document(io.BytesIO(complete_book_docx_bytes(draft)))
+        hung = [
+            section.header.paragraphs[0]
+            for section in document.sections
+            if section.header.paragraphs
+            and "A Sourcebook" in section.header.paragraphs[0].text
+        ]
+        self.assertTrue(hung)
+        paragraph = hung[0]
+        self.assertTrue(paragraph.text.startswith("1814\t"))
+        self.assertLess(paragraph.paragraph_format.left_indent.pt, 0)
+
+    def test_a_folio_in_the_other_corner_leaves_the_head_at_the_margin(self) -> None:
+        metrics, layouts = page_facsimile.plan_book(self._draft("top_right", "left"), half_em)
+        (layout,) = layouts.values()
+        self.assertEqual(layout.running_header.x, 0.0)
+
+    def test_a_bottom_folio_leaves_the_head_at_the_margin(self) -> None:
+        metrics, layouts = page_facsimile.plan_book(self._draft("bottom_center", "left"), half_em)
+        (layout,) = layouts.values()
+        self.assertEqual(layout.running_header.x, 0.0)
+
+
 class OlderReadingAlignmentTests(unittest.TestCase):
     """A reading saved before ``alignment`` existed keeps a heading's
     alignment in ``style`` (the cloud sourcebook's "Page", 2026-10-21)."""

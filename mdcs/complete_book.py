@@ -942,6 +942,14 @@ def _page_furniture(document: Any) -> tuple[PageItem | None, str]:
             and block.text.strip()
         ):
             header = _item_from_block(SECTION, block.text.strip(), block)
+            if _UNREADABLE_MARKER.search(header.text):
+                # A running head is presented like any other text: the
+                # reader's ⟦unclear⟧ becomes the reviewer's gap (EL-192).
+                header = replace(
+                    header,
+                    text=mark_unreadable(header.text)[0],
+                    emphasis=_mark_unreadable_spans(header.emphasis),
+                )
         elif block.kind == "page_number" and (block.style or "").startswith(
             "position:"
         ):

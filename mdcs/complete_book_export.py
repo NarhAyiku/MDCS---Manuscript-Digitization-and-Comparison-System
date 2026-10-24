@@ -64,7 +64,7 @@ import re
 #: Moved whenever the finished book would come out differently from the
 #: same readings — so a copy prepared in the cloud before the change is
 #: stale (``mdcs.cloud.db.content_stamp_from``) and is built again.
-FINISHED_BOOK_VERSION = "2026-10-24b"
+FINISHED_BOOK_VERSION = "2026-10-24c"
 
 #: A printed line is condensed in Word when its natural width exceeds this
 #: share of the paragraph's width: the last few points are Word's own
@@ -892,8 +892,14 @@ def complete_book_docx_bytes(
         left: PlacedBlock | str | None = None,
         center: PlacedBlock | str | None = None,
         right: PlacedBlock | str | None = None,
+        hang: float = 0.0,
     ) -> None:
-        """One header or footer line with a left, centre and right slot."""
+        """One header or footer line with a left, centre and right slot.
+
+        ``hang`` (points) pulls the line's start that far into the left
+        margin, where a folio that shares the running head's line is
+        printed; the head itself then starts at the column (EL-190).
+        """
         paragraph = container.paragraphs[0]
         paragraph.text = ""
         for run in list(paragraph.runs):
@@ -902,11 +908,23 @@ def complete_book_docx_bytes(
             extra._element.getparent().remove(extra._element)
         paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
         stops = paragraph.paragraph_format.tab_stops
-        stops.add_tab_stop(Pt(metrics.measure / 2), WD_TAB_ALIGNMENT.CENTER)
-        stops.add_tab_stop(Pt(metrics.measure), WD_TAB_ALIGNMENT.RIGHT)
+        if hang > 0:
+            paragraph.paragraph_format.left_indent = Pt(-hang)
+            stops.add_tab_stop(Pt(hang), WD_TAB_ALIGNMENT.LEFT)
+        stops.add_tab_stop(Pt(metrics.measure / 2 + hang), WD_TAB_ALIGNMENT.CENTER)
+        stops.add_tab_stop(Pt(metrics.measure + hang), WD_TAB_ALIGNMENT.RIGHT)
 
         def slot(content) -> None:
             if content is None:
+                return
+            if isinstance(content, list):
+                for index, part in enumerate(content):
+                    if index:
+                        if hang > 0:
+                            paragraph.add_run("\t")
+                        else:
+                            styled_run(paragraph, "    ", size=metrics.body_size * 0.95)
+                    slot(part)
                 return
             if isinstance(content, str):
                 styled_run(paragraph, content, size=metrics.body_size * 0.95)
@@ -955,11 +973,20 @@ def complete_book_docx_bytes(
                 side = side if side in target else "center"
                 if target[side] is None:
                     target[side] = spec.folio
+                elif side == "left":
+                    # The folio shares its corner with the running header
+                    # and the printed page sets them on one line, folio
+                    # first at the margin (EL-190).
+                    target[side] = [spec.folio, target[side]]
                 else:
-                    # The folio shares its corner with the running header:
-                    # the header keeps the corner, the folio takes the other.
-                    other = "right" if side == "left" else "left"
-                    target[other] = spec.folio
+                    target[side] = [target[side], spec.folio]
+        hang = 0.0
+        if (
+            spec.mode == _MODE_NORMAL
+            and spec.header is not None
+            and isinstance(head["left"], list)
+        ):
+            hang = float(getattr(spec.header, "folio_hang", 0.0) or 0.0)
         for strip in (section.header, section.even_page_header):
             # A freshly added section clones the previous one's strips;
             # relink and unlink so this page gets strips of its own
@@ -967,7 +994,11 @@ def complete_book_docx_bytes(
             strip.is_linked_to_previous = True
             strip.is_linked_to_previous = False
             write_strip(
-                strip, left=head["left"], center=head["center"], right=head["right"]
+                strip,
+                left=head["left"],
+                center=head["center"],
+                right=head["right"],
+                hang=hang,
             )
         for strip in (section.footer, section.even_page_footer):
             strip.is_linked_to_previous = True
@@ -1553,8 +1584,6 @@ def complete_book_pdf_bytes(
         regular_name = _registered_name("MDCSBookSerif", candidate["regular"])
         if not register(regular_name, candidate["regular"]):
             continue
-        if not covers(regular_name, required):
-            continue
         body_font = regular_name
         bold_font = (
             f"{regular_name}Bold"
@@ -1577,15 +1606,49 @@ def complete_book_pdf_bytes(
             else bold_font
         )
         break
-    if not body_font:
+    # The serif sets the book; only the characters it lacks are set in
+    # the Unicode-safe face, glyph by glyph. Until 2026-10-24 one such
+    # character cost the whole book its serif, its bold and its italic:
+    # two "⟦unclear⟧" markers in running heads set the 757-page Volume
+    # One in DejaVu Sans regular from cover to cover (EL-192).
+    uncovered: set[str] = set()
+    fallback_font = ""
+    if body_font:
+        uncovered = {
+            char for char in required if not covers(body_font, {char})
+        }
+    if not body_font or uncovered:
         if not register("MDCSBookUnicode", str(unicode_font)):
             raise RuntimeError(
                 "The Unicode font could not be loaded. PDF export was "
                 "stopped to avoid missing or substituted characters."
             )
-        body_font = bold_font = italic_font = bold_italic_font = (
-            "MDCSBookUnicode"
+        fallback_font = "MDCSBookUnicode"
+    if not body_font:
+        body_font = bold_font = italic_font = bold_italic_font = fallback_font
+        uncovered = set()
+
+    def with_fallback_markup(escaped_text: str) -> str:
+        """Paragraph markup with each uncovered character in the fallback face."""
+        if not uncovered:
+            return escaped_text
+        return "".join(
+            f'<font name="{fallback_font}">{char}</font>' if char in uncovered else char
+            for char in escaped_text
         )
+
+    def font_segments(text: str, font_name: str) -> list[tuple[str, str]]:
+        """``text`` cut into (segment, font) pairs for a text object."""
+        if not uncovered or not any(char in uncovered for char in text):
+            return [(text, font_name)]
+        segments: list[tuple[str, str]] = []
+        for char in text:
+            name = fallback_font if char in uncovered else font_name
+            if segments and segments[-1][1] == name:
+                segments[-1] = (segments[-1][0] + char, name)
+            else:
+                segments.append((char, name))
+        return segments
     # <b> and <i> inside a paragraph resolve through the family, so an
     # italic case name is set in the italic face and not faked.
     pdfmetrics.registerFontFamily(
@@ -1756,7 +1819,9 @@ def complete_book_pdf_bytes(
     }
 
     def escaped(text: str) -> str:
-        return _raised_as_superscript(html.escape(text)).replace("\n", "<br/>")
+        return with_fallback_markup(
+            _raised_as_superscript(html.escape(text)).replace("\n", "<br/>")
+        )
 
     def runs_markup(runs, *, bold: bool = False, italic: bool = False) -> str:
         """Text runs as paragraph markup: emphasis, never markers.
@@ -1937,12 +2002,12 @@ def complete_book_pdf_bytes(
             canvas.setFillColor(ink)
             for line in block.printed or []:
                 natural = sum(
-                    pdfmetrics.stringWidth(
+                    pdfmetrics.stringWidth(segment, font_name, size)
+                    for run in line.runs
+                    for segment, font_name in font_segments(
                         run.text,
                         _run_font(run.bold or block.bold, run.italic or block.italic),
-                        size,
                     )
-                    for run in line.runs
                 )
                 spaces = max(1, line.text.count(" "))
                 text = canvas.beginText(line.x, self.height - line.baseline)
@@ -1962,11 +2027,10 @@ def complete_book_pdf_bytes(
                     # sliver of type is worse than a line a little long.
                     text.setHorizScale(max(75.0, 100.0 * line.width / natural))
                 for run in line.runs:
-                    text.setFont(
-                        _run_font(run.bold or block.bold, run.italic or block.italic),
-                        size,
-                    )
-                    text.textOut(run.text)
+                    run_font = _run_font(run.bold or block.bold, run.italic or block.italic)
+                    for segment, font_name in font_segments(run.text, run_font):
+                        text.setFont(font_name, size)
+                        text.textOut(segment)
                 canvas.drawText(text)
             canvas.restoreState()
 
@@ -2075,10 +2139,13 @@ def complete_book_pdf_bytes(
             baseline = (
                 header_baseline if strip == "top" else 0.55 * metrics.bottom
             )
+            # A folio that shares the head's line may hang in the margin,
+            # where the page prints it (EL-190).
+            hang = float(getattr(header, "folio_hang", 0.0) or 0.0) if strip == "top" else 0.0
             if side == "left":
-                canvas.drawString(metrics.left, baseline, folio)
+                canvas.drawString(max(metrics.left - hang, 0.2 * inch), baseline, folio)
             elif side == "right":
-                canvas.drawRightString(metrics.right, baseline, folio)
+                canvas.drawRightString(min(metrics.right + hang, page_width - 0.2 * inch), baseline, folio)
             else:
                 canvas.drawCentredString(page_width / 2, baseline, folio)
         canvas.restoreState()
