@@ -276,11 +276,12 @@ class SauvolaTests(unittest.TestCase):
         for line, drawn in zip(found, baselines):
             self.assertLessEqual(abs(line.baseline * page.height - drawn), 2.0)
         self.assertAlmostEqual(geometry.x_height * page.height, 0.459 * 28, delta=2.0)
-        # The percentile mask reads the stain as ink and loses lines
-        # there, which is why Sauvola is the default.
+        # The percentile mask read the stain as ink and lost lines there,
+        # which is why Sauvola is the default; since it judges dark
+        # against each tile's own paper (EL-181) it finds them too.
         percentile = line_geometry.measure_page(page, [paragraph(box)], ink_mask="percentile")
-        lost = percentile is None or len(percentile.lines.get("body-paragraph-0001", [])) < len(LINES)
-        self.assertTrue(lost)
+        self.assertIsNotNone(percentile)
+        self.assertEqual(len(percentile.lines.get("body-paragraph-0001", [])), len(LINES))
 
     def test_the_mask_is_chosen_by_argument_then_environment_then_default(self) -> None:
         self.assertEqual(line_geometry.DEFAULT_LINE_MASK, "sauvola")
