@@ -417,7 +417,10 @@ class PageResultTests(DatabaseTestCase):
             book_id="b", page_number=4, error="the service refused the key"
         )
         sql = self.sql()
-        self.assertIn("status = 'failed'", sql)
+        # A page with no reading fails; a page sent back to the reader that
+        # already holds one goes back to done with the reason (EL-185).
+        self.assertIn("else 'failed'", sql)
+        self.assertIn("when document is not null then 'done'", sql)
         # The boundary the whole pipeline depends on: a failure never
         # touches the columns that hold what somebody may already have read.
         for column in ("text =", "document =", "word_count =", "provider ="):
@@ -430,6 +433,75 @@ class PageResultTests(DatabaseTestCase):
     def test_claiming_a_page_counts_the_attempt(self) -> None:
         db.mark_page_running("b", 3)
         self.assertIn("attempts = attempts + 1", self.sql())
+
+
+class ReadingCurrencyTests(DatabaseTestCase):
+    """Which reader read each page, and sending pages back to it (EL-185)."""
+
+    rows = (
+        {"reader": None, "total": 757},
+        {"reader": "mdcs-layout-v8-printed-lines", "total": 3},
+    )
+
+    def test_the_census_counts_done_pages_by_the_stored_reader_version(
+        self,
+    ) -> None:
+        census = db.reading_census("b")
+        sql, parameters = self.last.statements[-1]
+        self.assertIn("document->>'prompt_version'", sql)
+        self.assertIn("status = 'done'", sql)
+        self.assertIn("group by", sql)
+        self.assertEqual(parameters, ("b",))
+        self.assertEqual(census, {None: 757, "mdcs-layout-v8-printed-lines": 3})
+
+    def test_pages_behind_the_reader_are_those_not_read_by_the_current_one(
+        self,
+    ) -> None:
+        self.rows = ({"page_number": 2}, {"page_number": 5})
+        behind = db.pages_behind_reader("b", "mdcs-layout-v8-printed-lines")
+        sql, parameters = self.last.statements[-1]
+        # No recorded version counts as behind: coalesce to '' and compare…
+        self.assertIn("coalesce(document->>'prompt_version', '') <> %s", sql)
+        self.assertIn("status = 'done'", sql)
+        # …unless the reading's shape proves the current reader made it:
+        # a block carrying alignment, which only the reader writes, or
+        # nothing but folios on the page.
+        self.assertIn("document->>'prompt_version' is null", sql)
+        self.assertIn("$.blocks[*].alignment ? (@ != null)", sql)
+        self.assertIn('$.blocks[*] ? (@.kind != "page_number")', sql)
+        self.assertEqual(parameters, ("b", "mdcs-layout-v8-printed-lines"))
+        self.assertEqual(behind, [2, 5])
+
+    def test_the_current_reader_defaults_to_the_prompt_version(self) -> None:
+        from mdcs.vlm import VLM_PROMPT_VERSION
+
+        self.rows = ()
+        db.pages_behind_reader("b")
+        self.assertEqual(self.last.statements[-1][1], ("b", VLM_PROMPT_VERSION))
+
+    def test_requeueing_moves_only_the_status_and_keeps_the_reading(self) -> None:
+        self.rowcount = 2
+        sent = db.requeue_pages("b", [5, 2, 2])
+        sql, parameters = self.last.statements[-1]
+        self.assertIn("status = 'pending'", sql)
+        self.assertIn("page_number = any(%s)", sql)
+        # Only pages that are finished are sent back; a page being read
+        # now is left to its worker.
+        self.assertIn("status in ('done', 'failed')", sql)
+        for column in ("text =", "document =", "word_count =", "completed_at ="):
+            self.assertNotIn(column, sql)
+        self.assertEqual(parameters, ("b", [2, 5]))
+        self.assertEqual(sent, 2)
+
+    def test_requeueing_nothing_touches_the_database_not_at_all(self) -> None:
+        self.assertEqual(db.requeue_pages("b", []), 0)
+        self.assertEqual(self.connections, [])
+
+    def test_a_requeued_page_is_offered_to_the_next_run_as_pending(self) -> None:
+        # The same statement the workers draw from: 'pending' is in it, so
+        # a requeued page is read again without any new dispatch path.
+        db.pending_page_jobs("b")
+        self.assertIn("status in ('pending', 'failed')", self.sql())
 
 
 class ProgressTests(DatabaseTestCase):
@@ -586,6 +658,12 @@ class SchemaAgreementTests(unittest.TestCase):
         "index", "primary", "key", "references", "cascade", "default",
         "text", "integer", "uuid", "timestamptz", "bigint", "sum",
         "interval", "minute", "max", "group",
+        # `case when … then … else … end` is how a failed re-read hands a
+        # page that holds a reading back to done (EL-185).
+        "case", "when", "then", "else", "end",
+        # `jsonb_path_exists` is how a versionless reading's shape is read
+        # (db.pages_behind_reader, EL-185).
+        "jsonb_path_exists",
         # `left join` is how the content stamp (EL-158) measures a book
         # and its pages in one statement, including a book with no pages.
         "left", "join",
@@ -610,6 +688,8 @@ class SchemaAgreementTests(unittest.TestCase):
         "review_pages",
         "highest",
         "latest",
+        # The reading census's own output (db.reading_census, EL-185).
+        "reader",
         # The content stamp's own output (db.book_content_stamp, EL-158).
         "book_updated",
         "last_completed",

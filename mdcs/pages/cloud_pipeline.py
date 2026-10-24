@@ -21,6 +21,7 @@ this loses nothing by having the file present.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Any, Mapping
 
 import streamlit as st
 
@@ -35,7 +36,13 @@ from mdcs.cloud import (
     uploader,
 )
 from mdcs.complete_book import INLINE_NAMED, Notice
-from mdcs.vlm import PAGE_LANGUAGE_LABELS, PAGE_LANGUAGES, vlm_diagnostics
+from mdcs.cost import REREAD_USD_PER_PAGE, format_usd, reread_estimate_usd
+from mdcs.vlm import (
+    PAGE_LANGUAGE_LABELS,
+    PAGE_LANGUAGES,
+    VLM_PROMPT_VERSION,
+    vlm_diagnostics,
+)
 
 #: Where the open book's id lives between reruns. Kept in session state
 #: rather than in the address bar because a book id is not a thing a person
@@ -925,12 +932,20 @@ def _render_review(
             "edition rather than as a draft."
         ),
     )
-    if review.draft_only:
+    if review.failed_pages:
         st.caption(
             "Pages that could not be read keep these files a draft, "
             "whatever is ticked. Use “Try the pages that could not be read "
             "again” below, or correct them in the viewer, then prepare the "
             "files again."
+        )
+    if review.pages_behind_reader:
+        count = len(review.pages_behind_reader)
+        st.caption(
+            f"{count:,} {'page' if count == 1 else 'pages'} read by an "
+            "older reader keep these files a draft, whatever is ticked. "
+            "Use “Read those pages again” under the progress counters, "
+            "then prepare the files again."
         )
     return bool(signed_off)
 
@@ -1340,6 +1355,61 @@ def _offer_stored_files(book: dict) -> bool:
     return True
 
 
+def _render_reading_currency(book: Mapping[str, Any], progress: db.BookProgress) -> None:
+    """Say which read pages an older reader read, and offer to read them again.
+
+    Drawn under the progress counters of a finished book. Every reading
+    fix since 2026-10-06 — italics, alignment, printed lines — reached only
+    the pages read after it, because the pipeline never reads a page that
+    has a reading (EL-185). The count comes from the stored readings'
+    ``prompt_version``; the price is the flat measured figure in
+    ``mdcs.cost``; and nothing is read until the button is pressed. The
+    pages keep their present reading until a new one is written over it.
+    """
+    if str(book.get("status") or "") not in {"failed", "complete"}:
+        return
+    book_id = str(book["id"])
+    try:
+        behind = db.pages_behind_reader(book_id, VLM_PROMPT_VERSION)
+    except Exception as exc:
+        st.caption(
+            "Whether every page was read by the current reader could not "
+            f"be checked: {exc}"
+        )
+        return
+    if not behind:
+        return
+    count = len(behind)
+    one = count == 1
+    st.caption(
+        f"{count:,} {'page was' if one else 'pages were'} read before the "
+        "reader learned italics, alignment and printed lines "
+        f"(reader {VLM_PROMPT_VERSION}). Re-reading "
+        f"{'it' if one else 'them'} costs about "
+        f"{format_usd(reread_estimate_usd(count))} at the current reader's "
+        f"measured rate ({format_usd(REREAD_USD_PER_PAGE)} a page). "
+        f"{'Its' if one else 'Their'} present reading stays on the page "
+        "until the new one is written."
+    )
+    if st.button(
+        f"Read {'that page' if one else f'those {count:,} pages'} again",
+        key=f"cloud_reread_{book_id}",
+        help=(
+            "Sends only these pages back to the reader. Pages already read "
+            "by the current reader are not read over, and a page whose "
+            "re-read fails keeps the reading it has."
+        ),
+    ):
+        try:
+            db.requeue_pages(book_id, behind)
+            db.set_book_status(book_id, "ready", error=None)
+        except Exception as exc:
+            st.error(f"The pages could not be sent back to the reader: {exc}")
+        else:
+            _forget_prepared(book_id)
+            st.rerun(scope="app")
+
+
 def _render_download(book: dict) -> None:
     """Offer the finished e-book, built from the rows the workers wrote.
 
@@ -1448,7 +1518,8 @@ def _render_download(book: dict) -> None:
             if final
             else (
                 f"Saved as {_name('docx')} and {_name('pdf')}: a draft, "
-                "because pages are still unread."
+                "because pages are still unread or were read by an older "
+                "reader."
             )
         )
     else:
@@ -1666,6 +1737,11 @@ def render(store=None) -> None:
         flagged_pages=_low_scoring(scores),
         finished=finished,
         scores=scores,
+        under_counters=(
+            _render_reading_currency
+            if status in {"failed", "complete"} and incomplete is None
+            else None
+        ),
     )
 
     if incomplete is None and str(book.get("status")) in {"failed", "complete"}:

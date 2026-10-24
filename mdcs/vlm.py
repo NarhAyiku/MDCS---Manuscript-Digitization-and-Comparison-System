@@ -2252,6 +2252,7 @@ def _process_manuscript_claude(
             source_sha256=prepared.source_sha256,
             provider="claude",
             model=returned_model,
+            prompt_version=VLM_PROMPT_VERSION,
         )
     except Exception as exc:
         raise VLMParseError(
@@ -2479,6 +2480,7 @@ def _process_manuscript_gemini(
             source_sha256=prepared.source_sha256,
             provider="gemini",
             model=returned_model,
+            prompt_version=VLM_PROMPT_VERSION,
         )
     except Exception as exc:
         raise VLMParseError(
@@ -2907,6 +2909,7 @@ def _process_manuscript_inhouse(
             source_sha256=prepared.source_sha256,
             provider="inhouse",
             model=returned_model,
+            prompt_version=VLM_PROMPT_VERSION,
         )
     except Exception as exc:
         raise VLMParseError(
@@ -3117,6 +3120,7 @@ def _process_manuscript_openai(
             source_sha256=prepared.source_sha256,
             provider="openai",
             model=returned_model,
+            prompt_version=VLM_PROMPT_VERSION,
         )
     except Exception as exc:
         raise VLMParseError(

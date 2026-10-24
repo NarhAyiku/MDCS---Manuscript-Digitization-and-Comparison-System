@@ -97,6 +97,14 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-118 — 2026-10-24 15:09 GMT — Claude — handoff
+
+- **Repository:** `feature/reading-currency` at `57c9533` ("Merge pull request #87 from NarhAyiku/fix/scoring-respects-newer-build"), working tree 18 modified
+- **Done:** Owner (2026-10-24): 'every fix that was done for one book should affect all the books'. Built reading currency on feature/reading-currency (worktree scratchpad/wt-currency): LayoutDocument.prompt_version set from VLM_PROMPT_VERSION on all four reader paths; db.reading_census, db.pages_behind_reader (no version = behind unless a block carries the alignment only the reader writes, or the page is folios only), db.requeue_pages (status only; text/document kept); write_page_failure hands a page holding a reading back to done with the error; the dashboard gets an under_counters hook; the book page shows the count, the reader and the price (cost.REREAD_USD_PER_PAGE 1.7 c) with 'Read those N pages again'; the review names the pages as a check and the files keep -draft while any page is behind. EL-185; BUILD_STATUS step 68.
+- **Verified:** Full suite in the worktree: 1929 passed, 255 subtests, 0 failed (69 s). pyflakes clean on all 18 changed files. Read-only census against production at 15:20 GMT: every one of the 2,376 readings is unrecorded; behind by the rule: 21c849d4 757/757, c855c530 726/729, a1159938 747/747, 2782009f 0/862, 1f556cd2 0/19. No reads paid for, no production writes.
+- **Open / next:** PR to be opened from feature/reading-currency; owner merges. After the merge: open each older book and read the caption's count against the census; the re-read of 2,230 pages would cost about $37.91 at the quoted rate and starts only on the owner's click. The Modal workers must be redeployed for new readings to carry prompt_version (tasks.py writes document.model_dump).
+- **Records updated:** docs/ERROR_LEARNING.md EL-185; docs/BUILD_STATUS.md step 68; this entry.
+
 ## S-117 — 2026-10-18 18:45 GMT — Claude — session-end
 
 - **Repository:** `docs/programme` at `26cdb5d` ("Merge remote-tracking branch 'origin/main' into docs/programme"), working tree 4 modified
