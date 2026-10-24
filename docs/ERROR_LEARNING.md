@@ -5431,4 +5431,14 @@ close-up-check failure.
 - **Fix:** The serif always sets the book. The characters it lacks are set, one by one, in the Unicode face: paragraph markup wraps each in `<font name="MDCSBookUnicode">`, and a line-for-line block cuts each run into (segment, font) pairs so the text object switches face for the glyph and back. Running heads now get the same `⟦unclear⟧` → gap rewrite as every other text. `FINISHED_BOOK_VERSION` was already moved by EL-190 on this branch.
 - **Learning:** a book-wide decision made on the worst character is a book-wide failure; fall back per glyph, never per book. And every text path that reaches the finished page (running heads included) must pass through the same presentation rewrites as body text.
 - **Prevention / next check:** `tests/test_complete_book.py::BookExportTests::test_a_character_the_serif_lacks_does_not_cost_the_book_its_serif`; the file check after each build lists every page's fonts and fails on a single-face book.
+## EL-191 — The stale-job skip also skipped pages whose worker had died (2026-10-24)
+
+- **Date:** 2026-10-24
+- **Status:** Resolved in code (branch `fix/skip-respects-stale-running-b`)
+- **Area:** `mdcs/cloud/tasks.py` (`_job_is_stale`, `_running_too_long`)
+- **Observation:** Page 405 of the 757-page book hung in `running` from 18:35 (a stuck provider call). At 19:21 the stale-running rule of `pending_page_jobs` (45 minutes) offered it again and `start_reading` mapped it to Modal — and the worker skipped it: the skip of EL-189 reads the row, sees `running`, and returns. The page was only read after a hand reset to `pending` (window mdcs-f8, 19:25).
+- **Root cause:** EL-189 judged a job stale by the page's status alone. `running` meant "a worker has it" without asking how long; the stale-running rule had already decided that a page running 45 minutes has no worker.
+- **Fix:** a `running` page whose `started_at` is `STALE_RUNNING_MINUTES` old or older, or that carries no start time, is read; only a recent `running` is skipped. Two tests in `StaleJobTests`.
+- **Learning:** two rules about the same state must agree on the same clock; a rule added for one failure (duplicate maps) must be checked against the rule that already governs that state (dead workers).
+- **Prevention / next check:** `tests/test_cloud_tasks.py::StaleJobTests::test_a_page_running_too_long_is_read_again` and `::test_a_page_running_for_minutes_is_left_to_its_worker`.
 
