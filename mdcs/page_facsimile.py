@@ -1299,6 +1299,11 @@ EDGE_SHARE = 0.03
 #: How far from the page's centre a measured block's centre may sit and
 #: still be a centred block.
 CENTRE_SHARE = 0.04
+#: How far it may sit when the reader saw it centred. Margin notes and
+#: loose boxes pull a measured page's middle off its column: the centred
+#: "The High Court" of Volume One sits 11% of the page from it, where the
+#: indented "BE IT ENACTED", read as centred, sits 16% (2026-10-31).
+READER_CENTRE_SHARE = 0.12
 
 
 def _alignment_from_edges(
@@ -1323,7 +1328,17 @@ def _alignment_from_edges(
     if at_right:
         return "right"
     centre = (block_left + block_right) / 2
-    if abs(centre - (page_left + page_width / 2)) < CENTRE_SHARE * page_width:
+    off_centre = abs(centre - (page_left + page_width / 2))
+    if off_centre < CENTRE_SHARE * page_width:
+        return "center"
+    # Clear of both margins and near the middle, the photograph does not
+    # contradict a reader who saw the block centred: the title page of
+    # Volume Two (Part I), photographed a little off its column, set every
+    # centred block left (owner, 2026-10-31).
+    if (
+        (item.alignment or "").lower() == "center"
+        and off_centre < READER_CENTRE_SHARE * page_width
+    ):
         return "center"
     return "left"
 
@@ -1945,6 +1960,17 @@ def _layout_pass(
         # has them.
         page_width_units = metrics.body_width_units
         page_left_units = metrics.body_left_units
+    # A page with no body paragraph is judged between its own outermost
+    # blocks. It places them from its leftmost one but had only the book's
+    # width beside it, and on the title page of Volume Two (Part I) that
+    # pair put the page's middle a sixth of the page right of its six
+    # centred blocks, and every one came out set left (owner, 2026-10-31).
+    align_left_units, align_width_units = page_left_units, page_width_units
+    if not paragraphs and boxed:
+        align_left_units = min(item.box[0] for item in boxed)
+        align_width_units = (
+            max(item.box[0] + item.box[2] for item in boxed) - align_left_units
+        )
     scale = metrics.measure / max(page_width_units, 1e-6)
     vscale = scale * metrics.aspect
     first_top_units = min(item.box[1] for item in boxed) if boxed else None
@@ -1996,7 +2022,7 @@ def _layout_pass(
             * (size_factor if kind == KIND_PARAGRAPH else 1.0),
             2,
         )
-        align = _inferred_alignment(item, kind, page_left_units, page_width_units)
+        align = _inferred_alignment(item, kind, align_left_units, align_width_units)
         x, width = 0.0, metrics.measure
         index = (
             index_lines(item, page_is_index=page_is_index)
