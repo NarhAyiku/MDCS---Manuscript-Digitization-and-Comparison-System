@@ -1166,6 +1166,87 @@ class MeasuredEdgeAlignmentTests(unittest.TestCase):
             "justify",
         )
 
+    def test_a_block_read_as_centred_near_the_middle_stays_centred(self) -> None:
+        # "The High Court" of Volume One: centred, 11% of the page off a
+        # middle that margin notes pulled aside (2026-10-31).
+        item = self._item(0.3, 0.3, "center")
+        self.assertEqual(
+            page_facsimile._inferred_alignment(item, page_facsimile.KIND_HEADING, 0.2, 0.6),
+            "center",
+        )
+
+    def test_a_block_read_as_centred_far_off_the_middle_is_left(self) -> None:
+        # "BE IT ENACTED by Parliament as follows—", indented, read as centred.
+        item = self._item(0.25, 0.25, "center")
+        self.assertEqual(
+            page_facsimile._inferred_alignment(item, page_facsimile.KIND_HEADING, 0.2, 0.6),
+            "left",
+        )
+
+    def test_a_block_read_as_left_near_the_middle_stays_left(self) -> None:
+        item = self._item(0.3, 0.3, "left")
+        self.assertEqual(
+            page_facsimile._inferred_alignment(item, page_facsimile.KIND_HEADING, 0.2, 0.6),
+            "left",
+        )
+
+
+class OffColumnTitlePageTests(unittest.TestCase):
+    """A title page photographed off the book's column keeps its centred
+    blocks centred (Volume Two (Part I), owner 2026-10-31)."""
+
+    #: (text, width, lines) of each block, all centred on AXIS.
+    BLOCKS = [
+        ("GYANDOH & GRIFFITHS’\nSOURCEBOOK OF THE\nCONSTITUTIONAL LAW OF GHANA", 0.47, 3),
+        ("Second Edition", 0.13, 1),
+        ("Volume Two (Part I)", 0.17, 1),
+        ("Edited by\nKofi Kumado and S. O. Gyandoh Jr.", 0.33, 2),
+        ("This book may be cited as\n2 G & G 1 (2d)", 0.23, 2),
+        ("BLACK MASK LTD, 2010", 0.25, 1),
+    ]
+    AXIS = 0.62
+
+    def _draft(self) -> BookDraft:
+        body = measured_page().entries[0]
+        items = []
+        top = 0.25
+        for text, width, lines in self.BLOCKS:
+            left = self.AXIS - width / 2
+            items.append(
+                PageItem(
+                    SECTION,
+                    text,
+                    role="title",
+                    alignment="center",
+                    box=(left, top, width, lines * 0.0225),
+                    lines=text.split("\n"),
+                    line_boxes=[
+                        _line_box(index, left=left + 0.01 * index, width=width - 0.02 * index, top=top)
+                        for index in range(lines)
+                    ],
+                )
+            )
+            top += lines * 0.0225 + 0.08
+        title = BookPageEntry(
+            page_id="p2",
+            name="sheet-2.jpg",
+            position=2,
+            printed_number=None,
+            display_number="",
+            number_source=NUMBER_PRINTED,
+            section=BODY,
+            items=items,
+            has_reading=True,
+        )
+        return BookDraft(title="Measured", author="", entries=[body, title])
+
+    def test_every_centred_block_is_set_centred(self) -> None:
+        _, layouts = page_facsimile.plan_book(self._draft(), half_em)
+        self.assertEqual(
+            [block.align for block in layouts["p2"].blocks],
+            ["center"] * len(self.BLOCKS),
+        )
+
 
 class SharedFolioLineTests(unittest.TestCase):
     """EL-190: a folio in the running head's corner shares its line — the
