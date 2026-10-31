@@ -5454,3 +5454,15 @@ close-up-check failure.
 - **Census:** every page of the five cloud books laid out on main and on the branch: 2782009f 31 pages change (45 blocks left→centre, 1 left→right; sheets 1, 3, 5, 11 unchanged), a1159938 11 pages (23 left→centre: title, half-title, index letter heads), 21c849d4 199 pages (333 left→centre, headings), c855c530 10, 1f556cd2 30. Doubtful cases checked against their photographs (21c849d4 pp. 570, 649, 724, 728): all as photographed. a1159938 rebuilt locally: page 2 centred line for line, no early breaks; page 4 index letters centred.
 - **Learning:** a frame is a left edge and a right edge from the same thing; a left edge from the page and a width from the book measures nothing. And a measurement that overrules the reader must be measured against the right frame — when the frame is doubtful, a reader's "centred" near the middle is the better witness.
 - **Prevention / next check:** `tests/test_page_facsimile.py::OffColumnTitlePageTests` (six centred blocks on an off-column title page all set centred) and three `MeasuredEdgeAlignmentTests` (read-centred near the middle → centre; far off → left; read-left near the middle → left). c855c530 (old-schema reading, no alignment field) keeps two left-set blocks on its title page until it is re-read.
+
+## EL-194 — An index letter head's bold spilled onto the first letter of the entry under it (2026-10-31)
+
+- **Date:** 2026-10-31
+- **Status:** Resolved in code (branch `fix/index-letter-bold-stays-on-letter`)
+- **Area:** `mdcs/page_facsimile.py` (`index_lines`), `mdcs/complete_book_export.py` (`FINISHED_BOOK_VERSION` → `2026-10-31b`)
+- **Observation:** Checking Volume Two (Part I) (a1159938) for the owner after EL-193, the Alphabetical Index (folio viii, photograph 4) set the first letter of every entry bold — "**A**badie v Quasie Oyam", "**A**bakah Nthah …", "**B**ainyi v Dantsi" — where the photograph prints them plain; only the letter heads are bold.
+- **Root cause:** The reader puts the letter head's bold in the block's emphasis as a span over "A". `index_lines` gives that span to the label line, and then gives the block's whole emphasis list to every entry line too; `emphasised_runs` finds the first "A" of each line and sets it bold.
+- **Fix:** Entry lines take the block's emphasis without the spans that are the label itself; the label keeps its bold.
+- **Census:** emphasis of every index line in the five cloud books, before and after: only 31 lines on a1159938 p.4 and 10 on 2782009f p.15 (letter "S") change, each losing a stray bold first letter; no other run changes.
+- **Learning:** a block-wide emphasis list must be spent where it was found; a span consumed by one line is not free for the next.
+- **Prevention / next check:** `tests/test_page_facsimile.py::IndexLineTests::test_the_letter_heads_bold_stays_on_the_letter`.
