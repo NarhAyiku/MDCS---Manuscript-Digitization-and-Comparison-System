@@ -5466,3 +5466,26 @@ close-up-check failure.
 - **Census:** emphasis of every index line in the five cloud books, before and after: only 31 lines on a1159938 p.4 and 10 on 2782009f p.15 (letter "S") change, each losing a stray bold first letter; no other run changes.
 - **Learning:** a block-wide emphasis list must be spent where it was found; a span consumed by one line is not free for the next.
 - **Prevention / next check:** `tests/test_page_facsimile.py::IndexLineTests::test_the_letter_heads_bold_stays_on_the_letter`.
+
+## EL-195 — On a photograph taken a little askew, justified paragraphs lower down the page were set flush right (2026-10-31)
+
+- **Date:** 2026-10-31
+- **Status:** Resolved in code (branch `fix/wide-blocks-and-sideways-pages`)
+- **Area:** `mdcs/page_facsimile.py` (`_alignment_from_edges`, `WIDE_SHARE`)
+- **Observation:** Reviewing Volume Two (Part I) (a1159938) page by page for the publisher: on index page 6 the three-line entry "Nana Kwaku Amoah II … and others" was set flush right; on page 21 the last two justified paragraphs were laid out `right`. A census over the five cloud books found it everywhere: 845 blocks in a1159938 alone, nearly every page of every book.
+- **Root cause:** EL-190 sets a block right when its measured lines reach the right margin but not the left. A photograph taken a little askew has the text's left edge drifting in down the page (0.144 → 0.194 on page 6), so a justified paragraph lower down starts just past the left-margin tolerance (by 0.3% of the width on page 6) and reads as right-set.
+- **Fix:** a block that reaches the right margin and spans at least three quarters of the page's width (`WIDE_SHARE`) is not right-set; the reader's word decides it, as for a block that reaches both margins. Short blocks at the right ("Appeal dismissed.", dates, signatures) stay right.
+- **Learning:** an edge test against a straight margin needs either a deskewed page or a test that does not hinge on one edge alone; width is the cheap second witness.
+- **Prevention / next check:** `tests/test_page_facsimile.py::AskewPageTests`.
+
+## EL-196 — A page photographed on its side was set as a staircase of narrow columns (2026-10-31)
+
+- **Date:** 2026-10-31
+- **Status:** Resolved in code (branch `fix/wide-blocks-and-sideways-pages`)
+- **Area:** `mdcs/complete_book.py` (`_items_from_document`, `_upright`)
+- **Observation:** The copyright page of Volume Two (Part I) (photograph 3) was photographed sideways; the reading is right but every block's box is taller than wide, and the finished page set the blocks as a descending staircase. The same check finds 61 such pages in Volume One (21c849d4: 79–163, 378–416), 30 in c855c530, 1 in 1f556cd2; Volume One page 79 on main ran off the right edge of the page.
+- **Root cause:** Nothing looked at a box's orientation. The reader's boxes are in the photograph's frame; a sideways photograph's frame is the page turned a quarter.
+- **Fix:** `_upright`: when more than half of a page's blocks of four words or more are over twice as tall as wide, every box is turned a quarter back — anticlockwise when the first block is the photograph's leftmost (text running bottom to top), clockwise otherwise — and the measured line boxes, traced across the sideways photograph, are dropped.
+- **Census / check:** a1159938 p.3 now a left-set copyright page as photographed; c855c530 p.323 upright with centred heads; Volume One p.79 upright and on the page. Remaining: on Volume One's sideways pages the margin notes still crowd the text ("Succession to Government." over "7. (1)") — next item for Volume One.
+- **Learning:** a reading's geometry has a frame; check it before trusting it.
+- **Prevention / next check:** `tests/test_page_facsimile.py::SidewaysPageTests` (both turns, and an upright page left alone).

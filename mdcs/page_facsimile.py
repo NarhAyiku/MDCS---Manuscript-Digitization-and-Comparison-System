@@ -1312,6 +1312,9 @@ CENTRE_SHARE = 0.04
 #: "The High Court" of Volume One sits 11% of the page from it, where the
 #: indented "BE IT ENACTED", read as centred, sits 16% (2026-10-31).
 READER_CENTRE_SHARE = 0.12
+#: How much of the page's width a block must span to be a wide block,
+#: never set right.
+WIDE_SHARE = 0.75
 
 
 def _alignment_from_edges(
@@ -1334,6 +1337,14 @@ def _alignment_from_edges(
     if at_left:
         return "left"
     if at_right:
+        # A block across most of the page is not set right: on a page
+        # photographed a little askew its left edge drifts in down the
+        # page, and an index entry three lines deep in Volume Two (Part I)
+        # missed the left margin by 0.3% and was set flush right
+        # (2026-10-31). The reader's word decides it, as for a block that
+        # reaches both margins.
+        if block_right - block_left >= WIDE_SHARE * page_width:
+            return None
         return "right"
     centre = (block_left + block_right) / 2
     off_centre = abs(centre - (page_left + page_width / 2))
