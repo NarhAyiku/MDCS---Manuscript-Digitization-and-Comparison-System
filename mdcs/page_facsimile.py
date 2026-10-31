@@ -721,6 +721,14 @@ def index_lines(
                     centred=centred,
                 )
             )
+        # The label's own emphasis stays on the label: the letter head "A",
+        # read bold, also made the "A" of "Abadie v Quasie Oyam" bold on
+        # every entry line under it (Volume Two (Part I), 2026-10-31).
+        entry_emphasis = [
+            span
+            for span in item.emphasis or []
+            if not label or " ".join(str(getattr(span, "text", "")).split()) != label
+        ]
         for index, (indent, text, pages) in enumerate(nonblank):
             level = levels[indent] + offset
             following = nonblank[index + 1] if index + 1 < len(nonblank) else None
@@ -735,7 +743,7 @@ def index_lines(
                     text=text,
                     pages=pages,
                     heading=heading,
-                    runs=tuple(emphasised_runs(text, item.emphasis)),
+                    runs=tuple(emphasised_runs(text, entry_emphasis)),
                 )
             )
         return result

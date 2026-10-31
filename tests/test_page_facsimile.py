@@ -623,6 +623,23 @@ class IndexLineTests(unittest.TestCase):
         lines = page_facsimile.index_lines(item)
         self.assertEqual([line.pages for line in lines], [None, "168", "442", "262"])
 
+    def test_the_letter_heads_bold_stays_on_the_letter(self) -> None:
+        # Volume Two (Part I) folio viii: "A" read bold made the "A" of
+        # "Abadie" bold on the entry line under it (2026-10-31).
+        item = PageItem(
+            SPECIAL,
+            "A Abadie v Quasie Oyam ........................ 1\n"
+            "Amocoo v. Duker ........................ 5",
+            block_kind="special_passage",
+            role="list",
+            label="A",
+            emphasis=[EmphasisSpan(text="A", style="bold")],
+        )
+        lines = page_facsimile.index_lines(item)
+        self.assertTrue(lines[0].heading and lines[0].bold)
+        for line in lines[1:]:
+            self.assertFalse(any(run.bold for run in line.runs), line.text)
+
     def test_a_lettered_list_and_a_list_of_years_are_untouched(self) -> None:
         for text in (
             "(a) the first ground\n(b) the second ground",
