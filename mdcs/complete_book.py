@@ -777,7 +777,37 @@ def _items_from_document(document: LayoutDocument) -> tuple[
     footnote_emphasis = [
         list(block.emphasis) for block in page_footnote_blocks(document)
     ]
-    return items, footnotes, footnote_emphasis
+    return _upright(items), footnotes, footnote_emphasis
+
+
+def _upright(items: list[PageItem]) -> list[PageItem]:
+    """A page photographed sideways, its boxes turned upright again.
+
+    The copyright page of Volume Two (Part I) was photographed on its side:
+    every block's box came back taller than wide, and the finished page set
+    them as a staircase of narrow columns (owner, 2026-10-31). When most
+    worded blocks are more than twice as tall as wide, the page is turned
+    back. The reading order says which way: text turned anticlockwise runs
+    bottom to top, so its first block is the photograph's leftmost. The
+    measured lines were traced across the sideways photograph and are
+    dropped; the block boxes are kept, turned.
+    """
+    worded = [item for item in items if item.box is not None and len(item.text.split()) >= 4]
+    tall = [item for item in worded if item.box[3] > 2 * item.box[2]]
+    if len(worded) < 2 or 2 * len(tall) <= len(worded):
+        return items
+    anticlockwise = worded[0].box[0] <= worded[-1].box[0]
+
+    def turned(box: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+        x, y, width, height = box
+        if anticlockwise:
+            return (1.0 - (y + height), x, height, width)
+        return (y, 1.0 - (x + width), height, width)
+
+    return [
+        replace(item, box=turned(item.box) if item.box is not None else None, line_boxes=None)
+        for item in items
+    ]
 
 
 def _mark_unreadable_spans(spans: Sequence[Any]) -> list:

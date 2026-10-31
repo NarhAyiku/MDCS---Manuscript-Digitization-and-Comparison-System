@@ -64,7 +64,7 @@ import re
 #: Moved whenever the finished book would come out differently from the
 #: same readings — so a copy prepared in the cloud before the change is
 #: stale (``mdcs.cloud.db.content_stamp_from``) and is built again.
-FINISHED_BOOK_VERSION = "2026-10-31b"
+FINISHED_BOOK_VERSION = "2026-10-31c"
 
 #: A printed line is condensed in Word when its natural width exceeds this
 #: share of the paragraph's width: the last few points are Word's own

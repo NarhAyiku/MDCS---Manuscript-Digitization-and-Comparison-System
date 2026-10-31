@@ -1208,6 +1208,75 @@ class MeasuredEdgeAlignmentTests(unittest.TestCase):
         )
 
 
+class AskewPageTests(unittest.TestCase):
+    """A photograph taken a little askew (Volume Two (Part I), 2026-10-31)."""
+
+    def test_a_wide_block_at_the_right_margin_keeps_the_readers_word(self) -> None:
+        # Its left edge drifted 0.3% past the margin tolerance down the page.
+        item = PageItem(
+            PARAGRAPH,
+            "The defendant (appellant) in the present case has failed.",
+            alignment="justify",
+            box=(0.23, 0.5, 0.57, 0.05),
+            line_boxes=[_line_box(i, left=0.23, width=0.57, top=0.5) for i in range(3)],
+        )
+        self.assertEqual(
+            page_facsimile._inferred_alignment(item, page_facsimile.KIND_PARAGRAPH, 0.2, 0.6),
+            "justify",
+        )
+
+    def test_a_short_block_at_the_right_margin_is_still_right(self) -> None:
+        item = PageItem(
+            PARAGRAPH,
+            "Appeal dismissed.",
+            alignment="justify",
+            box=(0.6, 0.5, 0.2, 0.02),
+            line_boxes=[_line_box(0, left=0.6, width=0.2, top=0.5)],
+        )
+        self.assertEqual(
+            page_facsimile._inferred_alignment(item, page_facsimile.KIND_PARAGRAPH, 0.2, 0.6),
+            "right",
+        )
+
+
+class SidewaysPageTests(unittest.TestCase):
+    """A page photographed on its side is turned upright again (the
+    copyright page of Volume Two (Part I), 2026-10-31)."""
+
+    def _items(self, boxes):
+        return [
+            PageItem(PARAGRAPH, f"Block number {index} of the page", box=box, line_boxes=[object()])
+            for index, box in enumerate(boxes)
+        ]
+
+    def test_turned_anticlockwise_the_first_block_comes_to_the_top_left(self) -> None:
+        from mdcs.complete_book import _upright
+
+        # Text running bottom to top: lines are columns, read left to right.
+        items = _upright(self._items([(0.10, 0.17, 0.03, 0.64), (0.33, 0.07, 0.10, 0.75)]))
+        first, second = (item.box for item in items)
+        self.assertAlmostEqual(first[0], 1 - 0.81)
+        self.assertAlmostEqual(first[1], 0.10)
+        self.assertAlmostEqual(first[2], 0.64)
+        self.assertLess(first[1], second[1])
+        self.assertTrue(all(item.line_boxes is None for item in items))
+
+    def test_turned_clockwise_the_first_block_is_the_rightmost(self) -> None:
+        from mdcs.complete_book import _upright
+
+        items = _upright(self._items([(0.75, 0.26, 0.14, 0.62), (0.45, 0.26, 0.07, 0.31)]))
+        first, second = (item.box for item in items)
+        self.assertAlmostEqual(first[0], 0.26)
+        self.assertAlmostEqual(first[1], 1 - 0.89)
+        self.assertLess(first[1], second[1])
+
+    def test_an_upright_page_is_left_alone(self) -> None:
+        from mdcs.complete_book import _upright
+
+        items = self._items([(0.12, 0.10, 0.76, 0.20), (0.12, 0.32, 0.76, 0.30)])
+        self.assertIs(_upright(items), items)
+
+
 class OffColumnTitlePageTests(unittest.TestCase):
     """A title page photographed off the book's column keeps its centred
     blocks centred (Volume Two (Part I), owner 2026-10-31)."""
