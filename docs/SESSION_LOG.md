@@ -97,6 +97,15 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-120 — 2026-12-06 21:28 GMT — Claude — session-end
+
+- **Repository:** `feature/visitor-readme` at `98c922b` ("Merge pull request #102 from NarhAyiku/fix/wide-blocks-and-sideways-pages"), working tree 1 modified, 1 untracked
+- **Done:**
+  - README opens for visitors: seal, name, tagline and pictures. Developer notes are folded under 'Under the hood'.
+  - Moved a sentence that was breaking the settings table in the README.
+- **Verified:** README rendered on GitHub; no code changed, so the test suite was not run
+- **Open / next:** Owner to merge the pull request
+
 ## S-118 — 2026-10-24 15:09 GMT — Claude — handoff
 
 - **Repository:** `feature/reading-currency` at `57c9533` ("Merge pull request #87 from NarhAyiku/fix/scoring-respects-newer-build"), working tree 18 modified
