@@ -1,22 +1,43 @@
 <div align="center">
 
-<img src="assets/branding/mdcs_logo_512.png" alt="MDCS" width="120">
+<img src=".github/readme/badge.webp" alt="Manuscript Digitization & Comparison System logo" width="96">
 
-# Manuscript Digitization and Comparison System
+# Manuscript Digitization & Comparison System
 
-**Every language started with three: a scribe, a page, and someone who kept it.**
+**Turn photographs of old pages into text you can trust.**
 
-Bring a handwritten manuscript back to life, page by page, against the
-published edition — without the pages ever leaving your control.
+<br>
 
-[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Streamlit](https://img.shields.io/badge/built%20with-Streamlit-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
-[![Tests](https://img.shields.io/badge/tests-373%20passing-464836)](tests/)
-[![Local first](https://img.shields.io/badge/data-local%20first-A6AC80)](#security-and-secrets)
+<img src=".github/readme/hero.webp" alt="MDCS home page with a page from an 1875 Twi grammar" width="100%">
 
 </div>
 
----
+## Preserve a manuscript
+
+<img src=".github/readme/manuscripts.webp" alt="Manuscript Workspace: preserve and compare a manuscript" width="100%">
+
+Many Ghanaian manuscripts exist only on fragile paper. MDCS reads each page with AI. You check the text beside the photo, then compare it with the published edition.
+
+## Rebuild a printed book
+
+<img src=".github/readme/books.webp" alt="E-Book Studio: turn a printed book into an e-book" width="100%">
+
+Photograph a book from front to back and get a Word or PDF copy, with its pages in order.
+
+## It speaks the language
+
+<img src=".github/readme/phones.webp" alt="MDCS on a phone" width="100%">
+
+MDCS works with Twi, Fante, Ewe, Ga, Dagbani and more, and keeps letters such as Ɔ, Ɛ and Ŋ.
+
+**Built with** Python, Streamlit and AI vision models.
+
+<br>
+
+<details>
+<summary><b>Under the hood</b> (for developers)</summary>
+
+<br>
 
 ## What MDCS does
 
@@ -125,8 +146,6 @@ supplies them.
 | `OPENAI_API_KEY` | AI page reading through OpenAI. |
 | `ANTHROPIC_API_KEY` | The same, through Claude. |
 | `GEMINI_API_KEY` | The same, through Gemini (`GOOGLE_API_KEY` also works). |
-
-A key is used with the service that issued it, whatever variable it was put in: a Google key (`AIza…`) under `OPENAI_API_KEY` reads pages through Gemini rather than being refused by OpenAI.
 | `MDCS_VLM_PROVIDER` | Which service reads a page: `openai` (default), `claude`, `gemini`, or `inhouse` (dots.mocr on a Modal GPU, `mdcs/cloud/reader_app.py`). Unset picks the first keyed service with a key, or the in-house reader when there is no key but `MDCS_INHOUSE_READER_APP` is set. |
 | `MDCS_INHOUSE_READER_APP` | The Modal app the in-house reader is deployed as (default `mdcs-reader`, which is what `modal deploy mdcs/cloud/reader_app.py` creates). Setting it makes the reader a fallback for the keyed services, and the reader itself when no key is configured. |
 | `MDCS_VLM_FALLBACK_PROVIDERS` | Which services a failed page is retried on, in order (`gemini`, or `claude,gemini` once Claude is funded). Unset means every other configured service; `none` switches failover off. |
@@ -147,6 +166,8 @@ A key is used with the service that issued it, whatever variable it was put in: 
 | `MDCS_OBJECT_STORE_BUCKET`, `MDCS_OBJECT_STORE_ENDPOINT`, `MDCS_OBJECT_STORE_REGION`, `MDCS_OBJECT_STORE_ACCESS_KEY_ID`, `MDCS_OBJECT_STORE_SECRET_ACCESS_KEY` | The S3-compatible bucket the cloud pipeline uploads to. Set the endpoint for Cloudflare R2 or MinIO; leave it unset and set the region for Amazon S3. The bucket needs a CORS rule allowing `PUT` from the app's origin. |
 | `MDCS_DATABASE_URL` | Postgres for the cloud pipeline's book and page records. Run `mdcs/cloud/schema.sql` against it once. Together with a bucket, this is what turns the pipeline on. |
 | `MDCS_MODAL_APP` | The deployed Modal app carrying the page workers. Unset, the same work runs in a detached local process instead. |
+
+A key is used with the service that issued it, whatever variable it was put in: a Google key (`AIza…`) under `OPENAI_API_KEY` reads pages through Gemini rather than being refused by OpenAI.
 
 At least one provider key is required to read pages. Without one MDCS still
 runs — pages can be imported, organised, corrected, compared, and exported —
@@ -430,3 +451,5 @@ python -m py_compile app.py mdcs/core.py
 
 Back up `manuscript_project/` during a real transcription project. It contains
 the images, OCR output, corrections, reference text, comparison, and manifest.
+
+</details>
