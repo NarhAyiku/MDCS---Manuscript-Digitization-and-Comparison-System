@@ -97,6 +97,13 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-121 — 2026-12-11 13:44 GMT — Claude — session-end
+
+- **Repository:** `feature/readme-own-look` at `02e88cf` ("Merge pull request #103: show visitors what MDCS does [skip render]"), working tree 2 modified, 1 untracked
+- **Done:** README given its own look, like a book: quote, three steps, chapters and the list of languages. Developer notes unchanged under 'Under the hood'.
+- **Verified:** README viewed on GitHub; no code changed, so the test suite was not run
+- **Open / next:** Owner to merge the pull request
+
 ## S-120 — 2026-12-06 21:28 GMT — Claude — session-end
 
 - **Repository:** `feature/visitor-readme` at `98c922b` ("Merge pull request #102 from NarhAyiku/fix/wide-blocks-and-sideways-pages"), working tree 1 modified, 1 untracked
