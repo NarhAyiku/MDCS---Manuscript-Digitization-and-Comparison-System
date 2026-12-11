@@ -1,38 +1,44 @@
-<div align="center">
-
-<img src=".github/readme/badge.webp" alt="Manuscript Digitization & Comparison System logo" width="96">
+<img src=".github/readme/badge.webp" alt="MDCS seal" width="72" align="left">
 
 # Manuscript Digitization & Comparison System
 
-**Turn photographs of old pages into text you can trust.**
+*Every language started with three: a scribe, a page, and someone who kept it.*
 
-<br>
+<br clear="left">
 
 <img src=".github/readme/hero.webp" alt="MDCS home page with a page from an 1875 Twi grammar" width="100%">
 
-</div>
+Many Ghanaian books and manuscripts survive only on fragile paper. MDCS turns photographs of those pages into text you can edit, search and share, without the pages ever leaving your control.
 
-## Preserve a manuscript
+| 1. Photograph | 2. Check | 3. Take it home |
+|:--|:--|:--|
+| Add the pages in reading order, from a phone or a scan. | AI reads each page. You check the text beside the photograph. | Download a Word or PDF copy, or compare it with the published edition. |
+
+---
+
+### Chapter I · Preserve a manuscript
 
 <img src=".github/readme/manuscripts.webp" alt="Manuscript Workspace: preserve and compare a manuscript" width="100%">
 
-Many Ghanaian manuscripts exist only on fragile paper. MDCS reads each page with AI. You check the text beside the photo, then compare it with the published edition.
+For pages where the exact wording matters. Every uncertain reading stays marked until you decide.
 
-## Rebuild a printed book
+### Chapter II · Rebuild a printed book
 
 <img src=".github/readme/books.webp" alt="E-Book Studio: turn a printed book into an e-book" width="100%">
 
-Photograph a book from front to back and get a Word or PDF copy, with its pages in order.
+Photograph a book from front to back and get it back as a Word or PDF e-book, in its own page order, with a table of contents.
 
-## It speaks the language
+### Chapter III · In your language
 
-<img src=".github/readme/phones.webp" alt="MDCS on a phone" width="100%">
+<img src=".github/readme/phone.webp" alt="MDCS on a phone" width="230" align="right">
 
-MDCS works with Twi, Fante, Ewe, Ga, Dagbani and more, and keeps letters such as Ɔ, Ɛ and Ŋ.
+MDCS reads pages written in
 
-**Built with** Python, Streamlit and AI vision models.
+<kbd>Asante Twi</kbd> <kbd>Fante</kbd> <kbd>Ewe</kbd> <kbd>Ga</kbd> <kbd>Dangme</kbd> <kbd>Dagbani</kbd> <kbd>Dagaare</kbd> <kbd>Gurene</kbd> <kbd>Kasem</kbd> <kbd>Nzema</kbd> <kbd>Gonja</kbd> <kbd>Kusaal</kbd> <kbd>Likpakpaanl</kbd> <kbd>Sisaala</kbd> <kbd>English</kbd>
 
-<br>
+and keeps letters such as **Ɔ**, **Ɛ** and **Ŋ** exactly as printed, instead of turning them into English ones.
+
+<br clear="right">
 
 <details>
 <summary><b>Under the hood</b> (for developers)</summary>
