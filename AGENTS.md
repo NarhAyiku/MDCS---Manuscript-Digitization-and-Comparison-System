@@ -72,8 +72,20 @@ and a Codex session, or two of either. Neither can see the other's context.
 
 Before planning or changing the app:
 
-1. Read the session log brief, then `docs/BUILD_STATUS.md`.
-2. Read `docs/ERROR_LEARNING.md`.
+1. Read the session log brief, then the *Work in flight* paragraphs at the
+   top of `docs/BUILD_STATUS.md`.
+2. Pull up the lessons that bear on the task, rather than reading the records
+   whole — together they are over 600 KB, and reading all of it before every
+   task spent the owner's allowance on entries about something else (owner
+   direction, 2026-12-12):
+
+   ```bash
+   python3 scripts/mdcs_session_log.py find "upload cors"
+   python3 scripts/mdcs_session_log.py find EL-115 --full
+   ```
+
+   Search for the area, then for the symptom, before changing anything. Two
+   or three searches are expected; none is not acceptable.
 3. Inspect the relevant source and tests. Repository evidence overrides the
    docs when they disagree.
 4. Check the active Python environment before interpreting a failed test. The

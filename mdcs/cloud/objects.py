@@ -727,26 +727,43 @@ def delete_prefix(
         )
     resolved = _require_settings(settings)
     found = list_objects(prefix, settings=resolved)
+    return delete_in_batches(
+        (item.key for item in found), where=f"under {prefix}", settings=resolved
+    )
+
+
+def delete_in_batches(
+    keys: Iterable[str],
+    *,
+    where: str = "in the bucket",
+    settings: ObjectStoreSettings | None = None,
+) -> int:
+    """Remove exactly the keys named, a thousand at a time.
+
+    ``where`` completes the sentence a refusal is reported in.
+    """
+    resolved = _require_settings(settings)
+    named = [key for key in keys if key]
     removed = 0
-    for start in range(0, len(found), _DELETE_BATCH):
-        chunk = found[start : start + _DELETE_BATCH]
+    for start in range(0, len(named), _DELETE_BATCH):
+        chunk = named[start : start + _DELETE_BATCH]
         try:
             response = client(resolved).delete_objects(
                 Bucket=resolved.bucket,
                 Delete={
-                    "Objects": [{"Key": item.key} for item in chunk],
+                    "Objects": [{"Key": key} for key in chunk],
                     "Quiet": True,
                 },
             )
         except Exception as exc:
             raise ObjectStoreError(
-                f"The files under {prefix} could not be deleted: {exc}"
+                f"The files {where} could not be deleted: {exc}"
             ) from exc
         errors = list((response or {}).get("Errors") or [])
         if errors:
             first = errors[0]
             raise ObjectStoreError(
-                f"{len(errors)} file(s) under {prefix} could not be deleted. "
+                f"{len(errors)} file(s) {where} could not be deleted. "
                 f"The first was {first.get('Key')}: "
                 f"{first.get('Message') or first.get('Code') or 'no reason'}."
             )
@@ -764,6 +781,7 @@ __all__ = [
     "StoredObject",
     "book_prefix",
     "client",
+    "delete_in_batches",
     "delete_objects",
     "delete_prefix",
     "control_prefix",

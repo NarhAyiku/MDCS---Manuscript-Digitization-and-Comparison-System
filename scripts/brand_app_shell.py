@@ -301,7 +301,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     repo_root = REPO_ROOT
-    origin = os.environ.get("MDCS_SITE_APP_ORIGIN", "https://mdcs.onrender.com")
+    origin = os.environ.get("MDCS_SITE_APP_ORIGIN", "https://rose-scottman--mdcs.modal.run")
     origin = origin.rstrip("/")
     site_dir = Path(os.environ.get("MDCS_SITE_DIR", repo_root / "site"))
 

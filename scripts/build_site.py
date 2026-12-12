@@ -969,9 +969,10 @@ def main(argv: list[str] | None = None) -> int:
             "site.contact is empty, so the privacy page carries no address to "
             "write to. Set it before the site is public."
         )
-    if "onrender.com" in os.environ.get("MDCS_SITE_ORIGIN", site["origin"]):
+    origin = os.environ.get("MDCS_SITE_ORIGIN", site["origin"])
+    if "onrender.com" in origin or "modal.run" in origin:
         outstanding.append(
-            "site.origin is still the Render subdomain. Point the custom "
+            "site.origin is still the host's own subdomain. Point a custom "
             "domain here and change that one line."
         )
     for line in outstanding:
