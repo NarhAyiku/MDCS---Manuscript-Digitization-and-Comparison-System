@@ -1,7 +1,7 @@
 # MDCS runs as a long-lived Streamlit process, not a serverless function:
 # each visitor holds a WebSocket for the length of their session, and batch
 # reading runs are detached child processes that must outlive any one request.
-FROM python:3.11-slim
+FROM python:3.13-slim
 
 # The public pages and the application share one address, so one container
 # serves both: Caddy answers on the platform's port, serves site/ itself,
