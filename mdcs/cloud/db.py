@@ -1756,6 +1756,19 @@ def pages_in_order(
     ) or []
 
 
+def image_keys_in_use() -> set[str]:
+    """Every stored page image some page of some book points at.
+
+    The other half of finding what the bucket holds for nobody: a page image
+    that is not in this set belongs to a reading that has been replaced.
+    """
+    rows = _execute(
+        "select image_key from mdcs_pages where image_key is not null",
+        fetch="all",
+    ) or []
+    return {str(row["image_key"]) for row in rows}
+
+
 __all__ = [
     "BOOK_STATUSES",
     "CONNECT_TIMEOUT_SECONDS",
@@ -1799,6 +1812,7 @@ __all__ = [
     "remember_session",
     "get_book",
     "get_page",
+    "image_keys_in_use",
     "last_page_activity",
     "list_books",
     "mark_page_running",

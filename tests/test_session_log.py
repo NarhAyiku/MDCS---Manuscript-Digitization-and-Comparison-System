@@ -286,6 +286,41 @@ class ReadingTheNewestEntryTests(unittest.TestCase):
         self.assertTrue(log.repository_has_moved(facts, []))
 
 
+class FindingPastLessonsTests(unittest.TestCase):
+    """A search stands in for reading every record before every task."""
+
+    def setUp(self) -> None:
+        self.directory = Path(tempfile.mkdtemp())
+        (self.directory / "ERROR_LEARNING.md").write_text(
+            "# Ledger\n\n## EL-11 — Uploads stall\n\nThe bucket refused.\n\n"
+            "## EL-115 — A spend limit\n\nUploads were mentioned once.\n",
+            encoding="utf-8",
+        )
+        (self.directory / "BUILD_STATUS.md").write_text(
+            "## Steps\n\n| 7 | Read the long book | Done |\n| 8 | Uploads by hand | Open |\n",
+            encoding="utf-8",
+        )
+
+    def titles(self, query: str) -> list[str]:
+        return [
+            passage.splitlines()[0]
+            for _name, passage in log.find_passages(query, self.directory)
+        ]
+
+    def test_an_id_finds_its_own_entry_and_not_a_longer_one(self) -> None:
+        self.assertEqual(self.titles("EL-11"), ["## EL-11 — Uploads stall"])
+        self.assertEqual(self.titles("el-115"), ["## EL-115 — A spend limit"])
+
+    def test_an_entry_about_the_words_comes_before_one_that_mentions_them(self) -> None:
+        found = self.titles("uploads")
+        self.assertEqual(found[-1], "## EL-115 — A spend limit")
+        self.assertIn("| 8 | Uploads by hand | Open |", found)
+
+    def test_every_word_must_be_there(self) -> None:
+        self.assertEqual(self.titles("uploads bucket"), ["## EL-11 — Uploads stall"])
+        self.assertEqual(self.titles("uploads giraffe"), [])
+
+
 class InFlightTests(unittest.TestCase):
     """A window must be told what another window is still holding."""
 

@@ -24,6 +24,14 @@
 	auto_https off
 }
 
+# Caddy is listening a few seconds before Streamlit is. On a host that stops
+# the container when nobody is looking, the visit that wakes it arrives in
+# those seconds, and used to be answered 502 (EL-199). It waits instead.
+(wait_for_app) {
+	lb_try_duration 60s
+	lb_try_interval 250ms
+}
+
 :{$PORT:10000} {
 	encode zstd gzip
 
@@ -46,7 +54,9 @@
 
 	@streamlit path /_stcore/* /media/* /component/* /static/* /favicon.png /manifest.json
 	handle @streamlit {
-		reverse_proxy 127.0.0.1:8501
+		reverse_proxy 127.0.0.1:8501 {
+			import wait_for_app
+		}
 	}
 
 	# The root means the application when it names a product
@@ -58,7 +68,9 @@
 		expression {query.app} != "" || {query.code} != "" || {query.mdcs_auth} != "" || {query.token_hash} != ""
 	}
 	handle @app_at_root {
-		reverse_proxy 127.0.0.1:8501
+		reverse_proxy 127.0.0.1:8501 {
+			import wait_for_app
+		}
 	}
 
 	# The application lived under /app/ for ten hours on 2026-10-08; a

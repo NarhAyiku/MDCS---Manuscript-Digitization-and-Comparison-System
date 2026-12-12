@@ -671,17 +671,20 @@ def apply_theme(dark_mode: bool) -> None:
         [data-testid="stAlertContentWarning"] svg {{ fill: var(--mdcs-warning) !important; }}
         [data-testid="stAlertContentError"] svg {{ fill: var(--mdcs-danger) !important; }}
         [data-testid="stButton"] button[kind="primary"],
-        [data-testid="stDownloadButton"] button[kind="primary"] {{
+        [data-testid="stDownloadButton"] button[kind="primary"],
+        [data-testid="stFormSubmitButton"] button[kind="primaryFormSubmit"] {{
           background:{BRAND};
           border-color:{BRAND};
           color:#fff;
         }}
         [data-testid="stButton"] button[kind="primary"] *,
-        [data-testid="stDownloadButton"] button[kind="primary"] * {{
+        [data-testid="stDownloadButton"] button[kind="primary"] *,
+        [data-testid="stFormSubmitButton"] button[kind="primaryFormSubmit"] * {{
           color:#fff !important;
         }}
         [data-testid="stButton"] button[kind="primary"]:hover,
-        [data-testid="stDownloadButton"] button[kind="primary"]:hover {{
+        [data-testid="stDownloadButton"] button[kind="primary"]:hover,
+        [data-testid="stFormSubmitButton"] button[kind="primaryFormSubmit"]:hover {{
           background:#5A5D48;
           border-color:#5A5D48;
           color:#fff;
@@ -703,14 +706,16 @@ def apply_theme(dark_mode: bool) -> None:
           color:var(--mdcs-text);
         }}
         [data-testid="stButton"] button:disabled,
-        [data-testid="stDownloadButton"] button:disabled {{
+        [data-testid="stDownloadButton"] button:disabled,
+        [data-testid="stFormSubmitButton"] button:disabled {{
           background:var(--mdcs-surface-alt) !important;
           border-color:var(--mdcs-border) !important;
           color:var(--mdcs-muted) !important;
           opacity:.72;
         }}
         [data-testid="stButton"] button:disabled *,
-        [data-testid="stDownloadButton"] button:disabled * {{
+        [data-testid="stDownloadButton"] button:disabled *,
+        [data-testid="stFormSubmitButton"] button:disabled * {{
           color:var(--mdcs-muted) !important;
         }}
         /* Sidebar controls sit on the brand panel, so they use a translucent

@@ -5,10 +5,13 @@ Read and follow that file completely before planning or changing MDCS.
 
 In particular, begin every material task by reading the shared session log —
 `python3 scripts/mdcs_session_log.py brief` over
-[`docs/SESSION_LOG.md`](docs/SESSION_LOG.md) — then
-[`docs/BUILD_STATUS.md`](docs/BUILD_STATUS.md) and
-[`docs/ERROR_LEARNING.md`](docs/ERROR_LEARNING.md). End it by appending a
-session-log entry, and by updating the other two records when the capability
+[`docs/SESSION_LOG.md`](docs/SESSION_LOG.md) — then *Work in flight* at the top
+of [`docs/BUILD_STATUS.md`](docs/BUILD_STATUS.md), then a search of the records
+for the task in hand (`python3 scripts/mdcs_session_log.py find "words"`),
+which brings up the entries of
+[`docs/ERROR_LEARNING.md`](docs/ERROR_LEARNING.md) that matter instead of all
+of it. End it by appending a session-log entry, and by updating the other two
+records when the capability
 state, verification result, deployment readiness, blockers, or reusable lessons
 changed. This is the durable communication path between Claude, Codex, and
 future sessions; chat history is not the handoff.

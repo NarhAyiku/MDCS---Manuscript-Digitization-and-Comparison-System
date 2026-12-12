@@ -9,6 +9,7 @@ of a session.
     python3 scripts/mdcs_session_log.py brief --json   # same, as a hook payload
     python3 scripts/mdcs_session_log.py facts          # repository state only
     python3 scripts/mdcs_session_log.py sweep          # the delta nobody has logged
+    python3 scripts/mdcs_session_log.py find "words"   # the past entries that bear on a task
     python3 scripts/mdcs_session_log.py append ...     # write one entry
     python3 scripts/mdcs_session_log.py autolog ...    # write one only if none covers now
 
@@ -51,6 +52,8 @@ except ImportError:  # pragma: no cover - Windows
 ROOT = Path(__file__).resolve().parent.parent
 LOG_PATH = ROOT / "docs" / "SESSION_LOG.md"
 LOCK_PATH = ROOT / "docs" / ".session_log.lock"
+# The three records, in the order their answers are worth reading.
+RECORDS = ("ERROR_LEARNING.md", "BUILD_STATUS.md", "SESSION_LOG.md")
 ENTRY_MARKER = "<!-- entries below, newest first -->"
 TIMEZONE = ZoneInfo("Africa/Accra")
 
@@ -374,7 +377,10 @@ def build_brief(count: int) -> str:
     lines += ["\n".join(entries[:count]).strip()]
     lines += [
         "",
-        "Before new work: read docs/BUILD_STATUS.md and docs/ERROR_LEARNING.md.",
+        "Before new work: read \"Work in flight\" in docs/BUILD_STATUS.md, then pull up",
+        "the lessons that bear on the task instead of reading the records whole:",
+        "  python3 scripts/mdcs_session_log.py find \"two or three words\"",
+        "  python3 scripts/mdcs_session_log.py find EL-115 --full",
         "At the end of the session, or on reconnecting after a break, append an entry:",
         "  python3 scripts/mdcs_session_log.py append --assistant Claude --trigger session-end ...",
     ]
@@ -463,6 +469,70 @@ def build_sweep() -> str:
 
 def cmd_sweep(_args: argparse.Namespace) -> int:
     print(build_sweep())
+    return 0
+
+
+def record_passages(directory: Path) -> Iterator[tuple[str, str]]:
+    """Every separately readable passage of the three records, with its file.
+
+    A passage is what a person would quote on its own: one lesson, one
+    session, one section of the build status — and each numbered row of its
+    step table, because that table is longer than most files.
+    """
+    for name in RECORDS:
+        path = directory / name
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        for chunk in re.split(r"^(?=#{2,3} )", text, flags=re.MULTILINE):
+            rows = re.findall(r"^\| \d+ \|.*$", chunk, flags=re.MULTILINE)
+            for row in rows:
+                yield name, row
+                chunk = chunk.replace(row, "", 1)
+            if chunk.strip():
+                yield name, chunk.strip()
+
+
+def find_passages(query: str, directory: Path) -> list[tuple[str, str]]:
+    """The passages holding every word of the query, best first.
+
+    A passage whose first line holds the words is about them; one that only
+    mentions them in passing comes after. Ties keep the records' own order.
+    """
+    words = [word.casefold() for word in query.split()]
+    if not words:
+        return []
+    # A number asked for by name must not bring back the longer ones it
+    # begins: EL-11 is not EL-115.
+    patterns = [
+        re.compile(re.escape(word) + (r"(?!\d)" if word[-1].isdigit() else ""))
+        for word in words
+    ]
+    scored = []
+    for name, passage in record_passages(directory):
+        folded = passage.casefold()
+        if not all(pattern.search(folded) for pattern in patterns):
+            continue
+        title = folded.split("\n", 1)[0][:160]
+        in_title = sum(bool(pattern.search(title)) for pattern in patterns)
+        mentions = sum(min(len(pattern.findall(folded)), 5) for pattern in patterns)
+        scored.append(((-in_title, -mentions), (name, passage)))
+    scored.sort(key=lambda item: item[0])
+    return [found for _score, found in scored]
+
+
+def cmd_find(args: argparse.Namespace) -> int:
+    found = find_passages(" ".join(args.words), ROOT / "docs")
+    if not found:
+        print("Nothing in the records holds all of those words. Try fewer.")
+        return 1
+    shown = found[: args.count]
+    for name, passage in shown:
+        text = passage
+        if not args.full and len(text) > args.width:
+            text = text[: args.width].rstrip() + " […]"
+        print(f"--- docs/{name}\n{text}\n")
+    print(f"{len(shown)} of {len(found)} passages. --count N for more, --full for whole text.")
     return 0
 
 
@@ -633,6 +703,13 @@ def main(argv: list[str] | None = None) -> int:
 
     sweep = subs.add_parser("sweep", help="show the work no entry accounts for yet")
     sweep.set_defaults(func=cmd_sweep)
+
+    find = subs.add_parser("find", help="print only the past entries that hold these words")
+    find.add_argument("words", nargs="+", help="every word must appear; an id such as EL-115 works")
+    find.add_argument("--count", type=int, default=5, help="how many passages to show")
+    find.add_argument("--width", type=int, default=900, help="characters of each, without --full")
+    find.add_argument("--full", action="store_true", help="print each passage whole")
+    find.set_defaults(func=cmd_find)
 
     append = subs.add_parser("append", help="add one entry to the top of the log")
     append.add_argument("--assistant", required=True, choices=ASSISTANTS)

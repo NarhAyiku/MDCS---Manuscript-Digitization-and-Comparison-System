@@ -14,6 +14,7 @@ from __future__ import annotations
 import html
 import re
 import sys
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -261,12 +262,20 @@ class OneOriginTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.site = ROOT / "site"
         cls.home = (cls.site / "index.html").read_text(encoding="utf-8")
+        config = (ROOT / "site_src" / "pages.toml").read_text(encoding="utf-8")
+        cls.origin = tomllib.loads(config)["site"]["app_origin"]
         cls.caddyfile = (ROOT / "deploy" / "Caddyfile").read_text(encoding="utf-8")
         cls.start = (ROOT / "deploy" / "start.sh").read_text(encoding="utf-8")
         cls.blueprint = (ROOT / "render.yaml").read_text(encoding="utf-8")
         cls.dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
         match = re.search(r"^\s*@streamlit path (.+)$", cls.caddyfile, re.M)
         cls.forwarded = match.group(1).split() if match else []
+
+    def test_the_pages_and_the_application_name_the_same_address(self) -> None:
+        config = (ROOT / "site_src" / "pages.toml").read_text(encoding="utf-8")
+        self.assertEqual(tomllib.loads(config)["site"]["origin"], self.origin)
+        shell = (ROOT / "scripts" / "brand_app_shell.py").read_text(encoding="utf-8")
+        self.assertIn(f'"MDCS_SITE_APP_ORIGIN", "{self.origin}"', shell)
 
     def test_the_two_doors_open_on_the_sign_in_with_the_product_chosen(self) -> None:
         self.assertIn('href="/?app=manuscript">Preserve a manuscript<', self.home)
@@ -276,7 +285,7 @@ class OneOriginTests(unittest.TestCase):
         for path in sorted(self.site.rglob("*.html")):
             with self.subTest(page=path.name):
                 markup = path.read_text(encoding="utf-8")
-                self.assertIn('class="cta" href="https://mdcs.onrender.com/?app=manuscript"', markup)
+                self.assertIn(f'class="cta" href="{self.origin}/?app=manuscript"', markup)
                 self.assertNotIn("/app/", markup)
 
     def test_a_link_into_the_application_is_a_link_to_the_root(self) -> None:
@@ -341,6 +350,14 @@ class OneOriginTests(unittest.TestCase):
         for ref in set(re.findall(r'(?:src|href)="\./([^"/?]+)(?:\?[^"]*)?"', index)):
             with self.subTest(file=ref):
                 self.assertIn(f"/{ref}", self.forwarded)
+
+    def test_a_visit_that_wakes_the_container_waits_for_the_application(self) -> None:
+        """EL-199: Caddy listens before Streamlit does, and answered 502."""
+
+        proxied = self.caddyfile.count("reverse_proxy 127.0.0.1:8501")
+        self.assertEqual(proxied, 2)
+        self.assertEqual(self.caddyfile.count("\t\t\timport wait_for_app\n"), proxied)
+        self.assertIn("lb_try_duration 60s", self.caddyfile)
 
     def test_the_root_is_the_application_only_when_the_query_says_so(self) -> None:
         self.assertIn("@app_at_root", self.caddyfile)

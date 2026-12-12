@@ -97,6 +97,21 @@ the entry.
 
 <!-- entries below, newest first -->
 
+## S-122 — 2026-12-12 20:29 GMT — Claude — session-end
+
+- **Repository:** `feature/modal-web` at `2f51f16` ("Serve the website and the app from Modal, after Render closed them over a bill"), working tree 25 modified
+- **Done:**
+  - Owner asked how openai/mcpfs could help and how to run without paying Render. Answer: mcpfs itself does not apply (a Linux demo, nothing to do with hosting); its idea, load only what is needed, does. Found Render suspended over billing (both services, 2026-11-30); all five books safe in Postgres and R2.
+  - Owner approved the plan. step 79 on feature/modal-web: the site and the application run as Modal app mdcs-web (mdcs/cloud/web_app.py), asleep when unused; sweep every 10 minutes instead of 2; scripts/mdcs_prune_images.py reports unused page images; mdcs_session_log.py find searches the records; AGENTS.md and CLAUDE.md say to search rather than read all of them.
+  - Found and fixed on the way: 502 on the visit that wakes the container, Streamlit's open version range, dark label on the sign-in button (EL-199, EL-201). Created Modal secret mdcs-web-secrets from the Render service's settings, admitting only the owner's account, and the empty Modal Volume mdcs-projects.
+- **Verified:**
+  - .venv/bin/python -m pytest tests -q: 1,987 passed, 258 subtests; after merging PR #105, 1,999 passed, 281 subtests in an environment built from constraints.txt
+  - Live address checked by curl and headless Chrome, and from inside the container; details in BUILD_STATUS step 79. Signing in, uploads and downloads were not checked.
+- **Open / next:**
+  - Owner: Supabase Site URL and Redirect URLs; R2 CORS origin; Modal budget; yes or no to deleting 4,044 unused page images (54.3 GB). Keep the Render service: its disk may hold manuscript edits nothing else has.
+  - The main checkout (feature/log-every-window) has uncommitted edits to AGENTS.md, CLAUDE.md, mdcs_session_log.py and the records, and its log runs to S-191; merging it will meet this branch in those files.
+- **Records updated:** BUILD_STATUS step 79 and Work in flight; EL-199, EL-200, EL-201; ADR-022; DEPLOYMENT, WEBSITE, PROJECT_STATE
+
 ## S-121 — 2026-12-11 13:44 GMT — Claude — session-end
 
 - **Repository:** `feature/readme-own-look` at `02e88cf` ("Merge pull request #103: show visitors what MDCS does [skip render]"), working tree 2 modified, 1 untracked

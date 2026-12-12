@@ -72,8 +72,20 @@ and a Codex session, or two of either. Neither can see the other's context.
 
 Before planning or changing the app:
 
-1. Read the session log brief, then `docs/BUILD_STATUS.md`.
-2. Read `docs/ERROR_LEARNING.md`.
+1. Read the session log brief, then the *Work in flight* paragraphs at the
+   top of `docs/BUILD_STATUS.md`.
+2. Pull up the lessons that bear on the task, rather than reading the records
+   whole — together they are over 600 KB, and reading all of it before every
+   task spent the owner's allowance on entries about something else (owner
+   direction, 2026-12-12):
+
+   ```bash
+   python3 scripts/mdcs_session_log.py find "upload cors"
+   python3 scripts/mdcs_session_log.py find EL-115 --full
+   ```
+
+   Search for the area, then for the symptom, before changing anything. Two
+   or three searches are expected; none is not acceptable.
 3. Inspect the relevant source and tests. Repository evidence overrides the
    docs when they disagree.
 4. Check the active Python environment before interpreting a failed test. The
@@ -168,7 +180,8 @@ for them. The full rule is in `ENGINEERING_RULES.md` under *Git and deploy*.
 
 **Branching (owner decision 2026-10-01, `DECISIONS.md` ADR-010):** every
 change goes on a `feature/<short-description>` or `fix/<short-description>`
-branch. `main` is production — Render deploys whatever is merged to it — so
-merging to `main` is the deploy. **Never push to `main`. The owner merges.**
+branch. `main` is production. Since 2026-12-12 the site runs on Modal, which
+does not deploy on a merge: after merging, run the web deploy in
+`docs/DEPLOYMENT.md` from a clean export of `main`. **Never push to `main`. The owner merges.**
 This supersedes the practice, visible in the history up to `b5ccc0f`, of
 committing on `main`.

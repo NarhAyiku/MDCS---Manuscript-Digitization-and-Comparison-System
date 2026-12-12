@@ -11,7 +11,7 @@ is the one that matters: mapping it over a book's page stubs is what turns a
 reading run from "seven hundred pages, one after another, for most of a day"
 into "seven hundred pages, as many at once as the vision service will
 answer". ``read_book`` is that mapping as one call. And ``sweep`` runs every
-two minutes on Modal's own schedule, so that a book left alone still
+ten minutes on Modal's own schedule, so that a book left alone still
 finishes — which is what the upload panel has always promised and, until
 this function, could not deliver.
 
@@ -42,6 +42,9 @@ from pathlib import Path
 import modal
 
 APP_NAME = os.environ.get("MDCS_MODAL_APP", "mdcs").strip() or "mdcs"
+
+#: How often the pipeline's clock ticks (see ``sweep``).
+SWEEP_MINUTES = 10
 
 #: The carried fonts, found from this file so `modal deploy` works from any
 #: working directory.
@@ -176,7 +179,7 @@ def inspect_book(book_id: str) -> dict:
 @app.function(
     image=image,
     secrets=secrets,
-    schedule=modal.Period(minutes=2),
+    schedule=modal.Period(minutes=SWEEP_MINUTES),
     timeout=600,
 )
 def sweep() -> dict:
@@ -189,10 +192,13 @@ def sweep() -> dict:
     the objects survive a closed tab, the rows survive a redeploy, and the
     task stubs survive both. Only the thing that noticed was not.
 
-    Two minutes rather than ten because the cost of a pass is a handful of
-    queries against books that are, by definition, few — and because the
-    gap between an upload settling and its first page being read is time a
-    person spends watching a bar that has not moved.
+    Ten minutes. It was two, on the reasoning that a pass is only a handful
+    of queries — but each pass also starts a container, and at two minutes
+    that is 720 of them a day whether or not anybody has sent a book. In
+    November 2026 nothing was read and the app still cost $3.99 (EL-199).
+    Somebody watching the book's page does not wait for this: the open page
+    moves the book along itself. The ten minutes are only ever waited by a
+    book whose owner closed the tab.
     """
     from mdcs.cloud import ingest
 
