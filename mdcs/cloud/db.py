@@ -162,6 +162,43 @@ create index if not exists mdcs_sessions_ends_at_idx
     on mdcs_sessions (ends_at)
 """
 
+#: What keeps the session table off Supabase's public REST API. Every table
+#: in ``public`` is served there unless it is closed, and a row here is a
+#: credential. ``schema.sql`` says the same, but a table this module creates
+#: by itself has to be closed by this module too: relying on somebody
+#: re-running the file left the live table readable and writable with the
+#: publishable key until 2026-12-12 (EL-197). The roles are Supabase's own
+#: and do not exist on a plain Postgres.
+SESSION_LOCK_DDL = """
+do $$
+begin
+    if exists (select 1 from pg_roles where rolname = 'anon') then
+        execute 'revoke all on mdcs_sessions from anon';
+    end if;
+    if exists (select 1 from pg_roles where rolname = 'authenticated') then
+        execute 'revoke all on mdcs_sessions from authenticated';
+    end if;
+end
+$$;
+alter table mdcs_sessions enable row level security
+"""
+
+#: One plain read that says whether the table exists and is closed, so the
+#: usual sign-in asks for no lock on it (EL-179).
+SESSION_CLOSED_SQL = """
+select c.relrowsecurity
+       and not exists (
+           select 1
+             from pg_roles r
+            where r.rolname in ('anon', 'authenticated')
+              and has_table_privilege(
+                  r.oid, c.oid, 'select, insert, update, delete, truncate'
+              )
+       ) as closed
+  from pg_class c
+ where c.oid = to_regclass('mdcs_sessions')
+"""
+
 
 #: Credentials must never reach a log or a screen, and a driver's connection
 #: error is one of the few places they could. Anything shaped like a URL with
@@ -225,6 +262,14 @@ class DatabaseError(RuntimeError):
     """Raised when the pipeline database is unusable."""
 
 
+class DatabaseUnreachable(DatabaseError):
+    """Raised when the database did not accept a connection.
+
+    Its message names hosts and settings for whoever runs the deployment,
+    so :mod:`mdcs.visitor_errors` does not repeat it on a public one.
+    """
+
+
 class DatabaseNotConfigured(DatabaseError):
     """Raised when a database operation is attempted with no URL set."""
 
@@ -285,6 +330,23 @@ def database_configured() -> bool:
     return database_url() is not None
 
 
+def _tls_options(url: str) -> dict[str, str]:
+    """Insist on encryption to any database that is not on this machine.
+
+    The driver's own default is ``prefer``: it tries TLS and silently
+    carries on in the clear if it is refused. A connection string that
+    states an ``sslmode`` keeps it.
+    """
+    try:
+        parts = urlparse(url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return {}
+    if "sslmode=" in parts.query or host in {"", "localhost", "127.0.0.1", "::1"}:
+        return {}
+    return {"sslmode": "require"}
+
+
 def _connect(url: str) -> Any:
     """Open one Postgres connection. Replaced wholesale in tests."""
     try:
@@ -312,6 +374,7 @@ def _connect(url: str) -> Any:
         # the feature off, which costs a little planning time per statement
         # and nothing else at this volume.
         prepare_threshold=None,
+        **_tls_options(url),
     )
 
 
@@ -334,7 +397,7 @@ def connection() -> Iterator[Any]:
     except DatabaseError:
         raise
     except Exception as exc:
-        raise DatabaseError(diagnose_connection_failure(url, exc)) from exc
+        raise DatabaseUnreachable(diagnose_connection_failure(url, exc)) from exc
     try:
         yield handle
         handle.commit()
@@ -707,10 +770,22 @@ def detected_title(book_id: str) -> str | None:
 
 
 def ensure_session_table() -> None:
-    """Create the session table on a database that predates it."""
+    """Create the session table where it is missing, and never leave it open.
 
-    _execute(SESSION_TABLE_DDL)
-    _execute(SESSION_INDEX_DDL)
+    Creating and closing happen in one transaction, so there is no moment at
+    which the table exists and the public API can read it. If it cannot be
+    closed this raises, and ``mdcs.auth_sessions`` then keeps no session at
+    all: being asked to sign in again is the cheaper failure.
+    """
+    row = _execute(SESSION_CLOSED_SQL, fetch="one")
+    if row and (row.get("closed") if isinstance(row, dict) else row[0]):
+        return
+    with connection() as handle:
+        with handle.cursor() as cursor:
+            cursor.execute(f"set local lock_timeout = '{int(DDL_LOCK_TIMEOUT_MS)}ms'")
+            cursor.execute(SESSION_TABLE_DDL)
+            cursor.execute(SESSION_INDEX_DDL)
+            cursor.execute(SESSION_LOCK_DDL)
 
 
 def remember_session(
@@ -1700,6 +1775,7 @@ __all__ = [
     "BookProgress",
     "DatabaseError",
     "DatabaseNotConfigured",
+    "DatabaseUnreachable",
     "PAGE_STATUSES",
     "PAGE_CORRECTION_DDL",
     "BOOK_PREPARED_DDL",

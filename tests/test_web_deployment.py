@@ -60,7 +60,7 @@ class WebDeploymentTests(unittest.TestCase):
 
 
 class FormButtonTests(unittest.TestCase):
-    """EL-199: "Sign in" was the page's dark ink on the button's dark green."""
+    """EL-201: "Sign in" was the page's dark ink on the button's dark green."""
 
     def test_every_rule_for_a_primary_button_covers_one_in_a_form(self) -> None:
         css = (ROOT / "mdcs" / "styles.py").read_text("utf-8")

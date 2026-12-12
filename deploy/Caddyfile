@@ -26,7 +26,7 @@
 
 # Caddy is listening a few seconds before Streamlit is. On a host that stops
 # the container when nobody is looking, the visit that wakes it arrives in
-# those seconds, and used to be answered 502 (EL-197). It waits instead.
+# those seconds, and used to be answered 502 (EL-199). It waits instead.
 (wait_for_app) {
 	lb_try_duration 60s
 	lb_try_interval 250ms
@@ -34,6 +34,21 @@
 
 :{$PORT:10000} {
 	encode zstd gzip
+
+	# On every answer, the application's included. No other site may draw
+	# MDCS inside a frame and collect clicks meant for it; the browser keeps
+	# to https and to the content types it is told. Streamlit and the upload
+	# panel need inline scripts, so script sources are not restricted here.
+	header {
+		defer
+		Strict-Transport-Security "max-age=31536000"
+		Content-Security-Policy "frame-ancestors 'self'; object-src 'none'; base-uri 'self'"
+		X-Frame-Options SAMEORIGIN
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
 
 	# --- the application --------------------------------------------------
 
@@ -79,8 +94,6 @@
 			not path /assets/*
 		}
 		header @page Cache-Control "no-cache"
-		header X-Content-Type-Options nosniff
-		header Referrer-Policy strict-origin-when-cross-origin
 		file_server
 	}
 

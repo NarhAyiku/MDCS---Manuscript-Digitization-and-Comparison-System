@@ -352,7 +352,7 @@ class OneOriginTests(unittest.TestCase):
                 self.assertIn(f"/{ref}", self.forwarded)
 
     def test_a_visit_that_wakes_the_container_waits_for_the_application(self) -> None:
-        """EL-197: Caddy listens before Streamlit does, and answered 502."""
+        """EL-199: Caddy listens before Streamlit does, and answered 502."""
 
         proxied = self.caddyfile.count("reverse_proxy 127.0.0.1:8501")
         self.assertEqual(proxied, 2)

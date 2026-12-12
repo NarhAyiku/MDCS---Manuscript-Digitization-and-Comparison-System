@@ -46,6 +46,7 @@ from mdcs import browser_script
 from mdcs.cloud import db, ingest, library, objects
 from mdcs.cloud.store_adapter import PageStop, page_number_of
 from mdcs.layout import document_fingerprint
+from mdcs.visitor_errors import explain
 
 #: How often the live panel asks the database what has changed. Fast enough
 #: that a page appears while a person is still looking at the previous one,
@@ -572,7 +573,7 @@ def _render_page_editor(
         row = db.get_page(book_id, number)
         reading, previous = library.page_documents(row or {})
     except Exception as exc:
-        st.error(f"This page could not be opened for editing: {exc}")
+        st.error(f"This page could not be opened for editing: {explain(exc)}")
         st.button("Back", key=back_key, on_click=_set_editing, args=(editing_key, False))
         return
     if reading is None:
@@ -666,7 +667,7 @@ def _render_page_editor(
                 book_id, number, typed, confirmed=confirmed, lines=typed_lines
             )
         except Exception as exc:
-            st.error(f"The correction could not be saved: {exc}")
+            st.error(f"The correction could not be saved: {explain(exc)}")
             return
         st.session_state[editing_key] = False
         if outcome.changed and on_changed is not None:
@@ -676,7 +677,7 @@ def _render_page_editor(
         try:
             library.discard_page_correction(book_id, number)
         except Exception as exc:
-            st.error(f"The reader's text could not be brought back: {exc}")
+            st.error(f"The reader's text could not be brought back: {explain(exc)}")
             return
         st.session_state[editing_key] = False
         if on_changed is not None:
@@ -718,7 +719,7 @@ def _render_finished_page(
     try:
         png = finished_page_png(book_id, copy, index)
     except Exception as exc:
-        st.caption(f"The finished page could not be drawn just now: {exc}")
+        st.caption(f"The finished page could not be drawn just now: {explain(exc)}")
         return
     st.image(png, caption="The finished page", width="stretch")
     if copy.stale:
@@ -1235,7 +1236,7 @@ def _render_whole_book(
             for row in db.pages_by_number(book_id, wanted)
         }
     except Exception as exc:
-        st.caption(f"This page could not be fetched just now: {exc}")
+        st.caption(f"This page could not be fetched just now: {explain(exc)}")
         return
     page = rows.get(chosen)
     if page is None:
@@ -1359,7 +1360,7 @@ def render_book_dashboard(
     try:
         initial_book = db.get_book(book_id)
     except Exception as exc:
-        st.error(f"The book library did not answer: {exc}")
+        st.error(f"The book library did not answer: {explain(exc)}")
         return
     run_every = (
         None
@@ -1378,7 +1379,7 @@ def render_book_dashboard(
         try:
             book = db.get_book(book_id)
         except Exception as exc:
-            st.caption(f"Waiting for the book library: {exc}")
+            st.caption(f"Waiting for the book library: {explain(exc)}")
             return
         if book is None:
             if on_missing is not None:
@@ -1410,7 +1411,7 @@ def render_book_dashboard(
                 # watched. The reason is shown and the panel keeps polling,
                 # because the usual cause — the object store or Modal being
                 # briefly unreachable — clears itself.
-                st.caption(f"Waiting: {exc}")
+                st.caption(f"Waiting: {explain(exc)}")
 
         # The interval belongs to the fragment definition, so it cannot be
         # changed from three seconds to ``None`` in place. Cross the terminal

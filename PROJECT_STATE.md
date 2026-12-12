@@ -18,7 +18,7 @@ disagrees with those or with the repository, they win.
     cloud, export a facsimile-faithful Word/PDF edition.
 - **Users:** the owner and a small pilot circle (an Editor who uploads and
   corrects; reviewers who read reports). Sign-up is off by default.
-- **Status:** on Modal since 2026-12-12 (step 78), at https://rose-scottman--mdcs.eu-west.modal.run
+- **Status:** on Modal since 2026-12-12 (step 79), at https://rose-scottman--mdcs.eu-west.modal.run
   behind Supabase sign-in; Render is suspended over its bill.
   Before that: "authenticated Render web app with live R2, Postgres and Modal workers;
   **not production-ready**" (BUILD_STATUS, 2026-09-11).

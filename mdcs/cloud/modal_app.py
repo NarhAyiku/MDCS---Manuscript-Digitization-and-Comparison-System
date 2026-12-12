@@ -61,7 +61,7 @@ image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install("libglib2.0-0")
     .pip_install(
-        "Pillow>=10.4,<13",
+        "Pillow>=13,<14",
         "pillow-heif>=0.16,<2",
         "opencv-python-headless>=4.10,<5",
         "numpy>=1.26,<3",
@@ -195,7 +195,7 @@ def sweep() -> dict:
     Ten minutes. It was two, on the reasoning that a pass is only a handful
     of queries — but each pass also starts a container, and at two minutes
     that is 720 of them a day whether or not anybody has sent a book. In
-    November 2026 nothing was read and the app still cost $3.99 (EL-197).
+    November 2026 nothing was read and the app still cost $3.99 (EL-199).
     Somebody watching the book's page does not wait for this: the open page
     moves the book along itself. The ten minutes are only ever waited by a
     book whose owner closed the tab.

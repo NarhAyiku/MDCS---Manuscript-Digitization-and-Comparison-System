@@ -1796,7 +1796,7 @@ class PhotographAlignmentTests(unittest.TestCase):
         "Black Mask Limited",
         "P. O. Box CT 770,",
         "Cantonments-Accra",
-        "E-mail: bmask4u@yahoo.com",
+        "E-mail: press4u@example.org",
     ]
 
     def _sliver_boxes(self):

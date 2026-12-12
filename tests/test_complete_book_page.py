@@ -49,11 +49,17 @@ class EbookStudioTests(unittest.TestCase):
         app.query_params["app"] = product
         return app.run()
 
+    @staticmethod
+    def _app_param(app) -> str:
+        """Streamlit's test client gave a list until 1.68, then a string."""
+        value = app.query_params.get("app")
+        return value[0] if isinstance(value, list) else value
+
     def test_ebook_url_opens_only_the_studio(self) -> None:
         app = self._app()
         self.assertEqual(list(app.exception), [])
         self.assertEqual(app.title[0].value, "E-Book Studio")
-        self.assertEqual(app.query_params.get("app"), ["ebook"])
+        self.assertEqual(self._app_param(app), "ebook")
         # The only radio is the appearance control; no product switch.
         self.assertEqual([radio.key for radio in app.sidebar.radio], ["theme_mode"])
         self.assertEqual(len(app.sidebar.selectbox), 0)
@@ -66,7 +72,7 @@ class EbookStudioTests(unittest.TestCase):
         app = self._app("manuscript")
         self.assertEqual(list(app.exception), [])
         self.assertEqual(app.title[0].value, "Batch 1")
-        self.assertEqual(app.query_params.get("app"), ["manuscript"])
+        self.assertEqual(self._app_param(app), "manuscript")
         sidebar_keys = {button.key for button in app.sidebar.button}
         self.assertNotIn("open_ebook_studio", sidebar_keys)
         self.assertNotIn("manuscript_leave_for_home", sidebar_keys)

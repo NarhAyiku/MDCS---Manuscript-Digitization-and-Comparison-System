@@ -5490,18 +5490,40 @@ close-up-check failure.
 - **Learning:** a reading's geometry has a frame; check it before trusting it.
 - **Prevention / next check:** `tests/test_page_facsimile.py::SidewaysPageTests` (both turns, and an upright page left alone).
 
-## EL-197 — One unpaid bill shut the site, the sign-in and every finished book (2026-12-12)
+## EL-197 — The table holding sign-in sessions was open to Supabase's public API (2026-12-12)
 
 - **Date:** 2026-12-12
-- **Status:** Resolved by moving the site and the application to Modal (step 78, ADR-022)
+- **Status:** Resolved — the live table closed the same day; code on `fix/security-hardening`
+- **Area:** `mdcs/cloud/db.py` (`ensure_session_table`, `SESSION_LOCK_DDL`), live database
+- **Observation:** A read-only check with the project's publishable key was refused on `mdcs_books` and `mdcs_pages` and answered with a row on `mdcs_sessions`. Row-level security was off and the public roles held every privilege, writing included. No sign of use was looked for or found in logs: the platform's logs do not reach back far enough to say.
+- **Root cause:** `schema.sql` closes all three tables, but it is run by hand. `mdcs_sessions` was added later and is created by the application on first use, and that path created the table without closing it. The tests read the file, not the path that runs.
+- **Fix:** live: privileges revoked, row-level security on, default privileges for new tables revoked from the public roles, expired rows deleted, every open Supabase sign-in ended. Code: the table is created and closed in one transaction, an open one is closed at the next sign-in, and if it cannot be closed no session is stored.
+- **Learning:** a rule kept in a file somebody must remember to run is not in force. Whatever creates a table closes it, and the check is a request made from outside, not a reading of the SQL.
+- **Prevention / next check:** `tests/test_security_hardening.py::SessionTableTests`; after any schema change, ask the REST API for each table with the publishable key and expect 401.
+
+## EL-198 — A version ceiling held back the fixes for the library that opens uploaded photographs (2026-12-12)
+
+- **Date:** 2026-12-12
+- **Status:** Resolved on `fix/security-hardening`
+- **Area:** `requirements.txt`, `constraints.txt`, `mdcs/cloud/modal_app.py`, `Dockerfile`
+- **Observation:** `pip-audit` found 42 published flaws in Pillow 12.3.0; the ceiling `<13` kept every build there, web image and workers alike. Eight packages in the development environment were behind.
+- **Root cause:** nobody ran a dependency audit, and a ceiling chosen for compatibility had no one to revisit it.
+- **Fix:** Pillow 13; `constraints.txt` holds the exact versions the suite passed on and the image installs those; Dependabot alerts and updates are on.
+- **Learning:** a ceiling needs an alarm beside it.
+- **Prevention / next check:** Dependabot; `pip-audit --no-deps --disable-pip -r constraints.txt` before merging a change to it.
+
+## EL-199 — One unpaid bill shut the site, the sign-in and every finished book (2026-12-12)
+
+- **Date:** 2026-12-12
+- **Status:** Resolved by moving the site and the application to Modal (step 79, ADR-022)
 - **Area:** hosting (`mdcs/cloud/web_app.py`, `deploy/Caddyfile`, `requirements.txt`, `mdcs/cloud/modal_app.py`)
 - **Observation:** every address on `mdcs.onrender.com` answered 503 with `x-render-routing: suspend`; Render's API gives `suspenders: ['billing']`, last changed 2026-11-30. Nothing was lost: five books, 3,419 of 3,421 pages read, in Postgres and R2. Nobody had noticed from the records — the newest entries still called the service live.
 - **Root cause:** the one always-on, always-billed part of the system stood in front of all the parts that cost nothing at rest. It was billed about $27 a month with one account signed up.
-- **What the move itself turned up:** (1) Caddy listens some seconds before Streamlit does. On a host that never sleeps that window is one deploy; on one that sleeps it is the first visit after every quiet spell, answered 502. The proxy now waits for the application (`lb_try_duration`). (2) `streamlit>=1.60,<2` let a fresh build take 1.68 where the suite runs 1.63. Held at 1.63. The sign-in button's dark label was first blamed on this and was not it — the label was as dark on 1.63; see EL-199. (3) `db._execute` opens a connection for every statement, so distance to the database is paid per question: about 670 ms from us-east, 195 ms from Europe. (4) The sweep ran 720 times a day with nothing to sweep; the workers' app cost $3.99 in November, when no book was read. Every ten minutes now. (5) `MDCS_ALLOWED_ACCOUNTS` and `MDCS_WORKSPACE_OWNER` were never set on Render while sign-ups were open, so any Google account could have read pages on the owner's keys. One account exists, the owner's.
+- **What the move itself turned up:** (1) Caddy listens some seconds before Streamlit does. On a host that never sleeps that window is one deploy; on one that sleeps it is the first visit after every quiet spell, answered 502. The proxy now waits for the application (`lb_try_duration`). (2) `streamlit>=1.60,<2` let a fresh build take 1.68 where the suite runs 1.63. `constraints.txt` (EL-198, the same day) now fixes every version. The sign-in button's dark label was first blamed on this and was not it — the label was as dark on 1.63; see EL-201. (3) `db._execute` opens a connection for every statement, so distance to the database is paid per question: about 670 ms from us-east, 195 ms from Europe. (4) The sweep ran 720 times a day with nothing to sweep; the workers' app cost $3.99 in November, when no book was read. Every ten minutes now. (5) `MDCS_ALLOWED_ACCOUNTS` and `MDCS_WORKSPACE_OWNER` were never set on Render while sign-ups were open, so any Google account could have read pages on the owner's keys. One account exists, the owner's.
 - **Learning:** what must always be up should be what costs nothing while idle. A loose version range is a deploy nobody reviewed, waiting for the next clean build. And "live" in a record is true on its date only.
 - **Prevention / next check:** `tests/test_web_deployment.py`; `tests/test_site.py::OneOriginTests::test_a_visit_that_wakes_the_container_waits_for_the_application`; look at the sign-in page after every web deploy.
 
-## EL-198 — Reading a book again kept every picture of the last reading (2026-12-12)
+## EL-200 — Reading a book again kept every picture of the last reading (2026-12-12)
 
 - **Date:** 2026-12-12
 - **Status:** Measured; the report exists (`scripts/mdcs_prune_images.py`); deletion awaits the owner's word
@@ -5512,7 +5534,7 @@ close-up-check failure.
 - **Learning:** a write that never overwrites needs something that clears.
 - **Prevention / next check:** `tests/test_web_deployment.py::UnusedImageTests`. Still open: the referenced images are PNGs of photographs and average 12.7 MB each, 43 GB in all.
 
-## EL-199 — "Sign in" was dark on dark green, and had been all along (2026-12-12)
+## EL-201 — "Sign in" was dark on dark green, and had been all along (2026-12-12)
 
 - **Date:** 2026-12-12
 - **Status:** Resolved in code (`feature/modal-web`)

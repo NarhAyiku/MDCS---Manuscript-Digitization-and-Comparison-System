@@ -64,6 +64,9 @@ MAX_BATCH_DESCRIPTION = 400
 # before any full decode, so an oversized picture is refused cheaply.
 MAX_UPLOAD_MEGABYTES = 400
 MAX_IMAGE_BYTES = MAX_UPLOAD_MEGABYTES * 1024 * 1024
+#: The text part of a Word file, unpacked. A thousand-page book is a few
+#: megabytes; a file claiming more than this is built to exhaust memory.
+MAX_WORD_TEXT_BYTES = 128 * 1024 * 1024
 MAX_IMAGE_PIXELS = 120_000_000
 SUPPORTED_IMAGE_FORMATS = {
     "JPEG": ".jpg",
@@ -2445,7 +2448,10 @@ def decode_reference_upload(filename: str, data: bytes) -> str:
     if Path(filename).suffix.lower() == ".docx" or looks_like_zip:
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                xml = archive.read("word/document.xml")
+                member = archive.getinfo("word/document.xml")
+                if member.file_size > MAX_WORD_TEXT_BYTES:
+                    raise ValueError("The Word document is too large to read.")
+                xml = archive.read(member)
             root = ElementTree.fromstring(xml)
         except (KeyError, zipfile.BadZipFile, ElementTree.ParseError) as exc:
             raise ValueError("The Word document could not be read.") from exc

@@ -5,7 +5,7 @@ Every reading of a page stores a fresh picture of it under a name of its own
 (``mdcs.cloud.objects.page_image_key``), so that a page which moves keeps the
 picture it was read from. Reading a book again therefore leaves the earlier
 pictures behind. Nothing ever cleared them, and by December 2026 they were
-half of everything in the bucket (EL-198).
+half of everything in the bucket (EL-200).
 
 By itself this command only reports. ``--delete`` removes what it lists.
 

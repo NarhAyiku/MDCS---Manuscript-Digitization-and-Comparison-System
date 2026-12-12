@@ -6,7 +6,7 @@ Deploy with::
 
 Render carried this container until its bill could not be paid, and then the
 site, the sign-in page and every finished book were out of reach together
-(EL-197). Nothing that matters had been lost: the photographs are in the
+(EL-199). Nothing that matters had been lost: the photographs are in the
 bucket, the readings are in Postgres, and the workers that read pages were
 already running on Modal. Only the front door was shut. This file opens the
 same door here.
