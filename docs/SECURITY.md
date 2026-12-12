@@ -1,10 +1,12 @@
 # SECURITY
 
-Security posture as observed on 2026-10-01, from source plus the records.
+Security posture as observed on 2026-10-01, reviewed again on 2026-12-12
+(EL-197, EL-198), from source, the records and requests to the live services.
 Lessons in detail are in [`ERROR_LEARNING.md`](ERROR_LEARNING.md) (EL-###).
-**The GitHub repository is private** since 2026-10-09 (EL-038); it was public
-from its creation on 2026-07-27 until then, so treat every byte committed in
-that window as published.
+**The GitHub repository is public** (it was private for a time from
+2026-10-09, EL-038). Treat every byte ever committed as published: no keys, no
+manuscript pages, no personal addresses, and no description of a weakness that
+is still open.
 
 ## Authentication
 
@@ -62,6 +64,8 @@ that window as published.
   (`mdcs/pages/cloud_pipeline.py:162`). Opening a book
   (`cloud_pipeline.py:709`) has no owner comparison. The risk is low because
   the id comes from server session state (TASKS T-006).
+- Opening a cloud book now makes the same owner comparison as deleting one
+  (`_belongs_to_visitor`, 2026-12-12).
 - The database closes the REST surface entirely (revokes plus RLS with no
   policies). App queries run as owner and bypass RLS. See `DATABASE.md`.
 
@@ -77,7 +81,9 @@ that window as published.
   values. Database errors are scrubbed of credentials (EL-079).
 - Scan 2026-10-01: no live key patterns in tracked or untracked files. The
   only hit is a deliberate fake Postgres URL in `tests/test_cloud_db.py:242`.
-- No pre-commit secret scanning and no CI.
+- Scan 2026-12-12: every object reachable from a published branch (1,616)
+  compared with the live values and with key patterns. No key found.
+- GitHub secret scanning and push protection are on. There is no CI.
 
 ## User Data
 
@@ -113,19 +119,20 @@ that window as published.
 
 ## Logging
 
-- **Production shows stack traces to users:** `.streamlit/config.toml`
-  `showErrorDetails = "stacktrace"` is not overridden in the Dockerfile
-  `CMD` (TASKS T-004). Several UI messages also interpolate raw exception
-  text, for example `cloud_pipeline.py:156`.
+- Production shows no stack traces (`deploy/start.sh` passes
+  `--client.showErrorDetails=none`). On the cloud pages a library's own error
+  text goes to the log under a reference, and the page shows the reference
+  (`mdcs/visitor_errors.py`).
 - There is no monitoring or alerting service. Logs live in Render and Modal
   dashboards only.
 
 ## Dependency Security
 
-- Lower-bound pins only (`requirements.txt`) and no lockfile, so builds can
-  drift (Streamlit 1.63 changed `AppTest` behaviour, EL-117).
-- No dependency audit is run (NEEDS VERIFICATION: `pip-audit` not
-  installed).
+- `requirements.txt` states ranges; `constraints.txt` the exact versions the
+  suite passed on, which the web image installs. Regenerate it from a clean
+  environment, run the suite, then
+  `pip-audit --no-deps --disable-pip -r constraints.txt`.
+- Dependabot alerts and weekly update pull requests are on.
 - `pymupdf` (AGPL) is used only in the Modal image and in tests, not in the
   web image.
 
@@ -136,9 +143,8 @@ that window as published.
    account (ADR-021). What remains: `MDCS_WORKSPACE_OWNER` has to be set on
    the live service, and the separation has not yet been exercised by two
    real accounts on Render.
-2. Stack traces shown in production.
-3. No secret-scanning guard on commits (the repository was public until
-   2026-10-09; anything committed before then is already published).
-4. No owner check when opening a cloud book (low, defence in depth).
+2. ~~Stack traces shown in production.~~ Resolved (`deploy/start.sh`).
+3. ~~No secret-scanning guard.~~ GitHub push protection is on.
+4. ~~No owner check when opening a cloud book.~~ Resolved 2026-12-12.
 5. No budget controls on provider or Modal spend beyond the provider
    accounts' own limits.

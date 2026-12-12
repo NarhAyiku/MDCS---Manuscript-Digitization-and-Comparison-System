@@ -58,7 +58,7 @@ image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install("libglib2.0-0")
     .pip_install(
-        "Pillow>=10.4,<13",
+        "Pillow>=13,<14",
         "pillow-heif>=0.16,<2",
         "opencv-python-headless>=4.10,<5",
         "numpy>=1.26,<3",

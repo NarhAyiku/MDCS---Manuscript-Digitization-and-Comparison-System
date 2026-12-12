@@ -37,6 +37,7 @@ from mdcs.cloud import (
 )
 from mdcs.complete_book import INLINE_NAMED, Notice
 from mdcs.cost import REREAD_USD_PER_PAGE, format_usd, reread_estimate_usd
+from mdcs.visitor_errors import explain
 from mdcs.vlm import (
     PAGE_LANGUAGE_LABELS,
     PAGE_LANGUAGES,
@@ -117,6 +118,12 @@ def _owner_id() -> str | None:
     return _NOBODY if auth_configured() else None
 
 
+def _belongs_to_visitor(book: Mapping[str, Any]) -> bool:
+    """Whether the signed-in account owns the book; true without accounts."""
+    owner = _owner_id()
+    return owner is None or str(book.get("owner_id") or "") == owner
+
+
 def _ensure_correction_columns() -> None:
     """Give an older database the columns a correction is saved in.
 
@@ -146,7 +153,7 @@ def _ensure_correction_columns() -> None:
     except Exception as exc:
         st.warning(
             "The database could not be checked for the page-correction, "
-            f"book-title and page-fidelity columns: {exc} Run "
+            f"book-title and page-fidelity columns: {explain(exc)} Run "
             "mdcs/cloud/schema.sql against it once; until then, the page "
             "viewer, corrections, the book's own name and the page scores "
             "may fail."
@@ -235,14 +242,13 @@ def _remove_book(book_id: str) -> bool:
     try:
         book = db.get_book(book_id)
     except Exception as exc:
-        _notice("error", f"The book library did not answer: {exc}")
+        _notice("error", f"The book library did not answer: {explain(exc)}")
         return False
     if book is None:
         _notice("error", "That book is not in the pipeline any more.")
         _forget_open_book(book_id)
         return False
-    owner = _owner_id()
-    if owner is not None and str(book.get("owner_id") or "") != owner:
+    if not _belongs_to_visitor(book):
         _notice(
             "error",
             "That book belongs to another account and was left alone.",
@@ -253,7 +259,7 @@ def _remove_book(book_id: str) -> bool:
     except Exception as exc:
         _notice(
             "error",
-            f"{book.get('title') or 'The book'} could not be deleted: {exc} "
+            f"{book.get('title') or 'The book'} could not be deleted: {explain(exc)} "
             "It is still in the pipeline and can be deleted again.",
         )
         return False
@@ -329,7 +335,7 @@ def _render_new_book(diagnostics: dict) -> None:
             language=language,
         )
     except Exception as exc:
-        st.error(f"The book could not be started: {exc}")
+        st.error(f"The book could not be started: {explain(exc)}")
         return
     st.session_state[_OPEN_BOOK] = session.book_id
     st.session_state[_UPLOAD_PAYLOAD] = session.as_payload()
@@ -486,7 +492,7 @@ def _render_upload_step(
                 fill=fill,
             )
         except Exception as exc:
-            st.error(f"Upload links could not be made: {exc}")
+            st.error(f"Upload links could not be made: {explain(exc)}")
             return
         st.session_state[_UPLOAD_PAYLOAD] = payload
     if filling:
@@ -806,7 +812,7 @@ def _book_review(book: dict) -> store_adapter.ReviewSummary | None:
         except Exception as exc:
             st.error(
                 "The book could not be built, so it has not been checked "
-                f"and is not offered for download: {exc}"
+                f"and is not offered for download: {explain(exc)}"
             )
             return None
     st.session_state[key] = {"stamp": stamp, "summary": summary}
@@ -1077,7 +1083,7 @@ def _render_fidelity(book: dict) -> dict[int, dict]:
     except Exception as exc:
         st.caption(
             "The page scores could not be read from the database: "
-            f"{exc}"
+            f"{explain(exc)}"
         )
         return {}
 
@@ -1108,7 +1114,7 @@ def _render_fidelity(book: dict) -> dict[int, dict]:
                 )
             except Exception as exc:
                 bar.empty()
-                st.error(f"The pages could not be checked: {exc}")
+                st.error(f"The pages could not be checked: {explain(exc)}")
                 return stored
             bar.empty()
             stored = db.page_fidelity(book_id)
@@ -1203,7 +1209,7 @@ def _render_book_name(book: dict) -> None:
                 )
                 st.rerun()
     except Exception as exc:
-        st.caption(f"The book's own title page could not be checked: {exc}")
+        st.caption(f"The book's own title page could not be checked: {explain(exc)}")
         return
     if not detected or detected == title:
         return
@@ -1220,7 +1226,7 @@ def _render_book_name(book: dict) -> None:
         try:
             db.set_book_title(book_id, detected)
         except Exception as exc:
-            st.error(f"The book could not be renamed: {exc}")
+            st.error(f"The book could not be renamed: {explain(exc)}")
             return
         _forget_prepared(book_id)
         _notice("info", f"The book is now called {detected}.")
@@ -1374,7 +1380,7 @@ def _render_reading_currency(book: Mapping[str, Any], progress: db.BookProgress)
     except Exception as exc:
         st.caption(
             "Whether every page was read by the current reader could not "
-            f"be checked: {exc}"
+            f"be checked: {explain(exc)}"
         )
         return
     if not behind:
@@ -1404,7 +1410,7 @@ def _render_reading_currency(book: Mapping[str, Any], progress: db.BookProgress)
             db.requeue_pages(book_id, behind)
             db.set_book_status(book_id, "ready", error=None)
         except Exception as exc:
-            st.error(f"The pages could not be sent back to the reader: {exc}")
+            st.error(f"The pages could not be sent back to the reader: {explain(exc)}")
         else:
             _forget_prepared(book_id)
             st.rerun(scope="app")
@@ -1428,7 +1434,7 @@ def _render_download(book: dict) -> None:
     try:
         progress = db.book_progress(str(book["id"]))
     except Exception as exc:
-        st.error(f"The book library did not answer: {exc}")
+        st.error(f"The book library did not answer: {explain(exc)}")
         return
     if not progress.done:
         return
@@ -1489,7 +1495,7 @@ def _render_download(book: dict) -> None:
             try:
                 files = store_adapter.cloud_book_exports(str(book["id"]))
             except Exception as exc:
-                st.error(f"The e-book could not be built: {exc}")
+                st.error(f"The e-book could not be built: {explain(exc)}")
                 return
         st.session_state[_PREPARED_BOOK] = _as_prepared(book, files, source="built")
 
@@ -1610,10 +1616,14 @@ def render(store=None) -> None:
     try:
         book = db.get_book(str(open_book_id)) if open_book_id else None
     except Exception as exc:
-        st.error(f"The book library did not answer: {exc}")
+        st.error(f"The book library did not answer: {explain(exc)}")
         if st.button("Try the book library again", type="primary"):
             st.rerun()
         return
+    if book is not None and not _belongs_to_visitor(book):
+        # The list only offers the visitor's own books; this is the same
+        # rule at the door, so no other way of naming a book opens it.
+        book = None
     if open_book_id and book is None:
         st.session_state.pop(_OPEN_BOOK, None)
         st.session_state.pop(_UPLOAD_PAYLOAD, None)
@@ -1630,7 +1640,7 @@ def render(store=None) -> None:
         try:
             books = db.list_books(owner_id=_owner_id(), limit=25)
         except Exception as exc:
-            st.error(f"The pipeline could not be reached: {exc}")
+            st.error(f"The pipeline could not be reached: {explain(exc)}")
             return
         progress_view.render_book_list(
             books, on_open=_open, on_delete=_delete_book
@@ -1757,7 +1767,7 @@ def render(store=None) -> None:
             try:
                 db.set_book_status(str(book["id"]), "ready", error=None)
             except Exception as exc:
-                st.error(f"The book could not be restarted: {exc}")
+                st.error(f"The book could not be restarted: {explain(exc)}")
             else:
                 _forget_prepared(str(book["id"]))
                 st.rerun()

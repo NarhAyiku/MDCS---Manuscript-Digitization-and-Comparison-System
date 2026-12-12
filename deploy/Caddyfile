@@ -27,6 +27,21 @@
 :{$PORT:10000} {
 	encode zstd gzip
 
+	# On every answer, the application's included. No other site may draw
+	# MDCS inside a frame and collect clicks meant for it; the browser keeps
+	# to https and to the content types it is told. Streamlit and the upload
+	# panel need inline scripts, so script sources are not restricted here.
+	header {
+		defer
+		Strict-Transport-Security "max-age=31536000"
+		Content-Security-Policy "frame-ancestors 'self'; object-src 'none'; base-uri 'self'"
+		X-Frame-Options SAMEORIGIN
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
 	# --- the application --------------------------------------------------
 
 	@streamlit path /_stcore/* /media/* /component/* /static/* /favicon.png /manifest.json
@@ -67,8 +82,6 @@
 			not path /assets/*
 		}
 		header @page Cache-Control "no-cache"
-		header X-Content-Type-Options nosniff
-		header Referrer-Policy strict-origin-when-cross-origin
 		file_server
 	}
 

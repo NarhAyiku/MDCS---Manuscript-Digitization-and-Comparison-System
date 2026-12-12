@@ -5489,3 +5489,25 @@ close-up-check failure.
 - **Census / check:** a1159938 p.3 now a left-set copyright page as photographed; c855c530 p.323 upright with centred heads; Volume One p.79 upright and on the page. Remaining: on Volume One's sideways pages the margin notes still crowd the text ("Succession to Government." over "7. (1)") — next item for Volume One.
 - **Learning:** a reading's geometry has a frame; check it before trusting it.
 - **Prevention / next check:** `tests/test_page_facsimile.py::SidewaysPageTests` (both turns, and an upright page left alone).
+
+## EL-197 — The table holding sign-in sessions was open to Supabase's public API (2026-12-12)
+
+- **Date:** 2026-12-12
+- **Status:** Resolved — the live table closed the same day; code on `fix/security-hardening`
+- **Area:** `mdcs/cloud/db.py` (`ensure_session_table`, `SESSION_LOCK_DDL`), live database
+- **Observation:** A read-only check with the project's publishable key was refused on `mdcs_books` and `mdcs_pages` and answered with a row on `mdcs_sessions`. Row-level security was off and the public roles held every privilege, writing included. No sign of use was looked for or found in logs: the platform's logs do not reach back far enough to say.
+- **Root cause:** `schema.sql` closes all three tables, but it is run by hand. `mdcs_sessions` was added later and is created by the application on first use, and that path created the table without closing it. The tests read the file, not the path that runs.
+- **Fix:** live: privileges revoked, row-level security on, default privileges for new tables revoked from the public roles, expired rows deleted, every open Supabase sign-in ended. Code: the table is created and closed in one transaction, an open one is closed at the next sign-in, and if it cannot be closed no session is stored.
+- **Learning:** a rule kept in a file somebody must remember to run is not in force. Whatever creates a table closes it, and the check is a request made from outside, not a reading of the SQL.
+- **Prevention / next check:** `tests/test_security_hardening.py::SessionTableTests`; after any schema change, ask the REST API for each table with the publishable key and expect 401.
+
+## EL-198 — A version ceiling held back the fixes for the library that opens uploaded photographs (2026-12-12)
+
+- **Date:** 2026-12-12
+- **Status:** Resolved on `fix/security-hardening`
+- **Area:** `requirements.txt`, `constraints.txt`, `mdcs/cloud/modal_app.py`, `Dockerfile`
+- **Observation:** `pip-audit` found 42 published flaws in Pillow 12.3.0; the ceiling `<13` kept every build there, web image and workers alike. Eight packages in the development environment were behind.
+- **Root cause:** nobody ran a dependency audit, and a ceiling chosen for compatibility had no one to revisit it.
+- **Fix:** Pillow 13; `constraints.txt` holds the exact versions the suite passed on and the image installs those; Dependabot alerts and updates are on.
+- **Learning:** a ceiling needs an alarm beside it.
+- **Prevention / next check:** Dependabot; `pip-audit --no-deps --disable-pip -r constraints.txt` before merging a change to it.
