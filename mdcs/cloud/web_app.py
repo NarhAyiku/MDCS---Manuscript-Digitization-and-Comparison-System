@@ -41,7 +41,8 @@ import modal
 
 APP_NAME = "mdcs-web"
 
-#: The end of the public address: https://<workspace>--mdcs.modal.run
+#: The end of the public address: https://<workspace>--mdcs.eu-west.modal.run.
+#: The region in it is ROUTING_REGION, so changing that changes the address
 LABEL = "mdcs"
 
 #: The port Caddy listens on inside the container (deploy/Caddyfile).
@@ -61,6 +62,14 @@ IDLE_SECONDS = 600
 #: ends at ``timeout``. This is the longest Modal allows, and it matches the
 #: longest a sign-in lasts (ADR-020).
 LONGEST_VISIT_SECONDS = 24 * 60 * 60
+
+#: Beside the database, which is in Ireland. The application opens a
+#: connection for each thing it asks, so the distance is paid over and over:
+#: measured 2026-12-12, one question cost about 670 ms from us-east, where
+#: Modal puts a function by default, and about 195 ms from here. A named
+#: region costs more per second; it buys a page that answers.
+REGION = "eu"
+ROUTING_REGION = "eu-west"
 
 #: Found from this file so the deploy works from any working directory. Three
 #: ``.parent`` rather than ``parents[2]``: inside the container this file sits
@@ -101,6 +110,8 @@ projects = modal.Volume.from_name("mdcs-projects", create_if_missing=True)
     image=image,
     secrets=secrets,
     volumes={DATA_DIRECTORY: projects},
+    region=REGION,
+    routing_region=ROUTING_REGION,
     cpu=0.25,
     memory=1024,
     min_containers=0,

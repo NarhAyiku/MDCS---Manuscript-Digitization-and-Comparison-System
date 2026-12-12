@@ -351,6 +351,14 @@ class OneOriginTests(unittest.TestCase):
             with self.subTest(file=ref):
                 self.assertIn(f"/{ref}", self.forwarded)
 
+    def test_a_visit_that_wakes_the_container_waits_for_the_application(self) -> None:
+        """EL-197: Caddy listens before Streamlit does, and answered 502."""
+
+        proxied = self.caddyfile.count("reverse_proxy 127.0.0.1:8501")
+        self.assertEqual(proxied, 2)
+        self.assertEqual(self.caddyfile.count("\t\t\timport wait_for_app\n"), proxied)
+        self.assertIn("lb_try_duration 60s", self.caddyfile)
+
     def test_the_root_is_the_application_only_when_the_query_says_so(self) -> None:
         self.assertIn("@app_at_root", self.caddyfile)
         for key in ("app", "code", "mdcs_auth", "token_hash"):

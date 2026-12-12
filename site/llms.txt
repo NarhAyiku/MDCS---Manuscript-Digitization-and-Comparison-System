@@ -15,15 +15,15 @@ flattened to English.
 
 ## Pages
 
-- [Home](https://rose-scottman--mdcs.modal.run/): Photograph the pages of a manuscript or a printed book, let MDCS read them, check the reading yourself, and take away a Word or PDF file.
-- [Manuscript Workspace](https://rose-scottman--mdcs.modal.run/manuscript-workspace/): Read handwritten pages beside their photographs, keep every uncertain reading marked until you decide, and compare your text with a printed edition.
-- [E-Book Studio](https://rose-scottman--mdcs.modal.run/ebook-studio/): Photograph a printed book from front to back, let MDCS put the pages in their printed order, and download a Word or PDF e-book with a table of contents.
-- [How it works](https://rose-scottman--mdcs.modal.run/how-it-works/): Both MDCS tools start with photographs of pages and end with a Word or PDF file; what happens in between, and where a manuscript needs more care than a book.
-- [Questions](https://rose-scottman--mdcs.modal.run/faq/): What you can upload, what leaves your computer and when, which alphabets come through, what you get back, and who can open your pages.
-- [What MDCS does with your pages](https://rose-scottman--mdcs.modal.run/privacy/): Which pages are sent and at which moment, which services hold them, what MDCS keeps, and what it does not collect. Written to be checked against the software.
+- [Home](https://rose-scottman--mdcs.eu-west.modal.run/): Photograph the pages of a manuscript or a printed book, let MDCS read them, check the reading yourself, and take away a Word or PDF file.
+- [Manuscript Workspace](https://rose-scottman--mdcs.eu-west.modal.run/manuscript-workspace/): Read handwritten pages beside their photographs, keep every uncertain reading marked until you decide, and compare your text with a printed edition.
+- [E-Book Studio](https://rose-scottman--mdcs.eu-west.modal.run/ebook-studio/): Photograph a printed book from front to back, let MDCS put the pages in their printed order, and download a Word or PDF e-book with a table of contents.
+- [How it works](https://rose-scottman--mdcs.eu-west.modal.run/how-it-works/): Both MDCS tools start with photographs of pages and end with a Word or PDF file; what happens in between, and where a manuscript needs more care than a book.
+- [Questions](https://rose-scottman--mdcs.eu-west.modal.run/faq/): What you can upload, what leaves your computer and when, which alphabets come through, what you get back, and who can open your pages.
+- [What MDCS does with your pages](https://rose-scottman--mdcs.eu-west.modal.run/privacy/): Which pages are sent and at which moment, which services hold them, what MDCS keeps, and what it does not collect. Written to be checked against the software.
 
 ## Notes
 
-- The application itself is at https://rose-scottman--mdcs.modal.run/ and requires an account.
+- The application itself is at https://rose-scottman--mdcs.eu-west.modal.run/ and requires an account.
 - MDCS is software, not a local business: it has no premises, no
   opening hours and no walk-in service.

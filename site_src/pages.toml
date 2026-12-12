@@ -12,11 +12,11 @@
 # Open Graph URL and every sitemap entry is derived from it. Change this
 # line (or set MDCS_SITE_ORIGIN) on the day the custom domain is pointed
 # here; nothing else needs editing.
-origin = "https://rose-scottman--mdcs.modal.run"
+origin = "https://rose-scottman--mdcs.eu-west.modal.run"
 # Where the Streamlit application itself answers: the same address as the
 # site, served by the same container (deploy/Caddyfile). A link into the
 # application is the root with a product in the query (/?app=manuscript).
-app_origin = "https://rose-scottman--mdcs.modal.run"
+app_origin = "https://rose-scottman--mdcs.eu-west.modal.run"
 name = "MDCS"
 full_name = "Manuscript Digitization & Comparison System"
 locale = "en"

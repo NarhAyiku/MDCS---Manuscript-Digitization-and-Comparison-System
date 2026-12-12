@@ -6,7 +6,7 @@ point.
 | | The site | The application |
 |---|---|---|
 | What it is | Six static pages | The Streamlit workspace |
-| Where | `https://mdcs.onrender.com/` and the five other pages | `https://mdcs.onrender.com/?app=…`, the same address |
+| Where | `https://rose-scottman--mdcs.eu-west.modal.run/` and the five other pages | `https://rose-scottman--mdcs.eu-west.modal.run/?app=…`, the same address |
 | Served by | Caddy, from `site/`, inside the `mdcs` container | Streamlit, beside it, proxied by Caddy |
 | JavaScript a visitor downloads | none (two short inline scripts: the appearance switch with the scroll reveal and the splash) | roughly 2.2 MB before anything is drawn — prefetched by the home page, and the MDCS splash stands in front of the wait |
 | Who may read it | anyone, including crawlers | account holders only (`noindex`, `robots.txt`) |
@@ -276,7 +276,7 @@ commit the links: the committed home page carries the slot, not the links.
 These are decisions, not defects. The build prints a note about the first two
 every time it runs.
 
-1. **A custom domain.** `mdcs.onrender.com` is the single loudest signal that
+1. **A custom domain.** `…modal.run` is the single loudest signal that
    a site was thrown together. Buy a domain, point it at the `mdcs`
    service, then change `origin` and `app_origin` in `site_src/pages.toml`
    — or set `MDCS_SITE_ORIGIN` and `MDCS_SITE_APP_ORIGIN` — and rebuild.
@@ -304,12 +304,12 @@ every time it runs.
 
 Confirm against the live service rather than assume:
 
-    curl -sI https://mdcs.onrender.com/definitely-not-a-page   # 404, not 200
-    curl -s  https://mdcs.onrender.com/robots.txt | head -1    # the comment, not HTML
-    curl -sI https://mdcs.onrender.com/_stcore/health          # 200, from Streamlit
-    curl -s  "https://mdcs.onrender.com/?app=ebook" | head -c 300  # the application's shell, not the home page
-    curl -sI https://mdcs.onrender.com/ | grep -i cache-control   # no-cache
-    curl -s  https://mdcs.onrender.com/ | grep -o 'site.css?v=[0-9a-f]*'  # a versioned stylesheet address
+    curl -sI https://rose-scottman--mdcs.eu-west.modal.run/definitely-not-a-page   # 404, not 200
+    curl -s  https://rose-scottman--mdcs.eu-west.modal.run/robots.txt | head -1    # the comment, not HTML
+    curl -sI https://rose-scottman--mdcs.eu-west.modal.run/_stcore/health          # 200, from Streamlit
+    curl -s  "https://rose-scottman--mdcs.eu-west.modal.run/?app=ebook" | head -c 300  # the application's shell, not the home page
+    curl -sI https://rose-scottman--mdcs.eu-west.modal.run/ | grep -i cache-control   # no-cache
+    curl -s  https://rose-scottman--mdcs.eu-west.modal.run/ | grep -o 'site.css?v=[0-9a-f]*'  # a versioned stylesheet address
 
 A soft 200 on a wrong URL is the exact behaviour the static front exists to
 replace, so it is worth checking rather than trusting.

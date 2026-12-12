@@ -59,6 +59,21 @@ class WebDeploymentTests(unittest.TestCase):
             self.assertNotIn(name, self.source)
 
 
+class FormButtonTests(unittest.TestCase):
+    """EL-199: "Sign in" was the page's dark ink on the button's dark green."""
+
+    def test_every_rule_for_a_primary_button_covers_one_in_a_form(self) -> None:
+        css = (ROOT / "mdcs" / "styles.py").read_text("utf-8")
+        for ending in ("", " *", ":hover"):
+            with self.subTest(ending=ending):
+                plain = f'[data-testid="stDownloadButton"] button[kind="primary"]{ending}'
+                form = (
+                    '[data-testid="stFormSubmitButton"] '
+                    f'button[kind="primaryFormSubmit"]{ending} {{{{'
+                )
+                self.assertIn(f"{plain},\n        {form}", css)
+
+
 class UnusedImageTests(unittest.TestCase):
     def test_only_old_page_images_nothing_points_at_are_listed(self) -> None:
         used = "books/b/pages/00001-aaaa.png"

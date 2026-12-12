@@ -5489,3 +5489,36 @@ close-up-check failure.
 - **Census / check:** a1159938 p.3 now a left-set copyright page as photographed; c855c530 p.323 upright with centred heads; Volume One p.79 upright and on the page. Remaining: on Volume One's sideways pages the margin notes still crowd the text ("Succession to Government." over "7. (1)") — next item for Volume One.
 - **Learning:** a reading's geometry has a frame; check it before trusting it.
 - **Prevention / next check:** `tests/test_page_facsimile.py::SidewaysPageTests` (both turns, and an upright page left alone).
+
+## EL-197 — One unpaid bill shut the site, the sign-in and every finished book (2026-12-12)
+
+- **Date:** 2026-12-12
+- **Status:** Resolved by moving the site and the application to Modal (step 78, ADR-022)
+- **Area:** hosting (`mdcs/cloud/web_app.py`, `deploy/Caddyfile`, `requirements.txt`, `mdcs/cloud/modal_app.py`)
+- **Observation:** every address on `mdcs.onrender.com` answered 503 with `x-render-routing: suspend`; Render's API gives `suspenders: ['billing']`, last changed 2026-11-30. Nothing was lost: five books, 3,419 of 3,421 pages read, in Postgres and R2. Nobody had noticed from the records — the newest entries still called the service live.
+- **Root cause:** the one always-on, always-billed part of the system stood in front of all the parts that cost nothing at rest. It was billed about $27 a month with one account signed up.
+- **What the move itself turned up:** (1) Caddy listens some seconds before Streamlit does. On a host that never sleeps that window is one deploy; on one that sleeps it is the first visit after every quiet spell, answered 502. The proxy now waits for the application (`lb_try_duration`). (2) `streamlit>=1.60,<2` let a fresh build take 1.68 where the suite runs 1.63. Held at 1.63. The sign-in button's dark label was first blamed on this and was not it — the label was as dark on 1.63; see EL-199. (3) `db._execute` opens a connection for every statement, so distance to the database is paid per question: about 670 ms from us-east, 195 ms from Europe. (4) The sweep ran 720 times a day with nothing to sweep; the workers' app cost $3.99 in November, when no book was read. Every ten minutes now. (5) `MDCS_ALLOWED_ACCOUNTS` and `MDCS_WORKSPACE_OWNER` were never set on Render while sign-ups were open, so any Google account could have read pages on the owner's keys. One account exists, the owner's.
+- **Learning:** what must always be up should be what costs nothing while idle. A loose version range is a deploy nobody reviewed, waiting for the next clean build. And "live" in a record is true on its date only.
+- **Prevention / next check:** `tests/test_web_deployment.py`; `tests/test_site.py::OneOriginTests::test_a_visit_that_wakes_the_container_waits_for_the_application`; look at the sign-in page after every web deploy.
+
+## EL-198 — Reading a book again kept every picture of the last reading (2026-12-12)
+
+- **Date:** 2026-12-12
+- **Status:** Measured; the report exists (`scripts/mdcs_prune_images.py`); deletion awaits the owner's word
+- **Area:** `mdcs/cloud/tasks.py` (`process_page`), `mdcs/cloud/objects.py` (`page_image_key`)
+- **Observation:** R2 holds 108.2 GB for 3,421 pages whose photographs are 10.5 GB. 97.7 GB is page images, and 4,044 of those 7,465 files — 54.3 GB — are named by no row of `mdcs_pages`. The free allowance is 10 GB.
+- **Root cause:** each reading stores its page image under a fresh key, rightly (a moved page must keep its picture), and nothing removes the key it replaces.
+- **Fix:** a report, and removal only with `--delete`: page images alone, unreferenced, over a day old; refused outright if the database names no image at all.
+- **Learning:** a write that never overwrites needs something that clears.
+- **Prevention / next check:** `tests/test_web_deployment.py::UnusedImageTests`. Still open: the referenced images are PNGs of photographs and average 12.7 MB each, 43 GB in all.
+
+## EL-199 — "Sign in" was dark on dark green, and had been all along (2026-12-12)
+
+- **Date:** 2026-12-12
+- **Status:** Resolved in code (`feature/modal-web`)
+- **Area:** `mdcs/styles.py`
+- **Observation:** on the first screenshot of the new address the label of the sign-in button could hardly be read: `rgb(32, 34, 30)` on `rgb(70, 72, 54)`.
+- **Root cause:** the stylesheet gives every Markdown container the page's ink, and gives it back to primary buttons by naming `stButton` and `stDownloadButton`. A button inside a form is `stFormSubmitButton`, kind `primaryFormSubmit`, and was named nowhere. "Save password" had the same fault.
+- **Wrong turn:** the deployed Streamlit was newer than the tested one, which looked like the cause. Redeploying at the tested version left the label exactly as dark; reading the computed colour of each element inside the button found the rule in one step.
+- **Learning:** measure the element before blaming the version.
+- **Prevention / next check:** `tests/test_web_deployment.py::FormButtonTests`.

@@ -1,4 +1,9 @@
-streamlit>=1.60,<2
+# Held at the version the suite and the stylesheet are checked against. The
+# stylesheet reaches into Streamlit's own markup, so a new minor version can
+# change how a page looks without failing a test, and an open range lets any
+# clean build take one: the first Modal build took 1.68 (EL-197). Raise this
+# on purpose, with the sign-in page looked at afterwards.
+streamlit>=1.63,<1.64
 Pillow>=10.4,<13
 pillow-heif>=0.16,<2
 opencv-python-headless>=4.10,<5

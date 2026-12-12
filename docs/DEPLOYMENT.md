@@ -21,7 +21,54 @@ the two models do not meet:
 None of this is a configuration problem, so there is no `vercel.json` that
 fixes it. MDCS needs a host that runs a persistent container.
 
-## Render (the supported path)
+## Modal (where it runs since 2026-12-12)
+
+The site and the application run on Modal, from the same `Dockerfile`, beside
+the page workers: `mdcs/cloud/web_app.py`, app `mdcs-web`, at
+`https://rose-scottman--mdcs.eu-west.modal.run`. One container at most, none
+while nobody is looking, so an idle day costs nothing. Render is below, kept as
+the second way; its service is suspended over an unpaid bill (EL-197).
+
+**Deploy**, from a clean checkout or export of `main` — merging does *not*
+deploy it, as it did on Render:
+
+    modal deploy mdcs/cloud/web_app.py        # the site and the application
+    modal deploy mdcs/cloud/modal_app.py      # the page workers, when they changed
+
+The web deploy must run from the repository root of that clean tree; the image
+is built from it. A change to `REGION`'s partner `ROUTING_REGION` changes the
+public address and needs `modal app stop mdcs-web` first.
+
+**Settings.** What is nobody's secret is in `SETTINGS` in the file. The rest is
+the Modal secret `mdcs-web-secrets`: `OPENROUTER_API_KEY`, `GEMINI_API_KEY`,
+`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `MDCS_DATABASE_URL`, the four
+`MDCS_OBJECT_STORE_*`, `MDCS_PUBLIC_URL`, `MDCS_WORKSPACE_OWNER` and
+`MDCS_ALLOWED_ACCOUNTS`. No Modal token is needed: a Modal container may
+already start the workers. Change one in the Modal dashboard and redeploy.
+
+**Who may enter.** `MDCS_ALLOWED_ACCOUNTS` holds the owner's account only.
+Supabase lets any Google account sign up, and whoever is admitted reads pages
+on the owner's keys, so an invitation is an address added to that list.
+
+**Three things outside the repository name the address** and must follow it:
+
+1. Supabase → Authentication → URL Configuration: *Site URL* is the address;
+   *Redirect URLs* holds the address followed by `/**`.
+2. Cloudflare R2 → the bucket → Settings → CORS policy: the address joins
+   `AllowedOrigins`. Until it does every upload fails in the browser;
+   `scripts/mdcs_doctor.py --check-upload --origin <address>` says which.
+3. `site_src/pages.toml` and `scripts/brand_app_shell.py`, then
+   `scripts/build_site.py` — these two are in the repository and tested.
+
+**Storage.** Manuscript projects live on the Modal Volume `mdcs-projects`,
+mounted at `/data`. It started empty: the owner's 1,820 pages are on the Mac
+and on Render's suspended disk. Cloud books need neither.
+
+**Cost.** 0.25 core and 1 GiB is about 2.4 cents an hour at Modal's base price,
+more for the named region, and only while awake. `modal billing report --for
+today` is the bill. The workspace budget in Modal's dashboard is the stop.
+
+## Render (the second way; suspended)
 
 Render runs a persistent process, supports WebSockets in full, allows a
 100-minute request timeout, and can mount a disk that survives deploys.
@@ -493,8 +540,8 @@ are external actions: perform them only when the owner asks.
 
 **How a release happens today**
 
-1. Commits land on `main`. A push to `main` auto-deploys the Render `mdcs`
-   web service. Records-only commits carry `[skip render]` in the message.
+1. The owner merges to `main`. Since 2026-12-12 that deploys nothing: run the
+   web deploy above. (Render deployed every push; it is suspended.)
 2. Modal is separate: `MDCS_MODAL_APP=mdcs modal deploy mdcs/cloud/modal_app.py`,
    run from an export of the *committed* tree, not the working tree. Deploy
    Modal first, or together with Render, whenever a function signature or
@@ -504,8 +551,8 @@ are external actions: perform them only when the owner asks.
 
 **Post-deployment verification**
 
-- `curl -s -o /dev/null -w '%{http_code}' https://mdcs.onrender.com/_stcore/health` → 200
-- `https://mdcs.onrender.com/?app=ebook` → 200
+- `curl -s -o /dev/null -w '%{http_code}' https://rose-scottman--mdcs.eu-west.modal.run/_stcore/health` → 200
+- `https://rose-scottman--mdcs.eu-west.modal.run/?app=ebook` → 200, and draws the sign-in page in a browser
 - Render dashboard/CLI shows the expected commit. The Render CLI token
   expired on 2026-09-18 and needs `render login`.
 - After a Modal deploy: the app `mdcs` lists `inspect_book`, `read_book`,

@@ -366,3 +366,20 @@ approval. Open questions are at the end.
   on batches with filtered queries (every list and every path would need
   the filter, and one forgotten place is the leak); moving the owner's
   files into `accounts/<owner id>` (a migration on a live disk for no gain).
+
+## ADR-022 — The site and the application run on Modal, and stop when nobody is looking (owner, 2026-12-12)
+- **Decision:** the same container that ran on Render runs as the Modal app
+  `mdcs-web` (`mdcs/cloud/web_app.py`): at most one container, none when idle,
+  in Europe beside the database, with a Modal Volume in place of the disk.
+  Only the accounts named in `MDCS_ALLOWED_ACCOUNTS` are admitted.
+- **Reason:** Render suspended the service over its bill, about $27 a month
+  whether or not anybody visited. The account at Modal already existed, its
+  Starter plan carries $30 of credit a month, and the workers were there.
+- **Rejected:** Hugging Face Spaces (a Docker Space now needs a $9 plan, and
+  the database port is blocked); Render's free plan (512 MB, which an upload
+  overruns); Google Cloud Run and Oracle (a new account and an accepted card).
+- **Consequences:** a visit after a quiet spell waits about ten seconds. The
+  address changed and carries the host's name; a domain of MDCS's own would
+  make the next move invisible. Merging no longer deploys. If the month's
+  credit is spent and the budget is at the credit, the site stops until the
+  next month.

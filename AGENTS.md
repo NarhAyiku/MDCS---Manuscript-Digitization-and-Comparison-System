@@ -180,7 +180,8 @@ for them. The full rule is in `ENGINEERING_RULES.md` under *Git and deploy*.
 
 **Branching (owner decision 2026-10-01, `DECISIONS.md` ADR-010):** every
 change goes on a `feature/<short-description>` or `fix/<short-description>`
-branch. `main` is production — Render deploys whatever is merged to it — so
-merging to `main` is the deploy. **Never push to `main`. The owner merges.**
+branch. `main` is production. Since 2026-12-12 the site runs on Modal, which
+does not deploy on a merge: after merging, run the web deploy in
+`docs/DEPLOYMENT.md` from a clean export of `main`. **Never push to `main`. The owner merges.**
 This supersedes the practice, visible in the history up to `b5ccc0f`, of
 committing on `main`.

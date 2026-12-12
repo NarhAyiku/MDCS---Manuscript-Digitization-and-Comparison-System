@@ -4,7 +4,7 @@ Last verified: **2026-10-09 (Africa/Accra)** — the splash and prefetch proved 
 
 Re-verified: **2026-10-01** — `.venv/bin/python -m pytest tests -q` on the working tree (uncommitted work included): 1162 passed, 130 subtests, 0 failed, 45.6 s; `pyflakes` 10 unused-import warnings. Live service not contacted.
 
-Current state: **authenticated Render web app with live R2, Postgres and Modal workers; not production-ready**
+Current state: **authenticated web app on Modal (since 2026-12-12) with live R2, Postgres and Modal workers; not production-ready**
 
 This is the living handoff for future context windows. Update it after every
 material change. Detailed failures and lessons belong in
@@ -16,6 +16,8 @@ This section is the baton. It names what is half-done right now, so whichever
 assistant picks the work up — Claude or Codex — continues from here instead of
 re-deriving it. **Whoever finishes a step edits this section in the same
 change.** If it disagrees with the repository, the repository is right.
+
+**2026-12-12 — the site is on Modal; Render is suspended.** Step 78 (`feature/modal-web`, EL-197, ADR-022). Render closed the service over its bill (last changed 2026-11-30). The same container now runs as the Modal app `mdcs-web` at https://rose-scottman--mdcs.eu-west.modal.run, asleep when nobody is looking. **Waiting on the owner:** the address in Supabase's URL configuration (until then Google sign-in and reset emails return to the wrong place), the address in the R2 CORS rule (until then uploads fail), the Modal budget, and a yes or no to deleting 54 GB of replaced page images (EL-198). Merging to `main` no longer deploys: see `docs/DEPLOYMENT.md`. Do not delete the Render service: its disk may hold manuscript edits nothing else has.
 
 **2026-10-24 — the finished PDF names only the fonts it carries.** Step 71 (`fix/pdf-initial-font`, EL-186): every page of every finished PDF had listed Helvetica — reportlab's page-opening font — without embedding it, which fails a print house's or KDP's font preflight although no glyph is set in it. `complete_book_pdf_bytes` now opens each page in the embedded serif (`initialFontName=body_font`); `FINISHED_BOOK_VERSION` is `2026-10-24b`, so every stored copy is rebuilt on its next Prepare. Checked with pymupdf's font inventory in `test_pdf_embeds_every_font_it_names`.
 
@@ -123,6 +125,7 @@ scales before entrusting it with a 700-page book.
 | 75 | Centred blocks stay centred where the photograph centres them: a heading-only page is judged between its own outermost blocks; a block the reader read as centred stays centred near the middle | **In code 2026-10-31 on `fix/centred-blocks-follow-photograph`** (EL-193), from the owner's screenshot of Volume Two (Part I)'s title page, set left block by block before it goes to the publisher. `_layout_pass` judges a page with no body paragraph between its own outermost boxes; `_alignment_from_edges` keeps a reader-centred block centred within `READER_CENTRE_SHARE` (12%) of the middle. `FINISHED_BOOK_VERSION` → `2026-10-31a`, so all five cloud books rebuild. Census on every page of the five books; sourcebook sheets 1, 3, 5, 11 unchanged; 1,966 passed, 255 subtests. |
 | 76 | An index letter head's bold stays on the letter, not on the first letter of each entry under it | **In code 2026-10-31 on `fix/index-letter-bold-stays-on-letter`** (EL-194), found checking Volume Two (Part I) for the publisher after step 75. `index_lines` gives entry lines the block's emphasis without the label's own spans. `FINISHED_BOOK_VERSION` → `2026-10-31b`. Census of every index line's emphasis in the five books: 41 stray bold letters removed, nothing else changed. |
 | 77 | Askew and sideways photographs: wide blocks at the right margin keep the reader's alignment; a page photographed on its side is turned upright | **In code 2026-10-31 on `fix/wide-blocks-and-sideways-pages`** (EL-195, EL-196), from the page-by-page review of Volume Two (Part I) for the publisher. `WIDE_SHARE` in `_alignment_from_edges`; `_upright` in `complete_book._items_from_document`. `FINISHED_BOOK_VERSION` → `2026-10-31c`. Checked beside photographs: a1159938 pp. 3, 6, 21; 21c849d4 pp. 79, 150; c855c530 p. 323. Open: margin notes on Volume One's sideways pages crowd the text. |
+| 78 | The site and the application on Modal, after Render suspended them over a bill; unused page images reported; the records searched instead of read whole | **Live 2026-12-12 on Modal** at https://rose-scottman--mdcs.eu-west.modal.run (EL-197, EL-198, EL-199, ADR-022). Checked from outside: `/`, `/how-it-works/`, `/_stcore/health` and `/?app=ebook` 200, a wrong page 404; headless Chrome draws the sign-in page 8.5–14 s after a cold start and 2.3 s warm, websocket 101. Checked inside the container: bucket, database and page workers reached, five books listed in 0.25 s, `/data` writable, one account admitted. **Not checked:** signing in, opening a book, downloading a PDF, uploading (the R2 rule refuses the new address, preflight 403), the comparison viewer (its largest message measured 1.36 MiB on 228 photographs, against Modal's 2 MiB). 1,987 passed, 258 subtests. No paid reads; nothing deleted |
 
 
 Steps 2–6 are complete and the service is deployed. The 20-page pilot proved
@@ -1854,7 +1857,8 @@ issue.
 
 ## Resume checklist for the next context window
 
-1. Read this file and `ERROR_LEARNING.md`.
+1. Read *Work in flight* above, then search the records for the task
+   (`python3 scripts/mdcs_session_log.py find "words"`).
 2. Inspect the current source/artifacts instead of assuming this snapshot is
    still exact.
 3. Activate `.venv` and run the canonical test command.
